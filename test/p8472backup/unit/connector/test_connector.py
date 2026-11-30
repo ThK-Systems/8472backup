@@ -1,0 +1,92 @@
+import asyncio
+import os
+import sys
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+from p8472backup.server.unix_socket import open_unix_socket
+
+
+_CONNECTOR_COMMAND = """
+from pathlib import Path
+from sys import argv
+
+from p8472backup.connector import main
+
+main.DEFAULT_SOCKET_PATH = Path(argv[1])
+main.main()
+"""
+
+
+@asynccontextmanager
+async def _connector(path: Path) -> AsyncGenerator[asyncio.subprocess.Process, None]:
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        _CONNECTOR_COMMAND,
+        str(path),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        env=env,
+    )
+    try:
+        yield process
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate(b"")
+
+
+def test_connector_relays_binary_streams_and_preserves_input_eof(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+    greeting = bytes(range(255, -1, -1)) * 4096
+    request = bytes(range(256)) * 4096
+
+    async def exchange(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            writer.write(greeting)
+            await writer.drain()
+            # Wait for the connector's half-close before sending a response.
+            writer.write(await reader.read())
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def check() -> None:
+        async with await asyncio.start_unix_server(exchange, str(path)), _connector(path) as process:
+            stdout, stderr = await asyncio.wait_for(process.communicate(request), timeout=5)
+            assert process.returncode == 0
+            assert stdout == greeting + request
+            assert stderr == b""
+
+    asyncio.run(check())
+
+
+def test_connector_exits_when_server_closes_first(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path), _connector(path) as process:
+            # Keep stdin open while the server closes the socket.
+            assert await asyncio.wait_for(process.wait(), timeout=5) == 0
+            assert process.stdout is not None and await process.stdout.read() == b""
+            assert process.stderr is not None and await process.stderr.read() == b""
+
+    asyncio.run(check())
+
+
+def test_connector_logs_connection_failure_to_stderr(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with _connector(tmp_path / "missing.sock") as process:
+            stdout, stderr = await asyncio.wait_for(process.communicate(b""), timeout=5)
+            assert process.returncode == 1
+            assert stdout == b""
+            (message,) = stderr.splitlines()
+            assert message.startswith(b"ERROR Connector stopped:")
+
+    asyncio.run(check())
