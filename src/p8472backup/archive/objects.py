@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from struct import Struct
 from typing import IO, BinaryIO
@@ -58,8 +59,8 @@ class Object:
         """Serialize the object's validated state as a 44-byte header."""
         return _HEADER.pack(self.object_type, self.version, self.object_id, self.length)
 
-    def read_body(self, source: BinaryIO, output: IO[bytes] | None = None) -> None:
-        """Consume exactly the declared body length and optionally copy it."""
+    def read_body(self, source: BinaryIO, output: IO[bytes] | None = None, *, on_block: Callable[[bytes], None] | None = None) -> None:
+        """Consume exactly the declared body length, optionally copying and reporting each block."""
         remaining = self.length
         while remaining:
             block = source.read(min(remaining, _COPY_BUFFER_SIZE))
@@ -69,6 +70,8 @@ class Object:
                 raise ValueError("Object body exceeds its declared length")
             if output is not None and output.write(block) != len(block):
                 raise OSError("Short write while copying object body")
+            if on_block is not None:
+                on_block(block)
             remaining -= len(block)
 
     @classmethod

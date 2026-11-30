@@ -311,3 +311,19 @@ def test_check_validates_pack_length_and_record_count(saved_backup: tuple[Server
 
     with pytest.raises(InconsistentStateError, match=message):
         facade.check(_CLIENT_ID)
+
+
+@pytest.mark.parametrize("offset", (PACK_HEADER_SIZE + OBJECT_HEADER_SIZE, -1), ids=("body", "trailer"))
+def test_check_reports_pack_checksum_mismatch(saved_backup: tuple[ServerFacade, Repository, Path], offset: int) -> None:
+    facade, repository, _ = saved_backup
+    path = repository.packs_root / str(_KEY_ID) / "1.pack"
+    damaged = bytearray(path.read_bytes())
+    damaged[offset] ^= 1
+    path.write_bytes(damaged)
+    before = _repo_files(repository)
+
+    with pytest.raises(InconsistentStateError) as failure:
+        facade.check(_CLIENT_ID)
+
+    assert str(failure.value) == f"{path.relative_to(repository.path)}: Pack checksum mismatch"
+    assert _repo_files(repository) == before

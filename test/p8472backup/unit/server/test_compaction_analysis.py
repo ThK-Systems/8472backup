@@ -17,7 +17,7 @@ from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, PackUsage, SnapshotService
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
-from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
+from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
 
 _CLIENT_ID = UUID(int=1)
@@ -64,9 +64,9 @@ def test_analysis_keeps_shared_objects_after_prune(repository: tuple[ServerFacad
 
     first, second = _usage(repo)
 
-    shared_bytes = PACK_HEADER_SIZE + OBJECT_HEADER_SIZE + _DATA.length
+    shared_bytes = PACK_HEADER_SIZE + PACK_CHECKSUM_SIZE + OBJECT_HEADER_SIZE + _DATA.length
     old_bytes = 2 * OBJECT_HEADER_SIZE + old_only.length + _ROOT.length
-    new_bytes = PACK_HEADER_SIZE + OBJECT_HEADER_SIZE + new_root.length
+    new_bytes = PACK_HEADER_SIZE + PACK_CHECKSUM_SIZE + OBJECT_HEADER_SIZE + new_root.length
     assert first == PackUsage(_KEY_ID, 1, shared_bytes + old_bytes, shared_bytes)
     assert first.reclaimable_bytes == old_bytes
     assert second == PackUsage(_KEY_ID, 2, new_bytes, new_bytes)

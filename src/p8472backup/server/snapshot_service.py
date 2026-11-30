@@ -28,7 +28,7 @@ from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEn
 from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_writer import BackupRecords, SnapshotWriter
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
-from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
+from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
 
 DEFAULT_PROTECTION_DURATION = timedelta(days=7)
@@ -411,7 +411,7 @@ class SnapshotService:
             Log.info("Location index rebuild completed client_id=%s key_id=%s packs_scanned=%d objects_indexed=%d snapshots_checked=%d", repository.client_id, key_id, len(packs), len(index), len(snapshots))
 
     def analyze_compaction(self, repository: Repository, lock: RepositoryLock) -> tuple[PackUsage, ...]:
-        """Measure reclaimable space after verifying the published snapshots and packs."""
+        """Measure reclaimable space from the published catalogues and pack headers."""
         registry = self._check_registry(repository, lock)
         usage: list[PackUsage] = []
         for key_id, snapshots in self._snapshots_by_key(repository, registry).items():
@@ -444,11 +444,22 @@ class SnapshotService:
         domains = self._snapshots_by_key(repository, registry)
         selected: dict[UUID, set[int]] = {}
         selected_count = 0
+        # Verify source packs with live records before changing any key domain.
         for key_id, snapshots in domains.items():
             usage = self._analyze_key_domain(repository, lock, key_id, snapshots)
             reserve_workspace("selected packs", (selected_count + len(usage)) * 256)
-            selected[key_id] = {pack.pack_id for pack in usage if pack.reclaimable_bytes > 0 and 100 * pack.reclaimable_bytes >= threshold_percent * pack.total_bytes}
-            selected_count += len(selected[key_id])
+            packs = {pack.pack_id for pack in usage if pack.reclaimable_bytes > 0 and 100 * pack.reclaimable_bytes >= threshold_percent * pack.total_bytes}
+            selected[key_id] = packs
+            selected_count += len(packs)
+            directory = repository.packs_root / str(key_id)
+            for pack in usage:
+                if pack.pack_id not in packs or not pack.live_bytes:
+                    continue
+                path = directory / f"{pack.pack_id}.pack"
+                try:
+                    Pack.verify_checksum(lock.require_held_for(path))
+                except (OSError, ValueError) as error:
+                    raise InconsistentStateError(self._check_file_error(repository, path, error)) from error
 
         trusted_time.server_clock.now()
         self._metadata_recovery(repository, lock).confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
@@ -535,9 +546,10 @@ class SnapshotService:
             packs = self._finalized_packs(directory)
             indexed = index.pack_entry_counts()
             usage: list[PackUsage] = []
+            overhead = PACK_HEADER_SIZE + PACK_CHECKSUM_SIZE
             for pack_id, path in sorted(packs.items()):
                 unmatched = indexed.pop(pack_id, 0)
-                total_bytes = PACK_HEADER_SIZE
+                total_bytes = overhead
                 live_bytes = 0
                 try:
                     for offset, obj in Pack.iter_object_headers(lock.require_held_for(path)):
@@ -557,7 +569,7 @@ class SnapshotService:
                 if unmatched:
                     raise InconsistentStateError(f"{path.relative_to(repository.path)}: indexed locations missing from pack headers: {unmatched}")
                 if live_bytes:
-                    live_bytes += PACK_HEADER_SIZE
+                    live_bytes += overhead
                 usage.append(PackUsage(key_id, pack_id, total_bytes, live_bytes))
 
             if indexed:
@@ -613,17 +625,18 @@ class SnapshotService:
             for pack_id, unmatched in index.pack_entry_counts().items():
                 path = repository.packs_root / str(key_id) / f"{pack_id}.pack"
                 try:
-                    for offset, obj in Pack.iter_object_headers(lock.require_held_for(path)):
+                    locked_path = lock.require_held_for(path)
+                    for offset, obj in Pack.iter_object_headers(locked_path):
                         if index.get(obj.object_id) != ObjectLocation(pack_id, offset, OBJECT_HEADER_SIZE + obj.length):
                             continue
                         unmatched -= 1
                         if obj.object_type != TYPE_SNAPSHOT and obj.object_id in roots:
                             findings.append(f"{path.relative_to(repository.path)}: snapshot root {obj.object_id.hex()} has unexpected object type {obj.object_type}")
+                    if unmatched:
+                        findings.append(f"{path.relative_to(repository.path)}: indexed locations missing from pack headers: {unmatched}")
+                    Pack.verify_checksum(locked_path)
                 except (OSError, ValueError) as error:
                     findings.append(self._check_file_error(repository, path, error))
-                    continue
-                if unmatched:
-                    findings.append(f"{path.relative_to(repository.path)}: indexed locations missing from pack headers: {unmatched}")
 
     def _check_snapshot_catalogues(
         self, repository: Repository, lock: RepositoryLock, snapshots: list[tuple[UUID, UUID]], index: LocationIndex | None, findings: list[str], *, live: bytearray | None = None, recovery: MetadataRecovery | None = None

@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import Mock, call, patch
@@ -62,7 +63,9 @@ class TestPack:
             call(first.object_id, HEADER_SIZE, first_length),
             call(second.object_id, HEADER_SIZE + first_length, second_length),
         ]
-        assert path.read_bytes() == pack.to_header() + first.to_header() + first_body + second.to_header() + second_body
+        body = first.to_header() + first_body + second.to_header() + second_body
+        assert path.read_bytes() == pack.to_header() + body + sha256(body + pack.to_header()).digest()
+        Pack.verify_checksum(path)
         output = BytesIO()
         assert Pack.read_object(path, HEADER_SIZE + first_length, second_length, output) == second
         assert output.getvalue() == second_body
@@ -71,6 +74,7 @@ class TestPack:
 
         next_path = tmp_path / "next-pack"
         assert Pack.write_to(next_path, records, target_size=1) == Pack(1, OBJECT_HEADER_SIZE)
+        Pack.verify_checksum(next_path)
         assert Pack.read_object(next_path, HEADER_SIZE, OBJECT_HEADER_SIZE, BytesIO()) == third
 
     def test_reads_a_verified_object_in_one_open_pack(self, tmp_path: Path) -> None:

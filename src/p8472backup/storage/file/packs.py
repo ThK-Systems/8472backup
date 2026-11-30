@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable, Generator, Iterator
 from contextlib import closing
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from struct import Struct
 from tempfile import NamedTemporaryFile, SpooledTemporaryFile
@@ -18,8 +19,10 @@ _HEADER = Struct("<HIQ")
 _LOCATION_RECORD = Struct(f"<{OBJECT_ID_SIZE}sQQ")
 
 HEADER_SIZE = _HEADER.size
+CHECKSUM_SIZE = 32
 FORMAT_VERSION = 1
 DEFAULT_TARGET_SIZE = 50_000_000
+_CHECKSUM_BUFFER_SIZE = 64 * 1024
 _LOCATION_BUFFER_SIZE = 256 * 1024
 
 
@@ -88,11 +91,14 @@ class Pack:
                 try:
                     with output:
                         output.write(bytes(HEADER_SIZE))
+                        checksum = sha256()
                         object_count = 0
                         body_length = 0
                         for obj, body in records:
-                            output.write(obj.to_header())
-                            obj.read_body(body, output.file)
+                            header = obj.to_header()
+                            output.write(header)
+                            checksum.update(header)
+                            obj.read_body(body, output.file, on_block=checksum.update)
 
                             length = OBJECT_HEADER_SIZE + obj.length
                             if on_stored is not None:
@@ -103,8 +109,12 @@ class Pack:
                                 break
 
                         pack = cls(object_count=object_count, body_length=body_length)
+                        # Hash the final header last so the records are read only once.
+                        pack_header = pack.to_header()
+                        checksum.update(pack_header)
+                        output.write(checksum.digest())
                         output.seek(0)
-                        output.write(pack.to_header())
+                        output.write(pack_header)
                         output.flush()
                         os.fsync(output.fileno())
                     os.link(temporary_path, path)
@@ -132,9 +142,27 @@ class Pack:
     @classmethod
     def _load_header(cls, source: BinaryIO) -> Pack:
         pack = cls.from_header(source.read(HEADER_SIZE))
-        if os.fstat(source.fileno()).st_size != HEADER_SIZE + pack.body_length:
+        if os.fstat(source.fileno()).st_size != HEADER_SIZE + pack.body_length + CHECKSUM_SIZE:
             raise ValueError("Pack file length does not match its header")
         return pack
+
+    @classmethod
+    def verify_checksum(cls, path: Path) -> None:
+        """Read the pack records sequentially and verify the checksum trailer."""
+        with path.open("rb") as source:
+            pack = cls._load_header(source)
+            checksum = sha256()
+            remaining = pack.body_length
+            buffer = memoryview(bytearray(min(remaining, _CHECKSUM_BUFFER_SIZE)))
+            while remaining:
+                count = source.readinto(buffer[:remaining])
+                if not count:
+                    raise ValueError("Truncated pack body")
+                checksum.update(buffer[:count])
+                remaining -= count
+            checksum.update(pack.to_header())
+            if source.read(CHECKSUM_SIZE) != checksum.digest():
+                raise ValueError("Pack checksum mismatch")
 
     @classmethod
     def iter_object_headers(cls, path: Path) -> Iterator[tuple[int, Object]]:

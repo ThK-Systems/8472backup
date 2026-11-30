@@ -13,6 +13,7 @@ from uuid import UUID
 import pytest
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object
+from p8472backup.common.error import InconsistentStateError
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository import Repository
@@ -22,7 +23,7 @@ from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_service import DEFAULT_PROTECTION_DURATION, SnapshotService
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.storage.file.index import LocationIndex
-from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
+from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
 
 _CLIENT = UUID(int=1)
@@ -34,8 +35,8 @@ _START = datetime(2026, 1, 1, tzinfo=UTC)
 _FQDN = "backup.example.net"
 _OLD_ROOT = Object(TYPE_SNAPSHOT, b"o" * 32, 3)
 _NEW_ROOT = Object(TYPE_SNAPSHOT, b"n" * 32, 3)
-# The shared record and pack header occupy exactly three quarters of pack 1.
-_SHARED_BODY = bytes(range(3 * (OBJECT_HEADER_SIZE + _OLD_ROOT.length) - OBJECT_HEADER_SIZE - PACK_HEADER_SIZE))
+# The shared record, header and checksum occupy exactly three quarters of pack 1.
+_SHARED_BODY = bytes(range(3 * (OBJECT_HEADER_SIZE + _OLD_ROOT.length) - OBJECT_HEADER_SIZE - PACK_HEADER_SIZE - PACK_CHECKSUM_SIZE))
 _SHARED = Object(TYPE_DATA, b"s" * 32, len(_SHARED_BODY))
 
 
@@ -81,7 +82,13 @@ def test_threshold_is_inclusive_per_pack_and_relocation_preserves_bytes(pruned: 
     records_before = metadata.read_bytes(), catalogue.read_bytes()
     index_path = repo.index_directory / str(_KEY)
 
-    _maintain(repo, threshold=threshold)
+    with patch.object(Pack, "verify_checksum", wraps=Pack.verify_checksum) as verify_checksum:
+        _maintain(repo, threshold=threshold)
+
+    if compacted:
+        verify_checksum.assert_called_once_with(first)
+    else:
+        verify_checksum.assert_not_called()
 
     assert first.is_file() != compacted
     assert replacement.is_file() == compacted
@@ -103,10 +110,31 @@ def test_a_hundred_percent_threshold_reclaims_only_wholly_dead_packs(pruned: tup
     facade, repo, _, snapshot = pruned
     directory = repo.packs_root / str(_KEY)
     Pack.write_to(directory / "3.pack", iter(((_SHARED, BytesIO(_SHARED_BODY)),)))
-    _maintain(repo, threshold=100)
+    with patch.object(Pack, "verify_checksum", side_effect=AssertionError("Compaction must skip checksums of wholly dead packs")):
+        _maintain(repo, threshold=100)
 
     assert sorted(path.name for path in directory.iterdir()) == ["1.pack", "2.pack"]
     _assert_restore(facade, snapshot, _SHARED, _SHARED_BODY)
+
+
+def test_compaction_stops_before_writing_if_a_selected_source_has_a_bad_checksum(pruned: tuple[ServerFacade, Repository, Mock, Snapshot]) -> None:
+    _, repo, _, _ = pruned
+    directory = repo.packs_root / str(_KEY)
+    path = directory / "1.pack"
+    damaged = bytearray(path.read_bytes())
+    # Corruption in a discarded record must also invalidate the source pack.
+    damaged[PACK_HEADER_SIZE + 2 * OBJECT_HEADER_SIZE + _SHARED.length] ^= 1
+    path.write_bytes(damaged)
+    index = repo.index_directory / str(_KEY)
+    before_index = index.read_bytes()
+    before_packs = {pack.name: pack.read_bytes() for pack in directory.iterdir()}
+
+    with RepositoryService().locked_repository(repo.path.parent, _CLIENT) as (current, lock):
+        with pytest.raises(InconsistentStateError, match=r"1\.pack: Pack checksum mismatch"):
+            SnapshotService().compact(current, lock, threshold_percent=25)
+
+    assert index.read_bytes() == before_index
+    assert {pack.name: pack.read_bytes() for pack in directory.iterdir()} == before_packs
 
 
 def test_successful_backup_does_not_schedule_an_unchanged_repository(repository: tuple[ServerFacade, Repository, Mock]) -> None:
