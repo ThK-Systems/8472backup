@@ -5,12 +5,14 @@ import errno
 import os
 import socket
 import stat
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 
 from p8472backup.common.log import Log
+from p8472backup.protocol.header import ACTION_VERSION, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, FrameHeader
 
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
@@ -19,6 +21,16 @@ DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
 @asynccontextmanager
 async def open_unix_socket(path: Path) -> AsyncGenerator[None, None]:
     """Listen on a socket owned by the server user for the duration of the context."""
+    connections: set[asyncio.StreamWriter] = set()
+    closing = False
+
+    def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Coroutine[None, None, None] | None:
+        if closing:
+            writer.close()
+            return None
+        connections.add(writer)
+        return _handle_connection(reader, writer, connections)
+
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -32,7 +44,7 @@ async def open_unix_socket(path: Path) -> AsyncGenerator[None, None]:
             bound_path = path.lstat()
             try:
                 path.chmod(0o600)
-                server = await asyncio.start_unix_server(_handle_connection, sock=listener)
+                server = await asyncio.start_unix_server(accept, sock=listener)
             except BaseException:
                 _unlink_socket(path, bound_path)
                 raise
@@ -43,8 +55,16 @@ async def open_unix_socket(path: Path) -> AsyncGenerator[None, None]:
             try:
                 yield
             finally:
-                # Keep the listener active until its pathname has been removed.
-                _unlink_socket(path, bound_path)
+                closing = True
+                try:
+                    # Keep the listener active until its pathname has been removed.
+                    _unlink_socket(path, bound_path)
+                finally:
+                    asyncio.get_running_loop().remove_reader(listener.fileno())
+                    for connection in connections:
+                        connection.close()
+                    # Let sockets already accepted by the selector attach before closing the server.
+                    await asyncio.sleep(0)
 
 
 def _remove_stale_socket(path: Path) -> None:
@@ -75,6 +95,26 @@ def _unlink_socket(path: Path, expected: os.stat_result) -> bool:
     return False
 
 
-def _handle_connection(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """Close accepted connections until the protocol handler is available."""
-    writer.close()
+async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, connections: set[asyncio.StreamWriter]) -> None:
+    try:
+        request = await FrameHeader.read_from(reader)
+        if request.protocol_version != PROTOCOL_VERSION or request.action != ACTION_VERSION or request.sub_action != NO_SUB_ACTION or request.payload_length != 0:
+            raise ValueError("Invalid version request header")
+
+        from p8472backup.server.server_facade import ServerFacade
+
+        payload = ServerFacade.version().encode("utf-8")
+        if not 0 < len(payload) <= MAX_VERSION_BYTES:
+            raise ValueError("Invalid server version length")
+        writer.write(replace(request, payload_length=len(payload)).to_bytes() + payload)
+        await writer.drain()
+    except asyncio.IncompleteReadError as error:
+        if error.partial:
+            Log.warning("Incomplete Unix socket request")
+    except (OSError, ValueError) as error:
+        Log.warning("Unix socket request failed: %s", error)
+    finally:
+        writer.close()
+        connections.discard(writer)
+        with suppress(ConnectionError):
+            await writer.wait_closed()

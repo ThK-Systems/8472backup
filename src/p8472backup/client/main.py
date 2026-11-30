@@ -1,0 +1,71 @@
+"""Run the local 8472backup client."""
+
+import argparse
+import asyncio
+from contextlib import suppress
+from dataclasses import replace
+from shutil import which
+
+from p8472backup.common.log import Log
+from p8472backup.protocol.header import ACTION_VERSION, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, FrameHeader
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Run the requested client command."""
+    parser = argparse.ArgumentParser(prog="8472backup")
+    parser.add_argument("command", choices=("version",))
+    parser.parse_args(argv)
+
+    try:
+        Log.configure()
+        print(asyncio.run(_server_version()))
+    except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+        Log.error("Version request failed: %s", str(error) or type(error).__name__)
+        raise SystemExit(1) from error
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+
+
+async def _server_version() -> str:
+    connector = which("8472backup-connector")
+    if connector is None:
+        raise FileNotFoundError("8472backup-connector was not found in PATH")
+
+    process = await asyncio.create_subprocess_exec(connector, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+    try:
+        reader, writer = process.stdout, process.stdin
+        if reader is None or writer is None:
+            raise RuntimeError("Connector pipes are unavailable")
+
+        request = FrameHeader(PROTOCOL_VERSION, ACTION_VERSION, NO_SUB_ACTION, request_id=1, payload_length=0)
+        async with asyncio.timeout(10):
+            try:
+                writer.write(request.to_bytes())
+                await writer.drain()
+                writer.close()
+                response = await FrameHeader.read_from(reader)
+                if response != replace(request, payload_length=response.payload_length) or not 0 < response.payload_length <= MAX_VERSION_BYTES:
+                    raise ValueError("Invalid version response header")
+                version = (await reader.readexactly(response.payload_length)).decode("utf-8")
+            except (ConnectionError, asyncio.IncompleteReadError):
+                # A failed connector reports its own diagnostic on stderr.
+                if await process.wait() != 0:
+                    raise SystemExit(1) from None
+                raise
+
+            if await reader.read(1):
+                raise ValueError("Unexpected data after version response")
+            if await process.wait() != 0:
+                raise SystemExit(1)
+            if not version.isprintable():
+                raise ValueError("Invalid version response text")
+            return version
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+
+
+if __name__ == "__main__":
+    main()

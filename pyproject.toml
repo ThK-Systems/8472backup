@@ -9,6 +9,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.12,<4"
 
 [project.scripts]
+8472backup = "p8472backup.client.main:main"
 8472backup-connector = "p8472backup.connector.main:main"
 8472backupd = "p8472backup.server.main:main"
 

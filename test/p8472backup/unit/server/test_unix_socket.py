@@ -4,6 +4,7 @@ import logging
 import socket
 import stat
 from pathlib import Path
+from struct import pack
 
 import pytest
 
@@ -20,6 +21,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
             for _ in range(2):
                 reader, writer = await asyncio.open_unix_connection(str(path))
                 try:
+                    writer.write_eof()
                     assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
                 finally:
                     writer.close()
@@ -27,6 +29,38 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         assert not path.exists()
 
     asyncio.run(check())
+
+
+def test_socket_rejects_nonempty_version_request(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            try:
+                writer.write(pack("!HHHIQ", 1, 1, 0, 42, 2**63))
+                await writer.drain()
+                assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    asyncio.run(check())
+
+
+def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+        try:
+            assert await reader.read(1) == b""
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    asyncio.run(asyncio.wait_for(check(), timeout=2))
 
 
 def test_socket_preserves_active_listener(tmp_path: Path) -> None:

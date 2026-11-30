@@ -5,8 +5,6 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from p8472backup.server.unix_socket import open_unix_socket
-
 
 _CONNECTOR_COMMAND = """
 from pathlib import Path
@@ -70,8 +68,11 @@ def test_connector_relays_binary_streams_and_preserves_input_eof(tmp_path: Path)
 def test_connector_exits_when_server_closes_first(tmp_path: Path) -> None:
     path = tmp_path / "server.sock"
 
+    def disconnect(_reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        writer.close()
+
     async def check() -> None:
-        async with open_unix_socket(path), _connector(path) as process:
+        async with await asyncio.start_unix_server(disconnect, str(path)), _connector(path) as process:
             # Keep stdin open while the server closes the socket.
             assert await asyncio.wait_for(process.wait(), timeout=5) == 0
             assert process.stdout is not None and await process.stdout.read() == b""

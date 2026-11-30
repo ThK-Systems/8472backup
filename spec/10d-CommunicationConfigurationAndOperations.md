@@ -63,7 +63,9 @@ For pull, the running server service initiates SSH to the client and invokes the
 
 ### 13.4 Protocol requirements
 
-Use a common framed binary request/response protocol for client/server operations over SSH standard input/output, following the Borg 1.4 transport approach. HTTP is not the client/server application protocol. This adopts the transport principle, not Borg protocol compatibility or a particular serialization library; MessagePack and the exact wire format remain unselected. Later HTTP(S) connections to an S3 or similar backend belong to the separate storage-backend path in the server process.
+Use a common framed binary request/response protocol for client/server operations over SSH standard input/output, following the Borg 1.4 transport approach. HTTP is not the client/server application protocol. This adopts the transport principle, not Borg protocol compatibility or a particular serialization library. Serialization for structured payloads remains open. Later HTTP(S) connections to an S3 or similar backend belong to the separate storage-backend path in the server process.
+
+The local `8472backup version` command starts `8472backup-connector` and sends a cleartext request. Protocol version 1 uses an 18-byte header in network byte order. Its fields, in order, are protocol version (`uint16`), action (`uint16`), sub-action (`uint16`), request ID (`uint32`), and payload length (`uint64`). Action `1` is `VERSION` and sub-action `0` indicates a single request. The request has an empty payload. The reply echoes the version, action, sub-action, and request ID and carries the server version as at most 256 UTF-8 bytes. The server then closes the connection. The client prints the version as one line.
 
 - Version the protocol and negotiate supported capabilities.
 - Define explicit operations and permission checks in both directions.
@@ -81,7 +83,7 @@ For a remote backup, the full exchange within one façade `backup()` call uses a
 
 To support pipelining, an object-ID query carries a request ID that the server echoes in its reply. Request IDs are unique among outstanding queries within the session. Several ID blocks can be outstanding on the same channel. Bound the number of outstanding queries and the bytes buffered for them.
 
-OPEN: exact framing fields and serialization, pipelining limits and detailed sequencing, session admission, authenticated identity mapping, and detailed gateway/socket protocol.
+OPEN: framing for follow-up actions and error responses, structured payload serialization, pipelining limits and detailed sequencing, session admission, authenticated identity mapping, and detailed gateway/socket protocol.
 
 ### 13.5 Push/pull boundary and common backup sessions
 
