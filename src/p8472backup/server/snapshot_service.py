@@ -24,8 +24,9 @@ from p8472backup.server.memory import reserve_workspace
 from p8472backup.server.metadata_recovery import MetadataRecovery
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.retention.policy import parse_prune_rule, retained_snapshots
-from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot
+from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot, reserve_catalogue_entry
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
+from p8472backup.server.snapshot_writer import BackupRecords, SnapshotWriter
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
@@ -249,7 +250,7 @@ class SnapshotService:
         self,
         repository: Repository,
         backup_set_id: UUID,
-        records: Iterator[tuple[Object, BinaryIO]],
+        records: BackupRecords,
         *,
         lock: RepositoryLock,
         snapshot_id: UUID | None = None,
@@ -985,7 +986,7 @@ class SnapshotService:
         for object_id in self._iter_catalogue_ids(path, lock, metadata):
             if object_id in object_ids:
                 raise ValueError("Invalid snapshot object catalogue: duplicate object ID")
-            self._reserve_catalogue_entry(len(object_ids))
+            reserve_catalogue_entry(len(object_ids))
             object_ids.add(object_id)
         return ObjectCatalogue(frozenset(object_ids))
 
@@ -1005,7 +1006,7 @@ class SnapshotService:
 
     def _store_snapshot_objects(
         self,
-        records: Iterator[tuple[Object, BinaryIO]],
+        records: BackupRecords,
         index: LocationIndex,
         lock: RepositoryLock,
         pack_directory: Path,
@@ -1014,46 +1015,11 @@ class SnapshotService:
         temporary_prefix: str,
         compaction_marker: Path,
     ) -> tuple[ObjectId, ObjectCatalogue]:
-        """Store new objects and collect membership through the final root.
-
-        The input iterator must allow advancing past an unread non-root body.
-        """
-        object_ids: set[ObjectId] = set()
-        root_id: ObjectId | None = None
-
-        def iter_missing_objects() -> Generator[tuple[Object, BinaryIO], None, None]:
-            nonlocal root_id
-            for obj, body in records:
-                is_root = obj.object_type == TYPE_SNAPSHOT
-                if obj.object_id in object_ids:
-                    if is_root:
-                        raise ValueError("Snapshot root ID matches an earlier object in the backup")
-                    continue
-                self._reserve_catalogue_entry(len(object_ids))
-                object_ids.add(obj.object_id)
-                location = index.get(obj.object_id)
-                if location is None:
-                    yield obj, body
-                elif is_root:
-                    pack = lock.require_held_for(pack_directory / f"{location.pack_id}.pack")
-                    stored = Pack.read_object_header(pack, location.offset, location.length)
-                    if stored.object_type != TYPE_SNAPSHOT or stored.object_id != obj.object_id:
-                        raise InconsistentStateError("Indexed snapshot root does not match the stored object")
-                    obj.read_body(body)
-                if is_root:
-                    root_id = obj.object_id
-                    return
-
-        with closing(iter_missing_objects()) as missing:
+        """Write the new records for one snapshot and collect its membership."""
+        writer = SnapshotWriter(index, lock, pack_directory)
+        with closing(writer.missing_records(records)) as missing:
             self._write_packs(missing, index, lock, pack_directory, target_size, temporary_prefix=temporary_prefix, compaction_marker=compaction_marker)
-        if root_id is None:
-            raise ValueError("Backup input ended before the final snapshot root")
-        return root_id, ObjectCatalogue(frozenset(object_ids))
-
-    def _reserve_catalogue_entry(self, count: int) -> None:
-        if count % 256 == 0:
-            # Include bytes objects, set growth and the immutable copy at publication.
-            reserve_workspace("snapshot catalogue", (count + 256) * 512)
+        return writer.finish()
 
     def _write_packs(
         self,

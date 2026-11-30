@@ -1,13 +1,11 @@
 """Server operations scoped to a verified backup client."""
 
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import Path
-from typing import BinaryIO
 from uuid import UUID
 
-from p8472backup.archive.objects import Object
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.server.repository import BackupMode, Repository
@@ -16,6 +14,7 @@ from p8472backup.server.retention.policy import parse_prune_rule
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
 from p8472backup.server.snapshot_service import SnapshotReader, SnapshotService, backup_temporary_prefix, configured_protection_duration
+from p8472backup.server.snapshot_writer import BackupRecords
 
 
 class ServerFacade:
@@ -61,8 +60,8 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="set_mode") as (repository, lock):
             service.set_mode(repository, mode, lock)
 
-    def backup(self, client_id: UUID, backup_set_id: UUID, records: Iterator[tuple[Object, BinaryIO]], *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
-        """Commit client-supplied records through the final snapshot root and prune."""
+    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
+        """Commit records and prune, passing the open writer to a callable source."""
         repository_service = RepositoryService()
         snapshots = SnapshotService()
         snapshot_id: UUID | None = None

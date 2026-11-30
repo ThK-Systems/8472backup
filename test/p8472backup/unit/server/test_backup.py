@@ -26,6 +26,7 @@ from p8472backup.server.repository import Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotReader, SnapshotService
+from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
@@ -112,13 +113,21 @@ def test_backup_and_incremental_backup_restore_both_file_versions(tmp_path: Path
 
     path.write_bytes(updated)
     updated_records = _file_records(path)
-    current = facade.backup(_CLIENT_ID, _SET_ID, iter(updated_records), prune="")
+
+    def requested_records(writer: SnapshotWriter) -> Iterator[tuple[Object, BinaryIO]]:
+        missing = writer.announce_objects(obj.object_id for obj, _ in updated_records[:-1])
+        for obj, body in updated_records:
+            if obj.object_type == TYPE_SNAPSHOT or obj.object_id in missing:
+                yield obj, body
+
+    current = facade.backup(_CLIENT_ID, _SET_ID, requested_records, prune="")
     assert current.snapshot_id != original.snapshot_id
     assert current.root_id == updated_records[-1][0].object_id
     reused = updated_records[0][0].object_id
     assert reused == original_records[0][0].object_id
-    assert updated_records[0][1].tell() == 0
-    assert updated_records[-1][1].tell() == updated_records[-1][0].length
+    for obj, body in updated_records:
+        reused_body = obj.object_type != TYPE_SNAPSHOT and obj.object_id in original.object_catalog.object_ids
+        assert body.tell() == (0 if reused_body else obj.length)
 
     opened = RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)
     assert opened.snapshots == {original, current}
