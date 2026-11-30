@@ -1,0 +1,98 @@
+import asyncio
+import errno
+import logging
+import socket
+import stat
+from pathlib import Path
+
+import pytest
+
+from p8472backup.server.unix_socket import open_unix_socket
+
+
+def test_socket_accepts_connections(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            assert path.is_socket()
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            for _ in range(2):
+                reader, writer = await asyncio.open_unix_connection(str(path))
+                try:
+                    assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
+                finally:
+                    writer.close()
+                    await writer.wait_closed()
+        assert not path.exists()
+
+    asyncio.run(check())
+
+
+def test_socket_preserves_active_listener(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            inode = path.stat().st_ino
+            with pytest.raises(OSError) as error:
+                async with open_unix_socket(path):
+                    pytest.fail("A second listener opened the same socket path")
+            assert error.value.errno == errno.EADDRINUSE
+            assert path.stat().st_ino == inode
+
+    asyncio.run(check())
+
+
+def test_socket_replaces_stale_file(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    path = tmp_path / "server.sock"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as stale:
+        stale.bind(str(path))
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            assert path.is_socket()
+        assert not path.exists()
+
+    asyncio.run(check())
+    assert caplog.record_tuples == [("p8472backup", logging.WARNING, f"Removed stale Unix socket path={path}")]
+
+
+def test_socket_preserves_regular_file(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+    path.write_bytes(b"regular file")
+
+    async def check() -> None:
+        with pytest.raises(FileExistsError, match="occupied by another file"):
+            async with open_unix_socket(path):
+                pytest.fail("A listener replaced a regular file")
+        assert path.read_bytes() == b"regular file"
+
+    asyncio.run(check())
+
+
+def test_socket_cleanup_keeps_replacement(tmp_path: Path) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(path):
+            path.rename(tmp_path / "original.sock")
+            path.write_bytes(b"replacement")
+        assert path.read_bytes() == b"replacement"
+
+    asyncio.run(check())
+
+
+def test_socket_requires_private_parent(tmp_path: Path) -> None:
+    directory = tmp_path / "shared"
+    directory.mkdir()
+    directory.chmod(directory.stat().st_mode | stat.S_IWGRP)
+    path = directory / "server.sock"
+
+    async def check() -> None:
+        with pytest.raises(PermissionError, match="owned and writable only by the server user"):
+            async with open_unix_socket(path):
+                pytest.fail("A listener opened in a group-writable directory")
+        assert not path.exists()
+
+    asyncio.run(check())

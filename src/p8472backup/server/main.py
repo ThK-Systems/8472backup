@@ -7,6 +7,7 @@ from p8472backup.common.log import Log
 from p8472backup.server import trusted_time
 from p8472backup.server.scheduler.scheduler import Scheduler
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
+from p8472backup.server.unix_socket import DEFAULT_SOCKET_PATH, open_unix_socket
 
 
 VERSION: str = "0.1-dev"
@@ -28,6 +29,9 @@ def main() -> None:
     except KeyboardInterrupt:
         Log.info("Server stopped by operator")
         raise SystemExit(130) from None
+    except OSError as error:
+        Log.error("Server stopped: %s", error)
+        raise SystemExit(1) from error
     except Exception as error:
         Log.error("Server stopped unexpectedly reason=%s", type(error).__name__)
         raise SystemExit(1) from error
@@ -41,19 +45,20 @@ async def _run_server() -> None:
         await clock.synchronize()
         trusted_time.server_clock = clock
         try:
-            Log.info("Server started version=%s", VERSION)
-            clock_task = asyncio.create_task(clock.run(), name="trusted-time")
-            scheduler_task = asyncio.create_task(Scheduler().run(), name="scheduler")
-            tasks = (clock_task, scheduler_task)
-            try:
-                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                for task in tasks:
-                    if task.done():
-                        task.result()
-            finally:
-                for task in tasks:
-                    task.cancel()
-                await asyncio.gather(*tasks, return_exceptions=True)
+            async with open_unix_socket(DEFAULT_SOCKET_PATH):
+                Log.info("Server started version=%s socket=%s", VERSION, DEFAULT_SOCKET_PATH)
+                clock_task = asyncio.create_task(clock.run(), name="trusted-time")
+                scheduler_task = asyncio.create_task(Scheduler().run(), name="scheduler")
+                tasks = (clock_task, scheduler_task)
+                try:
+                    await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    for task in tasks:
+                        if task.done():
+                            task.result()
+                finally:
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             del trusted_time.server_clock
     finally:

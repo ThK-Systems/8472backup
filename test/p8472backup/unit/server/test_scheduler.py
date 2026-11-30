@@ -26,6 +26,7 @@ from p8472backup.server.trusted_time import TrustedTime
 
 
 def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", tmp_path / "server.sock")
     monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_COMPACT_THRESHOLD_PERCENT", "invalid")
     monkeypatch.setenv("P8472BACKUP_PROTECTION_SECONDS", "invalid")

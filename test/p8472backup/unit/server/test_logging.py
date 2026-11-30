@@ -80,6 +80,7 @@ def test_invalid_log_mode_reports_one_fatal_error_before_startup(monkeypatch: py
     (
         pytest.param(None, None, logging.INFO, "Server stopped", id="normal"),
         pytest.param(KeyboardInterrupt(), 130, logging.INFO, "Server stopped by operator", id="interrupted"),
+        pytest.param(OSError("Unix socket startup failed"), 1, logging.ERROR, "Server stopped: Unix socket startup failed", id="socket-error"),
         pytest.param(RuntimeError("private error details"), 1, logging.ERROR, "Server stopped unexpectedly reason=RuntimeError", id="fatal"),
     ),
 )

@@ -342,12 +342,15 @@ def test_server_logs_startup_failure_once_and_exits(monkeypatch: pytest.MonkeyPa
     refresh.assert_not_called()
 
 
-def test_server_starts_refresh_task_after_synchronization(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     clock = Mock(spec=TrustedTime)
+    socket_path = tmp_path / "server.sock"
+    monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", socket_path)
 
     async def run() -> None:
         clock.synchronize.assert_awaited_once_with()
         assert trusted_time.server_clock is clock
+        assert socket_path.is_socket()
         task = asyncio.current_task()
         assert task is not None and task.get_name() == "trusted-time"
         raise TrustedTimeError("Trusted time refresh failed")
@@ -359,9 +362,10 @@ def test_server_starts_refresh_task_after_synchronization(monkeypatch: pytest.Mo
         main.main()
     assert failure.value.code == 1
     assert caplog.record_tuples == [
-        ("p8472backup", logging.INFO, f"Server started version={main.VERSION}"),
+        ("p8472backup", logging.INFO, f"Server started version={main.VERSION} socket={socket_path}"),
         ("p8472backup", logging.ERROR, "Server stopped: Trusted time refresh failed"),
     ]
     clock.run.assert_awaited_once_with()
     clock.close.assert_called_once_with()
+    assert not socket_path.exists()
     assert not hasattr(trusted_time, "server_clock")
