@@ -12,7 +12,7 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import ACTION_VERSION, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, FrameHeader
+from p8472backup.protocol import header
 
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
@@ -97,15 +97,22 @@ def _unlink_socket(path: Path, expected: os.stat_result) -> bool:
 
 async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, connections: set[asyncio.StreamWriter]) -> None:
     try:
-        request = await FrameHeader.read_from(reader)
-        if request.protocol_version != PROTOCOL_VERSION or request.action != ACTION_VERSION or request.sub_action != NO_SUB_ACTION or request.payload_length != 0:
-            raise ValueError("Invalid version request header")
+        request = await header.FrameHeader.read_from(reader)
+        if request.protocol_version != header.PROTOCOL_VERSION:
+            raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 
-        from p8472backup.server.server_facade import ServerFacade
+        match request.action:
+            case header.ACTION_VERSION:
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
+                    raise ValueError("Invalid version request header")
 
-        payload = ServerFacade.version().encode("utf-8")
-        if not 0 < len(payload) <= MAX_VERSION_BYTES:
-            raise ValueError("Invalid server version length")
+                from p8472backup.server.server_facade import ServerFacade
+
+                payload = ServerFacade.version().encode("utf-8")
+                if not 0 < len(payload) <= header.MAX_VERSION_BYTES:
+                    raise ValueError("Invalid server version length")
+            case _:
+                raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, payload_length=len(payload)).to_bytes() + payload)
         await writer.drain()
     except asyncio.IncompleteReadError as error:

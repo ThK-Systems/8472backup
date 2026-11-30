@@ -31,14 +31,23 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
-def test_socket_rejects_nonempty_version_request(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("protocol_version", "action", "sub_action", "payload_length", "message"),
+    (
+        pytest.param(2, 1, 0, 0, "Unsupported protocol version 2", id="protocol-version"),
+        pytest.param(1, 2, 0, 0, "Unsupported action 2", id="action"),
+        pytest.param(1, 1, 1, 0, "Invalid version request header", id="sub-action"),
+        pytest.param(1, 1, 0, 2**63, "Invalid version request header", id="payload"),
+    ),
+)
+def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, message: str) -> None:
     path = tmp_path / "server.sock"
 
     async def check() -> None:
         async with open_unix_socket(path):
             reader, writer = await asyncio.open_unix_connection(str(path))
             try:
-                writer.write(pack("!HHHIQ", 1, 1, 0, 42, 2**63))
+                writer.write(pack("!HHHIQ", protocol_version, action, sub_action, 42, payload_length))
                 await writer.drain()
                 assert await asyncio.wait_for(reader.read(1), timeout=2) == b""
             finally:
@@ -46,6 +55,7 @@ def test_socket_rejects_nonempty_version_request(tmp_path: Path) -> None:
                 await writer.wait_closed()
 
     asyncio.run(check())
+    assert caplog.record_tuples == [("p8472backup", logging.WARNING, f"Unix socket request failed: {message}")]
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:
