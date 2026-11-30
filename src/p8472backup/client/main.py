@@ -47,7 +47,7 @@ async def _server_version() -> str:
                 if response != replace(request, payload_length=response.payload_length) or not 0 < response.payload_length <= MAX_VERSION_BYTES:
                     raise ValueError("Invalid version response header")
                 version = (await reader.readexactly(response.payload_length)).decode("utf-8")
-            except (ConnectionError, asyncio.IncompleteReadError):
+            except ConnectionError, asyncio.IncompleteReadError:
                 # A failed connector reports its own diagnostic on stderr.
                 if await process.wait() != 0:
                     raise SystemExit(1) from None

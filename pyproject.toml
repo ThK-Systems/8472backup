@@ -62,6 +62,9 @@ strict_optional = true
 no_implicit_optional = true
 exclude = '(^tests/|^tests_.*|^test_.*|^/tests/|^/tests_.*)'
 
+[tool.pyright]
+pythonVersion = "3.14"
+
 [tool.pytest.ini_options]
 minversion = "8.0"
 addopts = "-v --tb=short --maxfail=3 --cache-clear"

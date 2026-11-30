@@ -68,7 +68,7 @@ class RepositoryService:
         backup_set_id: UUID | None = None,
         snapshot_id: UUID | None = None,
         kind: OperationKind = "repository",
-    ) -> Generator[tuple[Repository, RepositoryLock], None, None]:
+    ) -> Generator[tuple[Repository, RepositoryLock]]:
         """Admit the operation, load verified metadata, and hold the repository lock."""
         path = storage_root / str(client_id)
         try:
@@ -231,7 +231,7 @@ class RepositoryService:
                     snapshots = SnapshotService()
                     if snapshots.compaction_pending(repository, lock):
                         snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent)
-        except (OSError, ValueError, InconsistentStateError, MemoryLimitError):
+        except OSError, ValueError, InconsistentStateError, MemoryLimitError:
             # The repository context logs the failure once.
             return
         if detached:

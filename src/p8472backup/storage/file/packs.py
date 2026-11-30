@@ -144,7 +144,7 @@ class Pack:
                 yield offset, obj
 
     @classmethod
-    def iter_objects(cls, path: Path) -> Generator[tuple[int, Object, BinaryIO], None, None]:
+    def iter_objects(cls, path: Path) -> Generator[tuple[int, Object, BinaryIO]]:
         """Yield validated headers and a stream positioned at each record's body."""
         with path.open("rb") as source:
             pack = cls._load_header(source)

@@ -42,7 +42,7 @@ def test_connector_dev_logs_leave_stdout_for_protocol_bytes(monkeypatch: pytest.
 
 
 @asynccontextmanager
-async def _connector(path: Path) -> AsyncGenerator[asyncio.subprocess.Process, None]:
+async def _connector(path: Path) -> AsyncGenerator[asyncio.subprocess.Process]:
     env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
     process = await asyncio.create_subprocess_exec(
         sys.executable,

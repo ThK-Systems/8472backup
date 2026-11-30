@@ -34,7 +34,7 @@ def has_capacity(kind: OperationKind) -> bool:
 
 
 @contextmanager
-def reserve_operation(kind: OperationKind = "repository") -> Generator[None, None, None]:
+def reserve_operation(kind: OperationKind = "repository") -> Generator[None]:
     """Reserve one operation and, for a backup, one backup slot until completion."""
     global _active_operations, _active_backups
 

@@ -91,21 +91,21 @@ class ServerFacade:
             raise
 
     @contextmanager
-    def restore(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader, None, None]:
+    def restore(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader]:
         """Open a published snapshot for a full restore."""
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="restore")
 
     @contextmanager
-    def recover(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader, None, None]:
+    def recover(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader]:
         """Open a published snapshot for file or directory recovery."""
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="recover")
 
     @contextmanager
-    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader, None, None]:
+    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader]:
         """Open a published snapshot for a read-only mount."""
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="mount")
 
-    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str) -> Generator[SnapshotReader, None, None]:
+    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str) -> Generator[SnapshotReader]:
         """Keep the snapshot reader and repository lock active for the operation."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation=operation, backup_set_id=backup_set_id, snapshot_id=snapshot_id) as (repository, lock):
             backup_set = repository.get_backup_set(backup_set_id)

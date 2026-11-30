@@ -35,7 +35,7 @@ class SnapshotWriter:
                 missing.append(object_id)
         return tuple(missing)
 
-    def missing_records(self, records: BackupRecords) -> Generator[tuple[Object, BinaryIO], None, None]:
+    def missing_records(self, records: BackupRecords) -> Generator[tuple[Object, BinaryIO]]:
         """Yield records for pack writing through the complete final root.
 
         The pack writer consumes each yielded body before advancing. The input

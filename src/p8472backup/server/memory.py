@@ -40,7 +40,7 @@ _operation_memory = ContextVar[_OperationMemory | None]("operation_memory", defa
 
 
 @contextmanager
-def operation_memory() -> Generator[None, None, None]:
+def operation_memory() -> Generator[None]:
     """Account for one server operation until its resources are closed."""
     global _reserved_memory
 

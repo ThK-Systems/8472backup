@@ -97,7 +97,7 @@ class SnapshotService:
         return comment
 
     @contextmanager
-    def backup_run(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, auto_cleanup: bool) -> Generator[UUID, None, None]:
+    def backup_run(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, auto_cleanup: bool) -> Generator[UUID]:
         """Reserve a snapshot ID for a backup that holds the repository lock."""
         directory = self._backup_directory(repository.snapshots_root / str(backup_set.backup_set_id), lock)
         if any(path.name.startswith(_RUN_MARKER_PREFIX) for path in directory.iterdir()):
@@ -346,7 +346,7 @@ class SnapshotService:
             self._decode_registry(repository, lock, primary)
         except MemoryBusyError:
             raise
-        except (OSError, ValueError, InconsistentStateError):
+        except OSError, ValueError, InconsistentStateError:
             primary = None
         data = recovery.register_for_repair(primary)
         registry = self._decode_registry(repository, lock, data)
@@ -480,7 +480,7 @@ class SnapshotService:
     def _compact_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], directory: Path, selected: set[int]) -> None:
         with self._compaction_index(repository, lock, key_id, snapshots) as (index, live, _):
 
-            def live_records() -> Generator[tuple[Object, BinaryIO], None, None]:
+            def live_records() -> Generator[tuple[Object, BinaryIO]]:
                 for pack_id in sorted(selected):
                     path = lock.require_held_for(directory / f"{pack_id}.pack")
                     with closing(Pack.iter_objects(path)) as records:
@@ -508,7 +508,7 @@ class SnapshotService:
                 (directory / f"{pack_id}.pack").unlink()
 
     @contextmanager
-    def _compaction_index(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]]) -> Generator[tuple[LocationIndex, bytearray, set[ObjectId]], None, None]:
+    def _compaction_index(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]]) -> Generator[tuple[LocationIndex, bytearray, set[ObjectId]]]:
         index_path = repository.index_directory / str(key_id)
         if lock.require_held_for(index_path) != index_path:
             raise InconsistentStateError(f"Unexpected location index path: {index_path.name}")

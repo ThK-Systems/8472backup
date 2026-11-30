@@ -24,7 +24,7 @@ def test_announced_objects_share_one_pack_stream_and_catalogue(tmp_path: Path) -
         writer = SnapshotWriter(index, lock, tmp_path)
         assert writer.announce_objects((known.object_id, missing.object_id, missing.object_id)) == (missing.object_id,)
 
-        def records() -> Generator[tuple[Object, BinaryIO], None, None]:
+        def records() -> Generator[tuple[Object, BinaryIO]]:
             yield missing, BytesIO(b"b")
             # This body has been read, but the pack is still being written.
             assert index.get(missing.object_id) is None

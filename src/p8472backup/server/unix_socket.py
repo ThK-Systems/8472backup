@@ -19,7 +19,7 @@ DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
 
 
 @asynccontextmanager
-async def open_unix_socket(path: Path) -> AsyncGenerator[None, None]:
+async def open_unix_socket(path: Path) -> AsyncGenerator[None]:
     """Listen on a socket owned by the server user for the duration of the context."""
     connections: set[asyncio.StreamWriter] = set()
     closing = False
