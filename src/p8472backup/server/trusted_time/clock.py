@@ -2,36 +2,30 @@
 
 import asyncio
 import math
-import socket
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from ipaddress import IPv6Address
 from statistics import median
 from threading import Lock
-from urllib.parse import urlsplit
 
 from p8472backup.common.log import Log
-from p8472backup.server.trusted_time import _https
+from p8472backup.server.trusted_time import _nts
 
 
 DEFAULT_SOURCES = (
-    "https://www.google.com/",
-    "https://www.microsoft.com/",
-    "https://www.cloudflare.com/",
-    "https://www.apple.com/",
-    "https://www.amazon.com/",
-    "https://www.ibm.com/",
-    "https://www.wikipedia.org/",
+    "ptbtime1.ptb.de",
+    "bevtime1.metrologie.at",
+    "nts.netnod.se",
+    "any.time.nl",
+    "time.cloudflare.com",
+    "a.st1.ntp.br",
+    "ntp3.rdem-systems.com",
 )
 DEFAULT_REFRESH_INTERVAL = 3600.0
 _SYNC_TIMEOUT = 5.0
-_QUORUM_SPREAD = 3.0
 _MAX_CORRECTION = 10.0
 _SUSPEND_TOLERANCE = 1.0
 _CHECK_INTERVAL = 1.0
-_DATE_PRECISION = 1.0
-_DRIFT_PER_SECOND = 0.001  # Provisional allowance pending review on the server hardware.
 
 
 class TrustedTimeError(RuntimeError):
@@ -42,10 +36,10 @@ class TrustedTime:
     """Establish a UTC reference and refresh it in the server's event loop."""
 
     def __init__(self, sources: Sequence[str] = DEFAULT_SOURCES, *, refresh_interval: float = DEFAULT_REFRESH_INTERVAL) -> None:
-        self._sources = tuple(sources)
+        self._sources = tuple(_nts.source_host(source) for source in sources)
         if not self._sources:
             raise ValueError("At least one trusted time source is required")
-        if len({_source_host(source) for source in self._sources}) != len(self._sources):
+        if len(set(self._sources)) != len(self._sources):
             raise ValueError("Duplicate trusted time source host")
         if not math.isfinite(refresh_interval) or refresh_interval <= 0:
             raise ValueError("Trusted time refresh interval must be finite and positive")
@@ -76,8 +70,10 @@ class TrustedTime:
         try:
             with self._lock:
                 self._require_open()
-            samples = await _https.collect(self._sources, _SYNC_TIMEOUT)
-            anchor = max((received for _, _, received in samples), default=0.0)
+            started = _nts.monotonic()
+            samples = await _nts.collect(self._sources, _SYNC_TIMEOUT)
+            Log.info("Trusted time NTS round samples=%d/%d quorum=%d elapsed=%.3fs timeout=%gs spread=%gs", len(samples), len(self._sources), self._quorum, _nts.monotonic() - started, _SYNC_TIMEOUT, _nts.MAX_INTERVAL_WIDTH)
+            anchor = max((received for _, _, _, received in samples), default=0.0)
             estimate, lower, upper, agreeing = _select_reference(samples, anchor, self._quorum)
 
             with self._lock:
@@ -133,7 +129,7 @@ class TrustedTime:
     def _elapsed(self, anchor: float) -> float:
         """Check the reference under the clock lock and return its age."""
         try:
-            elapsed = _https.monotonic() - anchor
+            elapsed = _nts.monotonic() - anchor
             suspended = _boot_offset() - self._boot_offset
         except OSError as error:
             raise self._invalidate(f"Cannot read monotonic clocks: {error}") from error
@@ -147,7 +143,7 @@ class TrustedTime:
     def _reading(self) -> tuple[datetime, datetime, datetime]:
         anchor, estimate, lower, upper = self._current_reference()
         elapsed = self._elapsed(anchor)
-        margin = _SUSPEND_TOLERANCE + elapsed * _DRIFT_PER_SECOND
+        margin = _SUSPEND_TOLERANCE + elapsed * _nts.DRIFT_PER_SECOND
         try:
             return (
                 datetime.fromtimestamp(estimate + elapsed, UTC),
@@ -168,48 +164,28 @@ def _boot_offset() -> float:
     return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
 
 
-def _source_host(source: str) -> str:
-    url = urlsplit(source)
-    host = (url.hostname or "").removesuffix(".")
-    if url.scheme != "https" or not host or not source.isascii() or url.username is not None or "#" in source or "%" in host or url.port == 0:
-        raise ValueError("Trusted time sources must be HTTPS URLs with a hostname and no credentials or fragment")
-    if ":" in host:
-        address = IPv6Address(host)
-        return str(address.ipv4_mapped or address)
-    try:
-        return socket.inet_ntoa(socket.inet_aton(host))
-    except OSError:
-        return host
+def _select_reference(samples: Sequence[_nts.Sample], anchor: float, quorum: int) -> tuple[float, float, float, int]:
+    intervals: list[tuple[float, float]] = []
+    for lower, upper, _, received in samples:
+        elapsed = anchor - received
+        aligned_lower = lower + elapsed * (1 - _nts.DRIFT_PER_SECOND)
+        aligned_upper = upper + elapsed * (1 + _nts.DRIFT_PER_SECOND)
+        if aligned_upper - aligned_lower <= _nts.MAX_INTERVAL_WIDTH:
+            intervals.append((aligned_lower, aligned_upper))
 
-
-def _select_reference(samples: Sequence[_https.Sample], anchor: float, quorum: int) -> tuple[float, float, float, int]:
-    # Project each Date from the middle of its request interval onto the same clock instant.
-    estimates: list[tuple[float, float]] = []
-    for date, sent, received in samples:
-        half_rtt = (received - sent) / 2
-        estimate = date + (anchor - sent - half_rtt)
-        uncertainty = _DATE_PRECISION + half_rtt + (anchor - sent) * _DRIFT_PER_SECOND
-        estimates.append((estimate, uncertainty))
-    estimates.sort()
-    left = best_start = best_end = 0
-    ambiguous = False
-    for end, (estimate, _) in enumerate(estimates, start=1):
-        while estimate - estimates[left][0] > _QUORUM_SPREAD:
-            left += 1
-        size = end - left
-        if size > best_end - best_start:
-            best_start, best_end = left, end
-            ambiguous = False
-        elif size == best_end - best_start:
-            ambiguous = True
-
-    if best_end - best_start < quorum:
-        raise TrustedTimeError(f"No trusted time quorum ({best_end - best_start} agreeing, {quorum} required)")
-    if ambiguous:
+    # A group can first overlap only at one of the interval starts.
+    groups = {tuple(index for index, (lower, upper) in enumerate(intervals) if lower <= start <= upper) for start, _ in intervals}
+    agreeing = max(map(len, groups), default=0)
+    if agreeing < quorum:
+        raise TrustedTimeError(f"No trusted time quorum ({agreeing} agreeing, {quorum} required)")
+    largest = [group for group in groups if len(group) == agreeing]
+    if len(largest) != 1:
         raise TrustedTimeError("Ambiguous trusted time quorum")
-    group = estimates[best_start:best_end]
-    # At least one source in a majority must be accurate for these bounds to hold.
-    estimate = median(value for value, _ in group)
-    lower = min(value - error for value, error in group)
-    upper = max(value + error for value, error in group)
-    return estimate, lower, upper, len(group)
+    group_intervals = [intervals[index] for index in largest[0]]
+    # Use the full span so the interval of an accurate source in the majority remains covered.
+    lower = min(start for start, _ in group_intervals)
+    upper = max(end for _, end in group_intervals)
+    if upper - lower > _nts.MAX_INTERVAL_WIDTH:
+        raise TrustedTimeError(f"Trusted time quorum interval exceeds {_nts.MAX_INTERVAL_WIDTH:g}s")
+    estimate = median(start + (end - start) / 2 for start, end in group_intervals)
+    return estimate, lower, upper, agreeing

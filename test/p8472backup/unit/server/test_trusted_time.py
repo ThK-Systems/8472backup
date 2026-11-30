@@ -1,48 +1,45 @@
-# These tests exercise internal quorum and HTTPS behavior directly.
+# These tests exercise internal quorum and NTS behavior directly.
 # pyright: reportPrivateUsage=false
 
 import asyncio
 import logging
-import re
 import signal
+import socket
 import ssl
+import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
-from email.utils import format_datetime
-from http.client import HTTPMessage, HTTPResponse
 from pathlib import Path
 from textwrap import dedent
-from unittest.mock import AsyncMock, MagicMock, Mock
-from urllib.parse import parse_qs, urlsplit
-from urllib.request import HTTPSHandler, Request
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from p8472backup.common.log import Log
 from p8472backup.server import main, trusted_time
-from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError, _https, clock as clock_module
+from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError, _nts, clock as clock_module
 
 
 _UTC = datetime(2026, 1, 1, tzinfo=UTC)
 _EPOCH = _UTC.timestamp()
-_DATE = format_datetime(_UTC, usegmt=True)
-_SOURCES = ("https://one.example/", "https://two.example/", "https://three.example/", "https://four.example/")
+_SOURCES = ("one.example", "two.example", "three.example", "four.example")
 
 
 def test_quorum_normalizes_to_one_instant_and_selects_the_largest_group() -> None:
-    samples = [(_EPOCH - 12, 7, 9), (_EPOCH - 5, 13, 15), (_EPOCH - 2, 16, 16), (_EPOCH + 2, 19, 19), (_EPOCH + 5, 20, 20)]
-    assert clock_module._select_reference(samples, 20, 3) == (_EPOCH + 1.5, _EPOCH - 2.013, _EPOCH + 4.001, 4)
+    samples = [(_EPOCH - 2.1, _EPOCH - 1.9, 17, 18), (_EPOCH - 0.15, _EPOCH + 0.15, 20, 20), (_EPOCH - 1.05, _EPOCH - 0.95, 18, 19), (_EPOCH + 5, _EPOCH + 6, 20, 20), (_EPOCH - 5, _EPOCH + 7, 20, 20)]
+    assert clock_module._select_reference(samples, 20, 3) == (_EPOCH, _EPOCH - 0.15, _EPOCH + 0.15, 3)
 
 
 def test_quorum_rejects_tied_overlapping_groups() -> None:
-    samples = [(_EPOCH + offset, 20.0, 20.0) for offset in range(5)]
+    samples = [(_EPOCH + offset, _EPOCH + offset + 1, 20.0, 20.0) for offset in (0, 0, 1, 2, 2)]
     with pytest.raises(TrustedTimeError, match="Ambiguous"):
         clock_module._select_reference(samples, 20, 3)
 
 
 def test_startup_requires_a_majority_of_configured_sources(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=[(_EPOCH, 10, 10), (_EPOCH, 10, 10)]))
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH - 1, _EPOCH + 1, 10, 10), (_EPOCH - 1, _EPOCH + 1, 10, 10)]))
     clock = TrustedTime(_SOURCES)
     with pytest.raises(TrustedTimeError, match="not synchronized"):
         clock.now()
@@ -54,37 +51,40 @@ def test_startup_requires_a_majority_of_configured_sources(monkeypatch: pytest.M
 
 @pytest.mark.parametrize("samples", (3, 4))
 def test_successful_time_round_reports_degraded_quorum_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, samples: int) -> None:
-    readings = [(_EPOCH, 10, 10)] * samples
+    readings = [(_EPOCH - 1, _EPOCH + 1, 10, 10)] * samples
     if samples == 4:
-        readings[-1] = (_EPOCH + 20, 10, 10)
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=readings))
-    monkeypatch.setattr(_https, "monotonic", lambda: 10.0)
+        readings[-1] = (_EPOCH + 19, _EPOCH + 21, 10, 10)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=readings))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
     clock = TrustedTime(_SOURCES)
 
     with caplog.at_level(logging.INFO, logger="p8472backup"):
         asyncio.run(clock.synchronize())
 
     assert clock.now() == _UTC
-    assert caplog.record_tuples == [("p8472backup", logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing")]
+    assert caplog.record_tuples == [
+        ("p8472backup", logging.INFO, f"Trusted time NTS round samples={samples}/4 quorum=3 elapsed=0.000s timeout=5s spread=3s"),
+        ("p8472backup", logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing"),
+    ]
 
 
-@pytest.mark.parametrize("sources", [(_SOURCES[0], "https://ONE.example.:8443/other"), ("https://127.0.0.1/", "https://[::ffff:127.0.0.1]/")])
+@pytest.mark.parametrize("sources", [(_SOURCES[0], "ONE.example."), ("127.0.0.1", "::ffff:127.0.0.1")])
 def test_duplicate_hosts_are_rejected(sources: tuple[str, ...]) -> None:
     with pytest.raises(ValueError, match="Duplicate"):
         TrustedTime(sources)
 
 
 def test_clock_advances_from_monotonic_time_and_widens_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=[(_EPOCH, 99, 101)]))
-    monkeypatch.setattr(_https, "monotonic", lambda: 101.0)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH, _EPOCH + 2, 99, 101)]))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 101.0)
     clock = TrustedTime(_SOURCES[:1])
     asyncio.run(clock.synchronize())
     try:
         assert clock.now() == _UTC + timedelta(seconds=1)
         monkeypatch.setattr(time, "time", lambda: -1.0)
-        monkeypatch.setattr(_https, "monotonic", lambda: 113.0)
+        monkeypatch.setattr(_nts, "monotonic", lambda: 113.0)
         assert clock.now() == _UTC + timedelta(seconds=13)
-        assert clock.bounds() == (_UTC + timedelta(seconds=9.986), _UTC + timedelta(seconds=16.014))
+        assert clock.bounds() == (_UTC + timedelta(seconds=10.988), _UTC + timedelta(seconds=15.012))
     finally:
         clock.close()
     with pytest.raises(TrustedTimeError, match="closed"):
@@ -93,12 +93,12 @@ def test_clock_advances_from_monotonic_time_and_widens_bounds(monkeypatch: pytes
 
 @pytest.mark.parametrize(("elapsed", "expected_lower", "expected_upper"), [(999, 996.001, 1001.999), (1000, 997, 1003), (1001, 997.999, 1004.001)])
 def test_clock_bounds_widen_with_elapsed_monotonic_time(monkeypatch: pytest.MonkeyPatch, elapsed: int, expected_lower: float, expected_upper: float) -> None:
-    monkeypatch.setattr(_https, "monotonic", lambda: 10.0)
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=[(_EPOCH, 10, 10)]))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH - 1, _EPOCH + 1, 10, 10)]))
     clock = TrustedTime(_SOURCES[:1])
     asyncio.run(clock.synchronize())
 
-    monkeypatch.setattr(_https, "monotonic", lambda: 10.0 + elapsed)
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0 + elapsed)
     estimate = clock.now()
     lower, upper = clock.bounds()
     assert estimate.tzinfo is lower.tzinfo is upper.tzinfo is UTC
@@ -108,14 +108,14 @@ def test_clock_bounds_widen_with_elapsed_monotonic_time(monkeypatch: pytest.Monk
 
 
 def test_expired_reference_invalidates_the_clock(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=[(_EPOCH, 10, 10)]))
-    monkeypatch.setattr(_https, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH - 1, _EPOCH + 1, 10, 10)]))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
     clock = TrustedTime(_SOURCES[:1])
     asyncio.run(clock.synchronize())
-    monkeypatch.setattr(_https, "monotonic", lambda: 10_000.0)
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10_000.0)
     with pytest.raises(TrustedTimeError, match="expired"):
         clock.now()
-    monkeypatch.setattr(_https, "monotonic", lambda: 11.0)
+    monkeypatch.setattr(_nts, "monotonic", lambda: 11.0)
     with pytest.raises(TrustedTimeError, match="expired"):
         clock.bounds()
 
@@ -123,18 +123,19 @@ def test_expired_reference_invalidates_the_clock(monkeypatch: pytest.MonkeyPatch
 def test_clock_refreshes_periodically(monkeypatch: pytest.MonkeyPatch) -> None:
     async def check_refresh() -> None:
         third_round = asyncio.Event()
-        start = _https.monotonic()
+        start = _nts.monotonic()
         rounds = 0
 
-        async def collect(*_args: object) -> list[_https.Sample]:
+        async def collect(*_args: object) -> list[_nts.Sample]:
             nonlocal rounds
             rounds += 1
             if rounds == 3:
                 third_round.set()
-            now = _https.monotonic()
-            return [(_EPOCH + now - start + (2 if rounds > 1 else 0), now, now)]
+            now = _nts.monotonic()
+            estimate = _EPOCH + now - start + (2 if rounds > 1 else 0)
+            return [(estimate - 1, estimate + 1, now, now)]
 
-        monkeypatch.setattr(_https, "collect", collect)
+        monkeypatch.setattr(_nts, "collect", collect)
         clock = TrustedTime(_SOURCES[:1], refresh_interval=0.02)
         await clock.synchronize()
         task = asyncio.create_task(clock.run())
@@ -155,15 +156,15 @@ def test_clock_refreshes_periodically(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_failed_refresh_invalidates_and_signals_shutdown(monkeypatch: pytest.MonkeyPatch, offset: int | None, failure: str) -> None:
     first = True
 
-    async def collect(*_args: object) -> list[_https.Sample]:
+    async def collect(*_args: object) -> list[_nts.Sample]:
         nonlocal first
-        now = _https.monotonic()
+        now = _nts.monotonic()
         if first:
             first = False
-            return [(_EPOCH, now, now)]
-        return [] if offset is None else [(_EPOCH + offset, now, now)]
+            return [(_EPOCH - 1, _EPOCH + 1, now, now)]
+        return [] if offset is None else [(_EPOCH + offset - 1, _EPOCH + offset + 1, now, now)]
 
-    monkeypatch.setattr(_https, "collect", collect)
+    monkeypatch.setattr(_nts, "collect", collect)
     clock = TrustedTime(_SOURCES[:1], refresh_interval=0.02)
 
     async def check_failure() -> None:
@@ -180,8 +181,8 @@ def test_failed_refresh_invalidates_and_signals_shutdown(monkeypatch: pytest.Mon
 
 
 def test_suspend_invalidates_even_without_readers(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_https, "monotonic", lambda: 10.0)
-    monkeypatch.setattr(_https, "collect", AsyncMock(return_value=[(_EPOCH, 10, 10)]))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH - 1, _EPOCH + 1, 10, 10)]))
     monkeypatch.setattr(clock_module, "_boot_offset", lambda: 0.0)
     clock = TrustedTime(_SOURCES[:1])
 
@@ -194,116 +195,192 @@ def test_suspend_invalidates_even_without_readers(monkeypatch: pytest.MonkeyPatc
     asyncio.run(check_suspend())
 
 
-@pytest.fixture
-def https_head(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, Mock]:
-    response = MagicMock(spec=HTTPResponse)
-    response.__enter__.return_value = response
-    response.status = 200
-    response.headers = HTTPMessage()
-    response.headers["Date"] = _DATE
-    open_connection = Mock(return_value=response)
-    monkeypatch.setattr(HTTPSHandler, "do_open", open_connection)
-    return response, open_connection
+def test_nts_reads_fragmented_key_response() -> None:
+    reply = bytes.fromhex("800100020000 00040002000f 00050004636f6f6b 80000000")
+    chunks = iter((reply[:3], reply[3:13], reply[13:]))
+    assert _nts._read_key_response(lambda _size: next(chunks, b"")) == (None, 123, b"cook")
 
 
-def test_https_head_verifies_tls_and_bypasses_proxy_and_cache(monkeypatch: pytest.MonkeyPatch, https_head: tuple[MagicMock, Mock]) -> None:
-    response, open_connection = https_head
-    response.headers["Age"] = "0"
-    monkeypatch.setenv("https_proxy", "http://proxy.example:8080/")
-    deadline = _https.monotonic() + 5
-    context = ssl.create_default_context()
-    assert _https._query("https://one.example/?key=value", deadline, context)[0] == _EPOCH
-    _https._query("https://one.example/?key=value", deadline, context)
-    nonces: set[str] = set()
-    for call in open_connection.call_args_list:
-        request = call.args[1]
-        assert isinstance(request, Request)
-        assert call.kwargs["context"].verify_mode == ssl.CERT_REQUIRED
-        assert call.kwargs["context"].check_hostname
-        assert request.get_method() == "HEAD"
-        assert request.host == "one.example"
-        cache_control = request.get_header("Cache-control")
-        assert cache_control is not None and "no-cache" in cache_control
-        params = parse_qs(urlsplit(request.full_url).query)
-        assert params["key"] == ["value"]
-        (nonce,) = params["_8472time"]
-        assert re.fullmatch(r"[0-9a-f]{32}", nonce)
-        nonces.add(nonce)
-    assert len(nonces) == 2
+@pytest.mark.parametrize("tail", [b"", b"\x00\x00\x00\x00", b"\x80\x00\x00\x00trailing"])
+def test_nts_rejects_invalid_key_response_end(tail: bytes) -> None:
+    reply = bytes.fromhex("800100020000 00040002000f 00050004636f6f6b") + tail
+    chunks = iter((reply,))
+    with pytest.raises(ValueError, match="End of Message"):
+        _nts._read_key_response(lambda _size: next(chunks, b""))
 
 
-def test_https_redirect_is_not_followed(https_head: tuple[MagicMock, Mock]) -> None:
-    response, open_connection = https_head
-    response.status = 302
-    response.headers["Location"] = "https://two.example/"
-    with pytest.raises(ValueError, match="302"):
-        _https._query(_SOURCES[0], _https.monotonic() + 5, ssl.create_default_context())
-    open_connection.assert_called_once()
+def test_ntp_timestamp_unfolds_across_2036_rollover() -> None:
+    rollover = 2_085_978_496
+    before = struct.pack("!II", 2**32 - 1, 2**31)
+    after = struct.pack("!II", 0, 2**31)
+    assert _nts._timestamp(before, 0, rollover) == rollover - 0.5
+    assert _nts._timestamp(after, 0, rollover) == rollover + 0.5
 
 
-@pytest.mark.parametrize(("name", "values"), [("Age", ("1",)), ("Age", ("+0",)), ("Age", ("0", "0")), ("Date", ()), ("Date", ("invalid",)), ("Date", (_DATE, _DATE))])
-def test_invalid_date_and_age_headers_are_rejected(https_head: tuple[MagicMock, Mock], name: str, values: tuple[str, ...]) -> None:
-    response, _ = https_head
-    del response.headers[name]
-    for value in values:
-        response.headers[name] = value
-    with pytest.raises(ValueError, match=f"(?i){name}"):
-        _https._query(_SOURCES[0], _https.monotonic() + 5, ssl.create_default_context())
+@pytest.mark.parametrize("failure", [None, "tag", "uid", "validity"])
+def test_nts_authenticates_reply_and_checks_request_and_certificate_dates(failure: str | None) -> None:
+    aead = pytest.importorskip("cryptography.hazmat.primitives.ciphers.aead")
+    errors = pytest.importorskip("cryptography.exceptions")
+    key, uid, origin, nonce = bytes(32), b"i" * 32, b"o" * 8, bytes(16)
+    seconds = int(_EPOCH) + 2_208_988_800
+    header = b"\x24\x01" + bytes(22) + origin + struct.pack("!IIII", seconds, 0, seconds, 0)
+    prefix = header + _nts._extension(0x0104, uid)
+    ciphertext = aead.AESSIV(key).encrypt(_nts._extension(0x0204, bytes(96)), [prefix, nonce])
+    packet = prefix + _nts._extension(0x0404, struct.pack("!HH", len(nonce), len(ciphertext)) + nonce + ciphertext)
+    validity = (_EPOCH - 1, _EPOCH + 1)
+
+    if failure is None:
+        assert _nts._response(packet, key, uid, origin, validity) == (_EPOCH, _EPOCH, 0.001)
+    elif failure == "tag":
+        tampered = packet[:-1] + bytes([packet[-1] ^ 1])
+        with pytest.raises(errors.InvalidTag):
+            _nts._response(tampered, key, uid, origin, validity)
+    elif failure == "uid":
+        with pytest.raises(ValueError, match="wrong request identifier"):
+            _nts._response(packet, key, bytes(32), origin, validity)
+    else:
+        with pytest.raises(ValueError, match="TLS certificate"):
+            _nts._response(packet, key, uid, origin, (_EPOCH + 1, _EPOCH + 2))
 
 
-def test_global_timeout_ends_blocked_dns_and_keeps_other_replies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("host", "protocol", "error"),
+    [
+        ("one.example", ssl.TLSVersion.TLSv1_3, "Complete TLS exchange"),
+        ("two.example", ssl.TLSVersion.TLSv1_3, "VerificationError"),
+        ("one.example", ssl.TLSVersion.TLSv1_2, "protocol version"),
+    ],
+)
+def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str, protocol: ssl.TLSVersion, error: str) -> None:
+    pytest.importorskip("OpenSSL", minversion="26.4.0")
+    pytest.importorskip("cryptography", minversion="49.0.0")
+    x509 = pytest.importorskip("cryptography.x509")
+    ec = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ec")
+    hashes = pytest.importorskip("cryptography.hazmat.primitives.hashes")
+    serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
+
+    ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Test CA")])
+    leaf_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "one.example")])
+    now = datetime.now(UTC)
+    builder = x509.CertificateBuilder().issuer_name(ca_name).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+    ca = (
+        builder.subject_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(1)
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    leaf = (
+        builder.subject_name(leaf_name)
+        .public_key(leaf_key.public_key())
+        .serial_number(2)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("one.example")]), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ca_path, leaf_path, key_path = tmp_path / "ca.pem", tmp_path / "server.pem", tmp_path / "key.pem"
+    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
+    leaf_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    monkeypatch.setenv("SSL_CERT_FILE", str(ca_path))
+    stop_before_udp = Mock(side_effect=ValueError("Complete TLS exchange"))
+    monkeypatch.setattr(_nts, "_request", stop_before_udp)
+
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = context.maximum_version = protocol
+    context.set_alpn_protocols(["ntske/1"])
+    context.load_cert_chain(leaf_path, key_path)
+    connect = socket.create_connection
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(3.0)
+        address = ("127.0.0.1", listener.getsockname()[1])
+
+        def serve() -> bool:
+            try:
+                tcp, _ = listener.accept()
+                with tcp:
+                    tcp.settimeout(3.0)
+                    with context.wrap_socket(tcp, server_side=True) as channel:
+                        if channel.recv(4096) != _nts._NTS_KEY_REQUEST:
+                            return False
+                        channel.sendall(bytes.fromhex("800100020000 00040002000f 00050004636f6f6b 80000000"))
+                        channel.unwrap().close()
+            except OSError:
+                return False
+            return True
+
+        def connect_to_listener(_address: tuple[str, int], timeout: float) -> socket.socket:
+            return connect(address, timeout)
+
+        server = pool.submit(serve)
+        monkeypatch.setattr(socket, "create_connection", connect_to_listener)
+        _nts._run_worker(_nts.monotonic() + 3.0, [host])
+        assert server.result(timeout=4.0) is (error == "Complete TLS exchange")
+    assert error in capsys.readouterr().out
+    assert stop_before_udp.call_count == int(error == "Complete TLS exchange")
+
+
+def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     worker = tmp_path / "worker.py"
     worker.write_text(
         dedent(f"""\
         import runpy
-        import socket
-        from http.client import HTTPMessage
+        import sys
         from threading import Event
-        from unittest.mock import MagicMock
-        from urllib.request import HTTPSHandler
+        from types import SimpleNamespace
+        from unittest.mock import Mock
 
+        run_worker = runpy.run_path({str(_nts._WORKER)!r})["_run_worker"]
+        globals_ = run_worker.__globals__
         dns_started = Event()
-        https_open = HTTPSHandler.https_open
+        tls = SimpleNamespace(Context=Mock(), Error=OSError, TLS_CLIENT_METHOD=0, TLS1_3_VERSION=0, VERIFY_PEER=0)
+        verify = SimpleNamespace(Store=Mock(), VerificationError=ValueError)
+        errors = SimpleNamespace(InvalidTag=ValueError, UnsupportedAlgorithm=ValueError)
+        modules = {{"OpenSSL.SSL": tls, "cryptography.x509": Mock(), "cryptography.exceptions": errors, "cryptography.x509.verification": verify}}
 
-        def blocked_dns(*args, **kwargs):
-            dns_started.set()
-            Event().wait(10)
-            raise TimeoutError
-
-        def open_or_reply(self, request):
-            if request.host == "one.example":
-                return https_open(self, request)
+        def query(host, *_args):
+            if host == "one.example":
+                dns_started.set()
+                Event().wait(10)
+                raise TimeoutError
             if not dns_started.wait(2):
                 raise RuntimeError("Requests did not run concurrently")
-            response = MagicMock(status=200, headers=HTTPMessage())
-            response.__enter__.return_value = response
-            response.headers["Date"] = {_DATE!r}
-            return response
+            if host == "four.example":
+                raise ValueError("Invalid NTS authenticator")
+            now = globals_["monotonic"]()
+            return {_EPOCH!r} - 1, {_EPOCH!r} + 1, now, now
 
-        socket.getaddrinfo = blocked_dns
-        HTTPSHandler.https_open = open_or_reply
-        runpy.run_path({str(_https._WORKER)!r}, run_name="__main__")
+        globals_["import_module"] = modules.__getitem__
+        globals_["_query"] = query
+        run_worker(float(sys.argv[1]), sys.argv[2:])
         """),
         encoding="utf-8",
     )
-    monkeypatch.setattr(_https, "_WORKER", worker)
+    monkeypatch.setattr(_nts, "_WORKER", worker)
 
-    async def collect() -> list[_https.Sample]:
-        task = asyncio.create_task(_https.collect(_SOURCES[:3], 1.0))
-        await asyncio.sleep(0)
-        assert not task.done()
-        return await task
-
-    started = _https.monotonic()
-    samples = asyncio.run(collect())
-    assert 0.9 <= _https.monotonic() - started < 3
-    assert [date for date, _, _ in samples] == [_EPOCH, _EPOCH]
+    with caplog.at_level(logging.INFO, logger="p8472backup"):
+        started = _nts.monotonic()
+        samples = asyncio.run(_nts.collect(_SOURCES, 1.0))
+    assert 0.9 <= _nts.monotonic() - started < 3
+    assert [(lower, upper) for lower, upper, _, _ in samples] == [(_EPOCH - 1, _EPOCH + 1)] * 2
+    assert sorted(record for record in caplog.record_tuples if record[1] == logging.WARNING) == [
+        ("p8472backup", logging.WARNING, "Trusted time source rejected host=four.example reason=ValueError 'Invalid NTS authenticator'"),
+        ("p8472backup", logging.WARNING, "Trusted time source timed out host=one.example"),
+    ]
+    assert sum("Trusted time NTS sample host=" in record[2] for record in caplog.record_tuples) == 2
 
 
 def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     worker = tmp_path / "worker.py"
     worker.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
-    monkeypatch.setattr(_https, "_WORKER", worker)
+    monkeypatch.setattr(_nts, "_WORKER", worker)
     spawn = asyncio.create_subprocess_exec
 
     async def cancel_collection() -> None:
@@ -315,7 +392,7 @@ def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch
             return process
 
         monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn_worker)
-        task = asyncio.create_task(_https.collect(_SOURCES[:1], 5.0))
+        task = asyncio.create_task(_nts.collect(_SOURCES[:1], 5.0))
         process = await asyncio.wait_for(started, timeout=2)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -327,7 +404,7 @@ def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch
 
 def test_server_logs_startup_failure_once_and_exits(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     collect = AsyncMock(return_value=[])
-    monkeypatch.setattr(_https, "collect", collect)
+    monkeypatch.setattr(_nts, "collect", collect)
     refresh = AsyncMock()
     monkeypatch.setattr(TrustedTime, "run", refresh)
     monkeypatch.setattr(Log, "configure", lambda: None)
@@ -336,7 +413,7 @@ def test_server_logs_startup_failure_once_and_exits(monkeypatch: pytest.MonkeyPa
         with pytest.raises(SystemExit) as failure:
             main.main()
         assert failure.value.code == 1
-        assert caplog.record_tuples == [("p8472backup", logging.ERROR, "Server stopped: No trusted time quorum (0 agreeing, 4 required)")]
+        assert [record for record in caplog.record_tuples if record[1] >= logging.ERROR] == [("p8472backup", logging.ERROR, "Server stopped: No trusted time quorum (0 agreeing, 4 required)")]
         assert not hasattr(trusted_time, "server_clock")
     assert collect.await_count == 2
     refresh.assert_not_called()
