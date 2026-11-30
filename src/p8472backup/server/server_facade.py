@@ -13,7 +13,8 @@ from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.retention.policy import parse_prune_rule
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
-from p8472backup.server.snapshot_service import SnapshotReader, SnapshotService, backup_temporary_prefix, configured_protection_duration
+from p8472backup.server.snapshot_reader import SnapshotReader
+from p8472backup.server.snapshot_service import SnapshotService, backup_temporary_prefix, configured_protection_duration
 from p8472backup.server.snapshot_writer import BackupRecords
 
 

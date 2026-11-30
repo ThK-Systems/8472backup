@@ -1,0 +1,54 @@
+"""Read objects from a published snapshot."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import BinaryIO
+
+from p8472backup.archive.objects import Object, ObjectId
+from p8472backup.server.lock import RepositoryLock
+from p8472backup.storage.file.index import LocationIndex
+from p8472backup.storage.file.packs import Pack
+
+
+@dataclass
+class SnapshotReader:
+    """Read catalogue members from an opened snapshot under the repository lock."""
+
+    _root_id: ObjectId
+    _index: LocationIndex | None
+    _catalogue_bits: bytearray
+    _pack_directory: Path
+    _lock: RepositoryLock
+
+    @property
+    def root_id(self) -> ObjectId:
+        """Return the object ID where restoration starts."""
+        return self._root_id
+
+    def contains_object(self, object_id: ObjectId) -> bool:
+        """Return whether the object belongs to the opened snapshot."""
+        number = self._require_index().record_number(object_id)
+        if number is None:
+            return False
+        byte, bit = divmod(number, 8)
+        return bool(self._catalogue_bits[byte] & (1 << bit))
+
+    def read_object(self, object_id: ObjectId, output: BinaryIO) -> Object:
+        """Copy a catalogue member's body to output and return its verified header."""
+        location = self._require_index().get(object_id) if self.contains_object(object_id) else None
+        if location is None:
+            raise FileNotFoundError(f"Object is not in the snapshot catalogue: {object_id.hex()}")
+        path = self._lock.require_held_for(self._pack_directory / f"{location.pack_id}.pack")
+        return Pack.read_object(path, location.offset, location.length, output, expected_object_id=object_id)
+
+    def close(self) -> None:
+        """Release the in-memory index and catalogue at the end of the restore."""
+        if self._index is not None:
+            self._index.close()
+            self._index = None
+        self._catalogue_bits.clear()
+
+    def _require_index(self) -> LocationIndex:
+        if self._index is None:
+            raise RuntimeError("Snapshot reader is closed")
+        return self._index

@@ -25,7 +25,8 @@ from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository import Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
-from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotReader, SnapshotService
+from p8472backup.server.snapshot_reader import SnapshotReader
+from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotService
 from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation

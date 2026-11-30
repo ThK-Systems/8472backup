@@ -26,6 +26,7 @@ from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.retention.policy import parse_prune_rule, retained_snapshots
 from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot, reserve_catalogue_entry
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
+from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_writer import BackupRecords, SnapshotWriter
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
@@ -81,50 +82,6 @@ class PackUsage:
     def reclaimable_bytes(self) -> int:
         """Return the bytes that compaction can reclaim from this pack."""
         return self.total_bytes - self.live_bytes
-
-
-@dataclass
-class SnapshotReader:
-    """Read catalogue members from an opened snapshot under the repository lock."""
-
-    _metadata: _SnapshotMetadata
-    _index: LocationIndex | None
-    _catalogue_bits: bytearray
-    _pack_directory: Path
-    _lock: RepositoryLock
-
-    @property
-    def root_id(self) -> ObjectId:
-        """Return the object ID where restoration starts."""
-        return self._metadata.root_id
-
-    def contains_object(self, object_id: ObjectId) -> bool:
-        """Return whether the object belongs to the opened snapshot."""
-        number = self._require_index().record_number(object_id)
-        if number is None:
-            return False
-        byte, bit = divmod(number, 8)
-        return bool(self._catalogue_bits[byte] & (1 << bit))
-
-    def read_object(self, object_id: ObjectId, output: BinaryIO) -> Object:
-        """Copy a catalogue member's body to output and return its verified header."""
-        location = self._require_index().get(object_id) if self.contains_object(object_id) else None
-        if location is None:
-            raise FileNotFoundError(f"Object is not in the snapshot catalogue: {object_id.hex()}")
-        path = self._lock.require_held_for(self._pack_directory / f"{location.pack_id}.pack")
-        return Pack.read_object(path, location.offset, location.length, output, expected_object_id=object_id)
-
-    def close(self) -> None:
-        """Release the in-memory index and catalogue at the end of the restore."""
-        if self._index is not None:
-            self._index.close()
-            self._index = None
-        self._catalogue_bits.clear()
-
-    def _require_index(self) -> LocationIndex:
-        if self._index is None:
-            raise RuntimeError("Snapshot reader is closed")
-        return self._index
 
 
 class SnapshotService:
@@ -336,7 +293,7 @@ class SnapshotService:
         except BaseException:
             index.close()
             raise
-        return SnapshotReader(metadata, index, catalogue_bits, repository.packs_root / key_id, lock)
+        return SnapshotReader(metadata.root_id, index, catalogue_bits, repository.packs_root / key_id, lock)
 
     def _require_published_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock) -> None:
         if self._read_registry(repository, lock).snapshots.get(snapshot_id) != backup_set_id:
