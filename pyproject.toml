@@ -6,7 +6,7 @@ authors = [{ name = "Thomas Kuhlmann", email = "mail@thomas-kuhlmann.de" }]
 readme = "README.md"
 license = "AGPL-3.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.12,<4"
+requires-python = ">=3.14,<4"
 
 [project.scripts]
 8472backup = "p8472backup.client.main:main"
@@ -49,7 +49,7 @@ lines-after-imports = 2
 known-first-party = ["p8472backup"]
 
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.14"
 mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
 strict = true
 disallow_untyped_defs = true

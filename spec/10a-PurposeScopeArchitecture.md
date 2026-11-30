@@ -39,7 +39,7 @@ After setup, scheduled backup, protection enforcement, retention, and eligible s
 - Do not add an external native runtime dependency solely to improve throughput. An external native runtime dependency requires a demonstrated essential functional or security need and explicit review. The established AEAD implementation required by chapter 7 is a security exception, not a performance optimization. Standard-library modules that use native components supplied with Python are not additional project dependencies.
 - Server: Linux, running as a systemd service.
 - Version 1.0 reference client: Linux.
-- Minimum interpreter: Python 3.12. This minimum is agreed; implementations must also respect the APIs available in the Debian Trixie dependency versions.
+- Minimum interpreter: Python 3.14. This minimum is agreed; implementations must also respect the APIs available in the Debian Trixie dependency versions.
 - Later clients: other operating systems where the required Python modules and operating-system facilities are available. Identical feature availability across platforms is not required.
 - Platform-specific paths, file metadata, process operations, and mounting SHOULD have clear boundaries without speculative abstraction frameworks.
 - Do not introduce project-owned C, C++, Cython, Rust, or Go code, platform-specific SIMD paths, or CPU-specific scan kernels. Keep performance-critical project logic in portable Python unless the project owner explicitly approves a change to this rule.

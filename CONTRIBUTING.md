@@ -8,14 +8,14 @@ For a substantial change, open a discussion or issue first so its fit with the p
 
 ## Development environment
 
-- Use Python 3.12 or later.
+- Use Python 3.14 or later.
 - Keep runtime dependencies small. Any external runtime dependency must be available as a Debian 13 (Trixie) package.
 - The project does not use `pip` as its installation method. No development dependency installation method is specified here; follow the repository's current development setup.
 
 Run the relevant checks before submitting a change:
 
 ```bash
-python3.12 -m pytest
+python3.14 -m pytest
 ruff check .
 ruff format --check .
 mypy .
