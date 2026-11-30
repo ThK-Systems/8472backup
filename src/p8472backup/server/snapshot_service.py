@@ -5,7 +5,6 @@ from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from hashlib import sha256
 from itertools import chain, count
 from pathlib import Path
@@ -248,12 +247,13 @@ class SnapshotService:
             sync_directory(index_path.parent)
 
         committed_at = trusted_time.server_clock.now()
+        _, latest = trusted_time.server_clock.bounds()
         snapshot = Snapshot(
             snapshot_id=snapshot_id,
             backup_set_id=backup_set_id,
             root_id=root_id,
             committed_at=committed_at,
-            protected_until=committed_at + protection_duration,
+            protected_until=max(committed_at, latest) + protection_duration,
             _catalogue=catalogue,
             comment=comment,
         )
@@ -300,20 +300,20 @@ class SnapshotService:
             raise FileNotFoundError(f"Snapshot is not published in this set: {snapshot_id}")
 
     def list_snapshots(self, repository: Repository, lock: RepositoryLock) -> frozenset[Snapshot]:
-        """Load published metadata and defer catalogue reads under the given lock."""
+        """Load published snapshot metadata under the given lock."""
         registry = self._read_registry(repository, lock)
-        return frozenset(self._load_snapshot(repository, set_id, snapshot_id, lock, defer_catalogue=True) for snapshot_id, set_id in registry.snapshots.items())
+        return frozenset(self._load_snapshot(repository, set_id, snapshot_id, lock, with_catalogue=False) for snapshot_id, set_id in registry.snapshots.items())
 
     def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta) -> tuple[BackupSetListing, ...]:
         """Load the published metadata needed for the listing."""
         sets = tuple(repository.backup_sets.values()) if backup_set_id is None else (repository.get_backup_set(backup_set_id),)
         rows_by_set: dict[UUID, list[SnapshotListEntry]] = {backup_set.backup_set_id: [] for backup_set in sets}
         registry = self._read_registry(repository, lock)
-        now = trusted_time.server_clock.now()
+        earliest, _ = trusted_time.server_clock.bounds()
         for snapshot_id, set_id in registry.snapshots.items():
             if (rows := rows_by_set.get(set_id)) is not None:
                 metadata = self._read_snapshot_metadata(repository, set_id, snapshot_id, lock)
-                rows.append(SnapshotListEntry(snapshot_id, metadata.comment, metadata.committed_at, self._is_protected(metadata, now, protection_duration)))
+                rows.append(SnapshotListEntry(snapshot_id, metadata.comment, metadata.committed_at, self._is_protected(metadata, earliest, protection_duration)))
 
         groups: list[BackupSetListing] = []
         for backup_set in sets:
@@ -684,14 +684,24 @@ class SnapshotService:
         registry = self._read_registry(repository, lock)
         snapshots = self._read_set_snapshot_metadata(repository, backup_set_id, lock, registry)
         keep = retained_snapshots({snapshot_id: metadata.committed_at for snapshot_id, metadata in snapshots.items()}, counts)
-        now = trusted_time.server_clock.now()
-        expired = tuple(snapshot_id for snapshot_id, metadata in snapshots.items() if snapshot_id not in keep and not self._is_protected(metadata, now, protection_duration))
+        earliest, _ = trusted_time.server_clock.bounds()
+        expired = tuple(snapshot_id for snapshot_id, metadata in snapshots.items() if snapshot_id not in keep and not self._is_protected(metadata, earliest, protection_duration))
+        if expired:
+            for snapshot_id in snapshots.keys() - expired:
+                path = repository.snapshot_file(backup_set_id, snapshot_id)
+                catalogue_path = path.with_suffix(".catalog")
+                if not lock.require_held_for(catalogue_path).is_file():
+                    raise InconsistentStateError(f"Retained snapshot catalogue is missing: {snapshot_id}")
+                try:
+                    self._check_catalogue(path, lock, snapshots[snapshot_id], None)
+                except (OSError, ValueError) as error:
+                    raise InconsistentStateError(self._check_file_error(repository, catalogue_path, error)) from error
         return self._delete_snapshots(repository, backup_set_id, lock, registry, expired)
 
     def remove_unprotected_snapshots(self, repository: Repository, backup_sets: Iterable[BackupSet], lock: RepositoryLock, *, protection_duration: timedelta) -> set[UUID]:
         """Remove expired snapshots and return retired sets with no remaining records."""
         registry = self._read_registry(repository, lock)
-        now = trusted_time.server_clock.now()
+        earliest, _ = trusted_time.server_clock.bounds()
         expired_by_set: dict[UUID, tuple[UUID, ...]] = {}
         pending_sets = set(registry.pending_deletions.values())
         for backup_set in backup_sets:
@@ -699,7 +709,7 @@ class SnapshotService:
             if not backup_set.deleted or repository.backup_sets.get(set_id) != backup_set:
                 raise ValueError(f"Backup set is not deleted in this repository: {set_id}")
             snapshots = self._read_set_snapshot_metadata(repository, set_id, lock, registry)
-            expired = tuple(snapshot_id for snapshot_id, metadata in snapshots.items() if not self._is_protected(metadata, now, protection_duration))
+            expired = tuple(snapshot_id for snapshot_id, metadata in snapshots.items() if not self._is_protected(metadata, earliest, protection_duration))
             if expired or set_id in pending_sets:
                 for snapshot_id, metadata in snapshots.items():
                     self._read_catalogue(repository.snapshot_file(set_id, snapshot_id), lock, metadata)
@@ -720,12 +730,6 @@ class SnapshotService:
         registry: _SnapshotRegistry,
         expired: tuple[UUID, ...],
     ) -> tuple[UUID, ...]:
-        if expired:
-            for snapshot_id in registry.snapshots.keys() - expired:
-                if registry.snapshots[snapshot_id] == backup_set_id:
-                    catalogue = repository.snapshot_file(backup_set_id, snapshot_id).with_suffix(".catalog")
-                    if not lock.require_held_for(catalogue).is_file():
-                        raise InconsistentStateError(f"Retained snapshot catalogue is missing: {snapshot_id}")
         for snapshot_id in expired:
             registry.pending_deletions[snapshot_id] = registry.snapshots.pop(snapshot_id)
 
@@ -846,8 +850,8 @@ class SnapshotService:
         paths = (repository.snapshot_file(set_id, snapshot_id) for snapshot_id, set_id in registry.snapshots.items())
         return MetadataRecovery.initialize(repository.path, repository.client_id, lock, register, paths)
 
-    def _is_protected(self, metadata: _SnapshotMetadata, now: datetime, protection_duration: timedelta) -> bool:
-        return now <= max(metadata.protected_until, metadata.committed_at + protection_duration)
+    def _is_protected(self, metadata: _SnapshotMetadata, earliest: datetime, protection_duration: timedelta) -> bool:
+        return earliest <= max(metadata.protected_until, metadata.committed_at + protection_duration)
 
     def _save_snapshot(self, snapshot: Snapshot, repository: Repository, path: Path, lock: RepositoryLock, *, temporary_prefix: str) -> None:
         """Write the durable snapshot files before publishing their register entry."""
@@ -947,17 +951,17 @@ class SnapshotService:
             object_ids.add(object_id)
         return ObjectCatalogue(frozenset(object_ids))
 
-    def _load_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock, *, defer_catalogue: bool = False) -> Snapshot:
-        """Read a published snapshot and load or defer its catalogue."""
+    def _load_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock, *, with_catalogue: bool = True) -> Snapshot:
+        """Read a published snapshot, optionally including its catalogue."""
         metadata = self._read_snapshot_metadata(repository, backup_set_id, snapshot_id, lock)
-        load_catalogue = partial(self._read_catalogue, repository.snapshot_file(backup_set_id, snapshot_id), lock, metadata)
+        catalogue = self._read_catalogue(repository.snapshot_file(backup_set_id, snapshot_id), lock, metadata) if with_catalogue else None
         return Snapshot(
             snapshot_id=snapshot_id,
             backup_set_id=backup_set_id,
             root_id=metadata.root_id,
             committed_at=metadata.committed_at,
             protected_until=metadata.protected_until,
-            _catalogue=load_catalogue if defer_catalogue else load_catalogue(),
+            _catalogue=catalogue,
             comment=metadata.comment,
         )
 

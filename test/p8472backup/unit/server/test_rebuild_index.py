@@ -34,6 +34,7 @@ def rebuild_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
     repository = facade.init_repository(_CLIENT_ID, {_SET_ID: _KEY_ID, _SHARED_SET_ID: _KEY_ID, _OTHER_SET_ID: _OTHER_KEY_ID})
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return facade, repository
 

@@ -43,6 +43,7 @@ _SHARED = Object(TYPE_DATA, b"s" * 32, len(_SHARED_BODY))
 def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ServerFacade, Repository, Mock]:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = _START
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     facade = ServerFacade(tmp_path, server_fqdn=_FQDN)
     return facade, facade.init_repository(_CLIENT, {_SET: _KEY}), clock

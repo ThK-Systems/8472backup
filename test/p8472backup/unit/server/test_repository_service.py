@@ -34,6 +34,7 @@ def test_init_repository_rejects_second_init_and_preserves_backup(tmp_path: Path
     snapshots = SnapshotService()
     with patch.object(trusted_time, "server_clock", create=True) as clock, admin_service.locked_repository(tmp_path, _CLIENT_ID) as (current, lock):
         clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         snapshot = snapshots.create_snapshot(current, _BACKUP_SET_ID, iter(((root, BytesIO(body)),)), lock=lock)
         other_snapshot = snapshots.create_snapshot(current, other_set_id, iter(((root, BytesIO(body)),)), lock=lock)
     (repository.snapshots_root / str(_BACKUP_SET_ID) / ".snapshot-interrupted").write_bytes(b"incomplete")

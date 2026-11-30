@@ -35,6 +35,7 @@ def test_backup_prunes_its_set_after_commit_and_keeps_shared_objects(tmp_path: P
     repository = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID, _OTHER_SET_ID: _KEY_ID})
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         other = facade.backup(_CLIENT_ID, _OTHER_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         index_file = repository.index_directory / str(_KEY_ID)
@@ -60,6 +61,7 @@ def test_invalid_backup_comment_preserves_the_saved_prune_rule(tmp_path: Path) -
     repository = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID})
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         snapshot = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="7d")
 
     with pytest.raises(ValueError, match="Snapshot comment must be at most 40 characters"):
@@ -69,26 +71,63 @@ def test_invalid_backup_comment_preserves_the_saved_prune_rule(tmp_path: Path) -
     assert RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID).snapshots == {snapshot}
 
 
-def test_prune_preserves_an_older_snapshot_if_the_retained_catalogue_is_missing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    ((None, "Retained snapshot catalogue is missing"), (b"r", "truncated object ID"), (b"x" * 32, "checksum mismatch")),
+    ids=("missing", "truncated", "corrupt"),
+)
+def test_prune_preserves_an_older_snapshot_if_the_retained_catalogue_is_invalid(tmp_path: Path, contents: bytes | None, message: str) -> None:
     facade = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
     repository = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID})
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         clock.now.return_value = _START + timedelta(days=1)
         newest = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="1d")
         old_metadata = repository.snapshot_file(_BACKUP_SET_ID, old.snapshot_id)
-        repository.snapshot_file(_BACKUP_SET_ID, newest.snapshot_id).with_suffix(".catalog").unlink()
+        catalogue = repository.snapshot_file(_BACKUP_SET_ID, newest.snapshot_id).with_suffix(".catalog")
+        if contents is None:
+            catalogue.unlink()
+        else:
+            catalogue.write_bytes(contents)
         register = repository.path / "snapshot-registry.json"
         original = register.read_bytes()
 
         clock.now.return_value = _START + timedelta(days=9)
-        with pytest.raises(InconsistentStateError, match="Retained snapshot catalogue is missing"):
+        with pytest.raises(InconsistentStateError, match=message):
             facade.prune(_CLIENT_ID, _BACKUP_SET_ID)
 
     assert register.read_bytes() == original
     assert old_metadata.is_file()
     assert old_metadata.with_suffix(".catalog").is_file()
+
+
+@pytest.mark.parametrize("retired", (False, True), ids=("prune", "retire"))
+def test_snapshot_is_protected_until_earliest_time_passes_deadline(tmp_path: Path, retired: bool) -> None:
+    duration = timedelta(days=1)
+    uncertainty = timedelta(seconds=2)
+    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN, protection_duration=duration)
+    service.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID})
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = _START
+        clock.bounds.return_value = (_START - uncertainty, _START + uncertainty)
+        old = service.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
+        assert old.committed_at == _START
+        assert old.protected_until == _START + uncertainty + duration
+
+        clock.now.return_value = old.protected_until + uncertainty
+        clock.bounds.return_value = (old.protected_until - uncertainty, old.protected_until + 2 * uncertainty)
+        if not retired:
+            service.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="1d")
+        operation = service.remove_backup_set if retired else service.prune
+        for earliest in (old.protected_until - uncertainty, old.protected_until, old.protected_until + timedelta(microseconds=1)):
+            clock.bounds.return_value = (earliest, old.protected_until + 2 * uncertainty)
+            protected = earliest <= old.protected_until
+            row = next(row for row in service.list(_CLIENT_ID).backup_sets[0].snapshots if row.snapshot_id == old.snapshot_id)
+            assert row.protected is protected
+            operation(_CLIENT_ID, _BACKUP_SET_ID)
+            assert (old in RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID).snapshots) is protected
 
 
 def test_prune_uses_the_latest_valid_rule_and_honors_protection_at_the_deadline(tmp_path: Path) -> None:
@@ -103,6 +142,7 @@ def test_prune_uses_the_latest_valid_rule_and_honors_protection_at_the_deadline(
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         clock.now.return_value = _START + timedelta(days=1)
         newest = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
@@ -138,6 +178,7 @@ def test_prune_rejects_an_invalid_stored_rule_before_changing_snapshots(tmp_path
     repository = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID})
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         clock.now.return_value = _START + timedelta(days=1)
         newest = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="1d")
@@ -162,6 +203,7 @@ def test_prune_resumes_a_partial_deletion_after_the_next_backup(tmp_path: Path) 
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         metadata = repository.snapshot_file(_BACKUP_SET_ID, old.snapshot_id)
         catalogue = metadata.with_suffix(".catalog")
@@ -209,6 +251,7 @@ def _prune_until_killed(storage_root: Path, now: datetime, register: Path, repla
 
     with patch.object(trusted_time, "server_clock", create=True) as clock, patch.object(os, "replace", replace_or_stop), patch.object(Path, "unlink", unlink_or_stop):
         clock.now.return_value = now
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         ServerFacade(storage_root, server_fqdn=_SERVER_FQDN).prune(_CLIENT_ID, _BACKUP_SET_ID)
 
 
@@ -227,6 +270,7 @@ def test_prune_recovers_after_a_process_is_killed(tmp_path: Path, replace_number
     register = repository.path / "snapshot-registry.json"
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _START
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         old = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
         clock.now.return_value = _START + timedelta(days=1)
         newest = facade.backup(_CLIENT_ID, _BACKUP_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="1d")

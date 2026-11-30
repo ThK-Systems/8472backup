@@ -251,6 +251,7 @@ def test_remove_backup_set_respects_effective_protection_and_shared_packs(tmp_pa
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = started_at
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         expired = take_snapshot(_FIRST_SET)
         stored_protection = take_snapshot(_FIRST_SET, days=12)
         other_set = take_snapshot(_SECOND_SET)
@@ -288,6 +289,7 @@ def test_remove_backup_set_persists_state_and_can_retry_failed_register_write(tm
     root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         with RepositoryService().locked_repository(tmp_path, _CLIENT_ID) as (current, lock):
             snapshot = SnapshotService().create_snapshot(current, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
         path = repository.snapshot_file(_FIRST_SET, snapshot.snapshot_id)
@@ -315,6 +317,7 @@ def test_invalid_trusted_time_blocks_snapshot_publication_and_deletion(tmp_path:
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         with admin.locked_repository(tmp_path, _CLIENT_ID) as (repository, lock):
             committed = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
             clock.now.side_effect = TrustedTimeError("Trusted time reference expired")
@@ -354,6 +357,7 @@ def test_remove_repository_retires_all_sets_before_snapshot_cleanup_and_can_retr
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         with admin.locked_repository(tmp_path, _CLIENT_ID) as (current, lock):
             clock.now.return_value = started_at
+            clock.bounds.side_effect = lambda: (clock.now(),) * 2
             expired = snapshots.create_snapshot(current, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
             clock.now.return_value = started_at + timedelta(days=1)
             protected = snapshots.create_snapshot(current, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
@@ -432,6 +436,7 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         with RepositoryService().locked_repository(tmp_path, _CLIENT_ID) as (repository, lock):
             clock.now.return_value = started_at
+            clock.bounds.side_effect = lambda: (clock.now(),) * 2
             with pytest.raises(ValueError, match="at most 40 characters"):
                 snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment="x" * 41)
             old = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
@@ -439,11 +444,11 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
             latest = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment="Before upgrade")
             other = snapshots.create_snapshot(repository, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
         clock.now.return_value = started_at + timedelta(days=11)
-        clock.now.reset_mock()
+        clock.bounds.reset_mock()
 
         with patch.object(SnapshotService, "_read_catalogue", side_effect=AssertionError("Listing must only read snapshot metadata")):
             listing = service.list(_CLIENT_ID)
-            clock.now.assert_called_once_with()
+            clock.bounds.assert_called_once_with()
             filtered = service.list(_CLIENT_ID, backup_set_id=_SECOND_SET)
 
     assert tuple(group.backup_set_id for group in filtered.backup_sets) == (_SECOND_SET,)

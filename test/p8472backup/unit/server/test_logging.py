@@ -31,7 +31,8 @@ def facade(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> ServerFacade:
 
 
 @pytest.mark.parametrize("mode", (None, "dev", "intg", "prod"))
-def test_logging_routes_each_message_once_for_the_configured_mode(mode: str | None, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
+@pytest.mark.parametrize("stdout_reserved", (False, True))
+def test_logging_routes_each_message_once_for_the_configured_mode(mode: str | None, stdout_reserved: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture) -> None:
     if mode is None:
         monkeypatch.delenv("P8472BACKUP_ENV", raising=False)
     else:
@@ -42,8 +43,8 @@ def test_logging_routes_each_message_once_for_the_configured_mode(mode: str | No
     monkeypatch.setattr(logger, "propagate", True)
     with caplog.at_level(logging.WARNING, logger=logger.name):
         try:
-            Log.configure()
-            Log.configure()
+            Log.configure(stdout_reserved=stdout_reserved)
+            Log.configure(stdout_reserved=stdout_reserved)
             Log.info("Server %s", "started")
             Log.warning("Operation deferred")
             Log.error("Server stopped")
@@ -55,8 +56,11 @@ def test_logging_routes_each_message_once_for_the_configured_mode(mode: str | No
     result = capsys.readouterr()
     assert caplog.records == []
     if mode == "dev":
-        assert result.out.splitlines() == ["INFO Server started", "protocol output"]
-        assert result.err.splitlines() == ["WARNING Operation deferred", "ERROR Server stopped"]
+        output = ["protocol output"]
+        diagnostics = ["WARNING Operation deferred", "ERROR Server stopped"]
+        (diagnostics if stdout_reserved else output).insert(0, "INFO Server started")
+        assert result.out.splitlines() == output
+        assert result.err.splitlines() == diagnostics
     else:
         assert result.out == "protocol output\n"
         assert result.err.splitlines() == ["<6>Server started", "<4>Operation deferred", "<3>Server stopped"]
@@ -81,7 +85,7 @@ def test_invalid_log_mode_reports_one_fatal_error_before_startup(monkeypatch: py
         pytest.param(None, None, logging.INFO, "Server stopped", id="normal"),
         pytest.param(KeyboardInterrupt(), 130, logging.INFO, "Server stopped by operator", id="interrupted"),
         pytest.param(OSError("Unix socket startup failed"), 1, logging.ERROR, "Server stopped: Unix socket startup failed", id="socket-error"),
-        pytest.param(RuntimeError("private error details"), 1, logging.ERROR, "Server stopped unexpectedly reason=RuntimeError", id="fatal"),
+        pytest.param(RuntimeError("Unexpected scheduler failure\nsecond line"), 1, logging.ERROR, r"Server stopped unexpectedly reason=RuntimeError detail='Unexpected scheduler failure\nsecond line'", id="fatal"),
     ),
 )
 def test_server_reports_shutdown_once(error: BaseException | None, exit_code: int | None, level: int, message: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -104,6 +108,7 @@ def test_server_reports_shutdown_once(error: BaseException | None, exit_code: in
 def test_backup_logging_records_admission_commit_and_retention(facade: ServerFacade, caplog: pytest.LogCaptureFixture) -> None:
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _NOW
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         facade.backup(_CLIENT_ID, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="1d")
         caplog.clear()
         clock.now.return_value = _NOW + timedelta(days=8)
@@ -135,11 +140,11 @@ def test_failed_backup_emits_one_warning_and_logs_automatic_cleanup(facade: Serv
 
 
 def test_lock_contention_warns_once_without_logging_storage_path(facade: ServerFacade, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    with RepositoryLock(tmp_path / str(_CLIENT_ID)), pytest.raises(BlockingIOError):
+    with RepositoryLock(tmp_path / str(_CLIENT_ID)), pytest.raises(BlockingIOError) as failure:
         facade.cleanup(_CLIENT_ID, _SET_ID)
 
     assert caplog.record_tuples == [
-        ("p8472backup", logging.WARNING, f"Operation cleanup failed client_id={_CLIENT_ID} backup_set_id={_SET_ID} reason=BlockingIOError"),
+        ("p8472backup", logging.WARNING, f"Operation cleanup failed client_id={_CLIENT_ID} backup_set_id={_SET_ID} reason=BlockingIOError detail={failure.value.strerror!r}"),
     ]
 
 
@@ -148,6 +153,7 @@ def test_snapshot_read_logs_opening_and_completion_once(facade: ServerFacade, ca
     open_reader = {"restore": facade.restore, "recover": facade.recover, "mount": facade.mount}[operation]
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _NOW
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
     caplog.clear()
 
@@ -167,26 +173,29 @@ def test_snapshot_read_failure_logs_one_warning_with_snapshot_id(facade: ServerF
     open_reader = {"restore": facade.restore, "recover": facade.recover, "mount": facade.mount}[operation]
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _NOW
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
     (tmp_path / str(_CLIENT_ID) / "data" / "packs" / str(_KEY_ID) / "1.pack").unlink()
     caplog.clear()
 
-    with pytest.raises(FileNotFoundError), open_reader(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+    with pytest.raises(FileNotFoundError) as failure, open_reader(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
         reader.read_object(reader.root_id, BytesIO())
 
     with RepositoryLock(tmp_path / str(_CLIENT_ID)) as lock:
         lock.require_held()
 
     scope = f"client_id={_CLIENT_ID} backup_set_id={_SET_ID} snapshot_id={snapshot.snapshot_id}"
+    detail = f"data/packs/{_KEY_ID}/1.pack: {failure.value.strerror}"
     assert caplog.record_tuples == [
         ("p8472backup", logging.INFO, f"Snapshot opened for {operation} {scope}"),
-        ("p8472backup", logging.WARNING, f"Operation {operation} failed {scope} reason=FileNotFoundError"),
+        ("p8472backup", logging.WARNING, f"Operation {operation} failed {scope} reason=FileNotFoundError detail={detail!r}"),
     ]
 
 
 def test_index_rebuild_logs_start_and_durable_completion(facade: ServerFacade, caplog: pytest.LogCaptureFixture) -> None:
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _NOW
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         facade.backup(_CLIENT_ID, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
     caplog.clear()
 
@@ -204,5 +213,5 @@ def test_index_rebuild_logs_one_warning_on_checkpoint_failure(facade: ServerFaca
 
     assert caplog.record_tuples == [
         ("p8472backup", logging.INFO, f"Location index rebuild started client_id={_CLIENT_ID} backup_set_id={_SET_ID} key_id={_KEY_ID}"),
-        ("p8472backup", logging.WARNING, f"Operation rebuild_index failed client_id={_CLIENT_ID} backup_set_id={_SET_ID} reason=OSError"),
+        ("p8472backup", logging.WARNING, f"Operation rebuild_index failed client_id={_CLIENT_ID} backup_set_id={_SET_ID} reason=OSError detail='replace failed'"),
     ]

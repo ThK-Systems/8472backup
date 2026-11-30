@@ -33,7 +33,7 @@ def main() -> None:
         Log.error("Server stopped: %s", error)
         raise SystemExit(1) from error
     except Exception as error:
-        Log.error("Server stopped unexpectedly reason=%s", type(error).__name__)
+        Log.error("Server stopped unexpectedly reason=%s detail=%.500r", type(error).__name__, str(error))
         raise SystemExit(1) from error
     else:
         Log.info("Server stopped")

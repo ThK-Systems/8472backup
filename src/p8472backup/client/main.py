@@ -17,7 +17,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.parse_args(argv)
 
     try:
-        Log.configure()
+        Log.configure(stdout_reserved=True)
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
         Log.error("Version request failed: %s", str(error) or type(error).__name__)

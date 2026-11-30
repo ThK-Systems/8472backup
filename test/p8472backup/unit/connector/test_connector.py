@@ -1,9 +1,15 @@
 import asyncio
+import logging
 import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+
+import pytest
+
+from p8472backup.common.log import Log
+from p8472backup.connector import main
 
 
 _CONNECTOR_COMMAND = """
@@ -15,6 +21,24 @@ from p8472backup.connector import main
 main.DEFAULT_SOCKET_PATH = Path(argv[1])
 main.main()
 """
+
+
+def test_connector_dev_logs_leave_stdout_for_protocol_bytes(monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
+    monkeypatch.setenv("P8472BACKUP_ENV", "dev")
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test-connector"))
+
+    async def relay(_path: Path, _stdin: int, stdout: int) -> None:
+        Log.info("Connector ready")
+        os.write(stdout, b"\x00\x01\xff")
+
+    monkeypatch.setattr(main, "_relay", relay)
+    with Path(os.devnull).open() as stdin:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        main.main()
+
+    output = capfdbinary.readouterr()
+    assert output.out == b"\x00\x01\xff"
+    assert output.err == b"INFO Connector ready\n"
 
 
 @asynccontextmanager

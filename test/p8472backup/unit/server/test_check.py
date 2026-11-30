@@ -34,6 +34,7 @@ def _backup(facade: ServerFacade, set_id: UUID = _SET_ID, *, root_id: ObjectId =
     records = ((Object(TYPE_DATA, _DATA_ID, 3), BytesIO(b"abc")), (Object(TYPE_SNAPSHOT, root_id, 1), BytesIO(b"r")))
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _STARTED_AT
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         return facade.backup(_CLIENT_ID, set_id, iter(records), prune="")
 
 
@@ -201,6 +202,7 @@ def test_check_includes_published_snapshots_of_retired_repositories(saved_backup
     facade, _, path = saved_backup
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = _STARTED_AT
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
         facade.remove_repository(_CLIENT_ID)
     path.with_suffix(".catalog").unlink()
 

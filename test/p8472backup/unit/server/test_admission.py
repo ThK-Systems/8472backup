@@ -31,6 +31,7 @@ _FQDN = "backup.example.net"
 def facade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ServerFacade:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return ServerFacade(tmp_path, server_fqdn=_FQDN)
 
@@ -136,6 +137,6 @@ def test_maintenance_defers_destructive_work_when_capacity_is_unavailable(tmp_pa
         run_maintenance()
         assert path.is_dir()
 
-    assert sum(message.endswith("reason=ServerBusyError") for message in caplog.messages) == 1
+    assert sum("reason=ServerBusyError" in message for message in caplog.messages) == 1
     run_maintenance()
     assert not path.exists()

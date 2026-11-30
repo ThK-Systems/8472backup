@@ -11,8 +11,8 @@ class Log:
     _logger = logging.getLogger("p8472backup")
 
     @classmethod
-    def configure(cls) -> None:
-        """Configure the process log destination from P8472BACKUP_ENV."""
+    def configure(cls, *, stdout_reserved: bool = False) -> None:
+        """Configure process logging, keeping stdout clear for command or protocol output when reserved."""
         if cls._logger.handlers:
             return
         mode = os.getenv("P8472BACKUP_ENV", "prod")
@@ -22,12 +22,13 @@ class Log:
         stderr = logging.StreamHandler()
         if mode == "dev":
             console_format = logging.Formatter("%(levelname)s %(message)s")
-            stdout = logging.StreamHandler(sys.stdout)
-            stdout.addFilter(lambda record: record.levelno == logging.INFO)
-            stdout.setFormatter(console_format)
-            stderr.setLevel(logging.WARNING)
             stderr.setFormatter(console_format)
-            cls._logger.addHandler(stdout)
+            if not stdout_reserved:
+                stdout = logging.StreamHandler(sys.stdout)
+                stdout.addFilter(lambda record: record.levelno == logging.INFO)
+                stdout.setFormatter(console_format)
+                stderr.setLevel(logging.WARNING)
+                cls._logger.addHandler(stdout)
         else:
             stderr.setFormatter(logging.Formatter("<%(syslog_priority)d>%(message)s"))
         cls._logger.addHandler(stderr)

@@ -37,6 +37,7 @@ def repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ServerF
     repo = facade.init_repository(_CLIENT_ID, {_SET_ID: _KEY_ID})
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = _START
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return facade, repo, clock
 

@@ -10,7 +10,7 @@ requirements and agreed architectural direction; early design phase. No producti
 
 Each completed snapshot MUST have its own stable identity and an encrypted root object describing how to reach its complete recoverable file selection. The server generates the snapshot UUID with `uuid4()` for every new snapshot.
 
-The immutable `Snapshot` dataclass in `server/snapshot.py` contains `snapshot_id` and `backup_set_id` as UUIDs, `root_id` as `ObjectId`, `committed_at` and `protected_until` as UTC `datetime` values, an optional `comment`, and `version`, initially 1. Its `object_catalog` property returns an `ObjectCatalogue` containing a `frozenset` of object IDs. `SnapshotService` uses the repository client ID and the selected backup-set ID when saving or loading a record. Section 11 defines the persistent representation.
+The immutable `Snapshot` dataclass in `server/snapshot.py` contains `snapshot_id` and `backup_set_id` as UUIDs, `root_id` as `ObjectId`, `committed_at` and `protected_until` as UTC `datetime` values, an optional `comment`, and `version`, initially 1. For a fully loaded snapshot, `object_catalog` returns an `ObjectCatalogue` containing a `frozenset` of object IDs. `SnapshotService` uses the repository client ID and the selected backup-set ID when saving or loading a record. Section 11 defines the persistent representation.
 
 Snapshot annotations use the shared `ObjectId` alias from `archive/objects.py` for the root ID and catalogue members.
 
@@ -158,7 +158,7 @@ The caller passes `create_snapshot()` the repository and exclusive lock from `Re
 
 Before writing packs, the service checks that the key domain contains every pack named by the location index. For a reused snapshot root it validates the stored header, ID, and type. Before publication, the service syncs the index directory even when it reuses the existing checkpoint.
 
-`list_snapshots()` reads the published snapshot metadata and defers catalogue reads. The first access to `Snapshot.object_catalog` loads and verifies the catalogue under the same repository lock and caches it for the lifetime of the instance. Snapshot equality and hashing use its metadata fields. `find_by_client_id()` returns after releasing its lock. Use the returned metadata to select a snapshot and call `get_snapshot()` to load its catalogue under a new lock.
+`list_snapshots()` reads the published snapshot metadata. Snapshot equality and hashing use its metadata fields. `find_by_client_id()` returns after releasing its lock. Use the returned metadata to select a snapshot and call `get_snapshot()` to load and verify its catalogue under a new lock.
 
 The agreed format stores two server-owned files in the backup set's snapshot directory. Both are stored without compression or encryption.
 
@@ -222,14 +222,14 @@ The server validates the metadata and catalogue of every published snapshot in t
 
 Each repository has a server-controlled minimum protection duration. Default: seven days.
 
-The server MUST obtain current UTC time through `TrustedTime.now()` on the shared clock that the daemon synchronizes with its HTTPS quorum. Snapshot commit timestamps, retention, and expiry decisions use this clock. If the clock cannot provide a valid reading, the operation raises `TrustedTimeError` before publishing or deleting a snapshot.
+The server MUST use the shared `TrustedTime` clock, synchronized with its NTS quorum. The UTC estimate from `now()` supplies `committed_at`. At commit, add the server protection duration to the later of `committed_at` and the upper UTC bound. Compare the resulting protection deadline with the lower current UTC bound for expiry decisions and the `PROTECTED` listing. If the clock cannot provide a valid reading, the operation raises `TrustedTimeError` before publishing or deleting a snapshot.
 
 For a completed snapshot:
 
 ```text
 effective_protected_until = max(snapshot.protected_until,
                                 snapshot.committed_at + current_server_protection_interval)
-protected_by_server = server_now <= effective_protected_until
+protected_by_server = server_utc_lower_bound <= effective_protected_until
 keep_snapshot = retention_selects_snapshot OR protected_by_server
 ```
 
@@ -247,7 +247,7 @@ Once a snapshot's protection period expires, client-specified retention may remo
 
 Use the hierarchical calendar selection from [retentions](https://github.com/tkn777/retentions/blob/master/retentions.py#L795-L919). The rule contains adjacent positive counts followed by case-sensitive unit codes. Each unit can occur once. Evaluate enabled units in the order `h` (hours), `d` (days), `w` (ISO weeks), `M` (months), `q` (calendar quarters), `W` (13-week blocks within the ISO week-year), and `y` (years). Use the server-assigned `committed_at` and UTC calendar boundaries. For each rule, keep the newest snapshot in each of the requested number of occupied periods, starting with the most recent eligible period. Break ties by snapshot UUID in descending order. A coarser rule considers only periods strictly before the period containing the oldest snapshot selected so far. Empty periods consume no slots. An empty rule keeps every published snapshot. Include protected snapshots in the calendar selection and apply the server protection override before removing any snapshot.
 
-Before unpublishing an eligible snapshot, verify that each snapshot being retained in its set still has a catalogue file. A missing catalogue stops the deletion. Prune removes the eligible snapshot's register entry, JSON, and catalogue in the order defined in chapter 11. Physical object reclamation remains the responsibility of asynchronous compaction.
+Before unpublishing an eligible snapshot, stream and verify each retained snapshot catalogue in its set under the repository lock. Verify that every ID is complete, the checksum matches, and the snapshot root is present. If a retained catalogue is missing or invalid, stop before changing the register. Prune removes the eligible snapshot's register entry, JSON, and catalogue in the order defined in chapter 11. Physical object reclamation remains the responsibility of asynchronous compaction.
 
 The server MUST enforce protection at every application-level deletion path, not merely during a scheduled prune job. No ordinary client or maintenance API may bypass it. A host administrator with direct filesystem control remains outside this guarantee.
 

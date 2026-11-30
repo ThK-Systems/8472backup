@@ -29,6 +29,7 @@ _ROOT = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
 def facade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ServerFacade:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return ServerFacade(tmp_path, server_fqdn="backup.example.net")
 

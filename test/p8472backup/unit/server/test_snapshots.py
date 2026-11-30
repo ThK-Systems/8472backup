@@ -36,6 +36,7 @@ def repository(tmp_path: Path) -> Repository:
 def snapshot_service(monkeypatch: pytest.MonkeyPatch) -> SnapshotService:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = _COMMITTED_AT
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return SnapshotService()
 
@@ -90,12 +91,10 @@ def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path,
     with pytest.raises(ValueError, match="Invalid snapshot object catalogue"):
         snapshot_service.get_snapshot(repository, _BACKUP_SET_ID, committed.snapshot_id)
     with RepositoryService().locked_repository(tmp_path, _CLIENT_ID) as (current, lock):
-        (deferred,) = snapshot_service.list_snapshots(current, lock)
-        with pytest.raises(ValueError, match="Invalid snapshot object catalogue"):
-            _ = deferred.object_catalog
+        assert snapshot_service.list_snapshots(current, lock) == {committed}
 
 
-def test_snapshot_catalogue_loads_once_under_the_original_lock(repository: Repository, snapshot_service: SnapshotService) -> None:
+def test_repository_listing_leaves_catalogue_loading_to_snapshot_service(repository: Repository, snapshot_service: SnapshotService) -> None:
     admin = RepositoryService()
     storage_root = repository.path.parent
     root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
@@ -110,20 +109,14 @@ def test_snapshot_catalogue_loads_once_under_the_original_lock(repository: Repos
     (detached,) = reopened.snapshots
     assert reopened.snapshots == {committed}
 
-    with admin.locked_repository(storage_root, _CLIENT_ID) as (current, lock):
-        (deferred,) = snapshot_service.list_snapshots(current, lock)
-        with pytest.raises(RuntimeError, match="Repository lock is not held"):
-            _ = detached.object_catalog
-        with pytest.raises(FileNotFoundError):
-            _ = deferred.object_catalog
+    with pytest.raises(RuntimeError, match=r"SnapshotService\.get_snapshot"):
+        _ = detached.object_catalog
+    with pytest.raises(FileNotFoundError):
+        snapshot_service.get_snapshot(reopened, _BACKUP_SET_ID, detached.snapshot_id)
 
-        catalogue_path.write_bytes(contents)
-        catalogue = deferred.object_catalog
-        assert catalogue.object_ids == {root.object_id}
-        catalogue_path.unlink()
-        assert deferred.object_catalog is catalogue
-
-    assert deferred.object_catalog is catalogue
+    catalogue_path.write_bytes(contents)
+    loaded = snapshot_service.get_snapshot(reopened, _BACKUP_SET_ID, detached.snapshot_id)
+    assert loaded.object_catalog.object_ids == {root.object_id}
 
 
 def test_create_snapshot_allocates_past_an_unindexed_pack(repository: Repository, snapshot_service: SnapshotService) -> None:

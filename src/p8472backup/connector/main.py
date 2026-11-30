@@ -15,7 +15,7 @@ _BLOCK_SIZE = 64 * 1024
 def main() -> None:
     """Run the local connector until the server closes the connection."""
     try:
-        Log.configure()
+        Log.configure(stdout_reserved=True)
         asyncio.run(_relay(DEFAULT_SOCKET_PATH, sys.stdin.fileno(), sys.stdout.fileno()))
     except (OSError, ValueError) as error:
         Log.error("Connector stopped: %s", error)

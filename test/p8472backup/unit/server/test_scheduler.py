@@ -1,5 +1,7 @@
 import asyncio
+import errno
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, suppress
 from datetime import UTC, datetime, time, timedelta
@@ -49,6 +51,7 @@ def test_scheduler_rejects_an_invalid_explicit_threshold(value: int) -> None:
 def test_queued_pull_uses_one_slot_when_capacity_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Literal["backup", "repository"], limit: int) -> None:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, 2, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     client_id, backup_set_id, key_id = UUID(int=1), UUID(int=2), UUID(int=3)
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
@@ -150,6 +153,7 @@ def test_pull_continues_with_the_next_job_after_an_oversized_backup(monkeypatch:
 def maintenance_tick(monkeypatch: pytest.MonkeyPatch) -> Mock:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, 3, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
 
     async def stop_after_tick(delay: float) -> None:
@@ -222,8 +226,8 @@ def test_scheduled_compaction_continues_after_busy_and_damaged_repositories(tmp_
         ("p8472backup", logging.INFO, "Dispatching daily pull batch"),
         ("p8472backup", logging.INFO, "Dispatching scheduled repository maintenance"),
         ("p8472backup", logging.WARNING, f"Repository discovery failed client_id={inaccessible.client_id} reason=PermissionError"),
-        ("p8472backup", logging.WARNING, f"Operation maintenance failed client_id={locked.client_id} reason=BlockingIOError"),
-        ("p8472backup", logging.WARNING, f"Operation maintenance failed client_id={damaged.client_id} reason=JSONDecodeError"),
+        ("p8472backup", logging.WARNING, f"Operation maintenance failed client_id={locked.client_id} reason=BlockingIOError detail={os.strerror(errno.EAGAIN)!r}"),
+        ("p8472backup", logging.WARNING, f"Operation maintenance failed client_id={damaged.client_id} reason=JSONDecodeError detail='Expecting property name enclosed in double quotes: line 1 column 2 (char 1)'"),
         ("p8472backup", logging.INFO, f"Backup set deleted client_id={healthy.client_id} backup_set_id={next(iter(backup_sets))}"),
     ]
     assert list(unfinished.iterdir()) == []
@@ -309,7 +313,7 @@ def test_scheduled_deletion_resumes_after_detaching_a_retired_repository(tmp_pat
         asyncio.run(Scheduler(storage_root=tmp_path).run())
     assert not repo.path.exists()
     assert (detached / "repository.json").exists()
-    assert f"Operation maintenance failed client_id={client_id} reason=OSError" in caplog.messages
+    assert f"Operation maintenance failed client_id={client_id} reason=OSError detail='Storage root sync interrupted'" in caplog.messages
 
     # Model a process stopping during recursive removal, after deleting its metadata.
     (detached / "repository.json").unlink()

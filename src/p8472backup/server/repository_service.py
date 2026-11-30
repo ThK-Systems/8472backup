@@ -89,7 +89,12 @@ class RepositoryService:
                     scope += f" backup_set_id={backup_set_id}"
                 if snapshot_id is not None:
                     scope += f" snapshot_id={snapshot_id}"
-                Log.warning("Operation %s failed %s reason=%s", operation, scope, type(error).__name__)
+                detail = str(error)
+                if isinstance(error, OSError):
+                    detail = error.strerror or detail
+                    if error.filename and (filename := Path(error.filename)).is_relative_to(path):
+                        detail = f"{filename.relative_to(path)}: {detail}"
+                Log.warning("Operation %s failed %s reason=%s detail=%.500r", operation, scope, type(error).__name__, detail)
             raise
 
     def init_repository(self, path: Path, client_id: UUID, backup_sets: Iterable[tuple[object, object]], *, mode: BackupMode = "pull", backup_set_names: Mapping[UUID, str] | None = None) -> Repository:

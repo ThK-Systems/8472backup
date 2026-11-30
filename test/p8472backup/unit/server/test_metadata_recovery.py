@@ -41,6 +41,7 @@ def _copy_directory() -> Path:
 def backed_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ServerFacade, Repository, Snapshot, Mock]:
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = _START
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
     repo = facade.init_repository(_CLIENT, {_SET: _KEY})
