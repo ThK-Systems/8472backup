@@ -28,10 +28,18 @@ class ServerFacade:
         self._storage_root = storage_root.resolve(strict=True)
         self._server_fqdn = server_fqdn
 
-    def init_repository(self, client_id: UUID, backup_sets: Mapping[UUID, UUID], *, mode: BackupMode = "pull", backup_set_names: Mapping[UUID, str] | None = None) -> Repository:
+    def init_repository(
+        self,
+        client_id: UUID,
+        backup_sets: Mapping[UUID, UUID],
+        *,
+        mode: BackupMode = "pull",
+        backup_set_names: Mapping[UUID, str] | None = None,
+        client_host_key: bytes | None = None,
+    ) -> Repository:
         """Register the initial backup sets and return the repository."""
         try:
-            return RepositoryService().init_repository(self._storage_root / str(client_id), client_id, backup_sets.items(), mode=mode, backup_set_names=backup_set_names)
+            return RepositoryService().init_repository(self._storage_root / str(client_id), client_id, backup_sets.items(), mode=mode, backup_set_names=backup_set_names, client_host_key=client_host_key)
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             Log.warning("Operation init_repository failed client_id=%s reason=%s", client_id, type(error).__name__)
             raise

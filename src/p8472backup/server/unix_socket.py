@@ -204,7 +204,7 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or set(request) != {"client_id", "mode", "backup_sets"}:
+        if not is_json_object(request) or set(request) - {"client_host_key"} != {"client_id", "mode", "backup_sets"}:
             raise ValueError("Invalid init request")
         raw_client_id, mode, sets = request["client_id"], request["mode"], request["backup_sets"]
         if not isinstance(raw_client_id, str) or not Repository.is_backup_mode(mode) or not is_json_object(sets):
@@ -212,6 +212,14 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
         client_id = UUID(raw_client_id)
         if authenticated_id is not None and authenticated_id != client_id:
             raise ValueError("Client UUID does not match the connector identity")
+        client_host_key = None
+        if authenticated_id is not None and mode == "pull":
+            key = request.get("client_host_key")
+            if not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
+                raise ValueError("A client SSH host key is required for pull registration")
+            client_host_key = key.encode("ascii")
+        elif "client_host_key" in request:
+            raise ValueError("Client SSH host keys require authenticated pull registration")
         backup_sets: dict[UUID, UUID] = {}
         names: dict[UUID, str] = {}
         for raw_set_id, details in sets.items():
@@ -225,7 +233,7 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
                 raise ValueError("Duplicate backup set ID")
             backup_sets[set_id] = UUID(raw_key_id)
             names[set_id] = name
-        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names)
+        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key)
     except FileExistsError:
         return b"Backup repository already exists."
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:

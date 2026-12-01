@@ -66,13 +66,14 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
 
 
 @pytest.mark.parametrize(
-    ("storage_configured", "error"),
+    ("authenticated", "storage_configured", "error"),
     [
-        (False, b"P8472BACKUP_STORAGE_ROOT is not configured on the server"),
-        (True, b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"),
+        (False, True, b"SSH initialization is not authorized on this connection"),
+        (True, False, b"P8472BACKUP_STORAGE_ROOT is not configured on the server"),
+        (True, True, b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"),
     ],
 )
-def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, storage_configured: bool, error: bytes) -> None:
+def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, authenticated: bool, storage_configured: bool, error: bytes) -> None:
     path = tmp_path / "server.sock"
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
     identify = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
@@ -82,7 +83,9 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, st
         async with open_unix_socket(path, facade=facade):
             reader, writer = await asyncio.open_unix_connection(str(path))
             try:
-                writer.write(identify.to_bytes() + uuid4().bytes + request.to_bytes())
+                if authenticated:
+                    writer.write(identify.to_bytes() + uuid4().bytes)
+                writer.write(request.to_bytes())
                 await writer.drain()
                 response = await asyncio.wait_for(FrameHeader.read_from(reader), timeout=2)
                 assert response == FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.ERROR, 42, len(error))

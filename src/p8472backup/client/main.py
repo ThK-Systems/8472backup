@@ -11,7 +11,7 @@ from secrets import randbits
 from shutil import which
 
 from p8472backup.client.config import BackupMode, load_init_config
-from p8472backup.client.ssh import install_pull_key, prepare_ssh_connection
+from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection
 from p8472backup.client.state import ClientState, prepare_client_state
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_INIT_BYTES, MAX_INIT_ERROR_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
@@ -75,13 +75,14 @@ async def _server_version() -> str:
 
 
 async def _init_repository(server: str, state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
-    payload = dumps(
-        {
-            "client_id": str(state.client_id),
-            "mode": mode,
-            "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
-        }
-    ).encode("utf-8")
+    registration: dict[str, object] = {
+        "client_id": str(state.client_id),
+        "mode": mode,
+        "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
+    }
+    if not dev and mode == BackupMode.PULL:
+        registration["client_host_key"] = local_host_public_key().decode("ascii")
+    payload = dumps(registration).encode("utf-8")
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 

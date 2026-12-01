@@ -15,11 +15,21 @@ from socket import getfqdn
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from p8472backup.client.state import ClientState
+from p8472backup.common.ssh_keys import normalize_public_key
+from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
 _PQC_TYPE = "mldsa44-ed25519"
-_PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
 _LOCAL_HOST_PUBLIC_KEY = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+
+
+def local_host_public_key() -> bytes:
+    """Read the public host key served by the standard local sshd setup."""
+    with _LOCAL_HOST_PUBLIC_KEY.open("rb") as stream:
+        data = stream.read(MAX_PUBLIC_KEY_BYTES + 1)
+    if len(data) > MAX_PUBLIC_KEY_BYTES:
+        raise ValueError("Local SSH host public key is too large")
+    return normalize_public_key(data)
 
 
 async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
@@ -77,7 +87,7 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     status, public_key, _ = await _command_output("ssh-keygen", "-y", "-f", str(identity))
     if status != 0:
         raise ValueError(f"Unable to read the public key for SSH identity: {identity}")
-    key = _public_key(public_key).decode("ascii")
+    key = normalize_public_key(public_key).decode("ascii")
     print(f'Add to the server account\'s authorized_keys:\nrestrict,command="8472backup-connector {state.client_id}" {key} {comment}', flush=True)
     try:
         confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
@@ -103,7 +113,7 @@ async def _verify_host_key(command: list[str], server: str, alias: str, ip: str,
             if not ip_address(ip).is_loopback:
                 raise ValueError("Unknown SSH host key; provide its verified fingerprint with --host-key-fingerprint")
             try:
-                fingerprint = _fingerprint(_public_key(_LOCAL_HOST_PUBLIC_KEY.read_bytes()).split()[1])
+                fingerprint = _fingerprint(local_host_public_key().split()[1])
             except OSError as error:
                 raise ValueError("Local SSH host key unavailable; provide its verified fingerprint with --host-key-fingerprint") from error
 
@@ -150,7 +160,7 @@ def install_pull_key(server: str, public_key: bytes) -> None:
     """Authorize a server key for the restricted pull command."""
     if not re.fullmatch(r"[a-z0-9.:%_-]+", server):
         raise ValueError("Invalid server name for the pull command")
-    key = _public_key(public_key)
+    key = normalize_public_key(public_key)
     entry = f'restrict,command="8472backup pull {server}" '.encode() + key
     directory = Path.home() / ".ssh"
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -176,20 +186,6 @@ def install_pull_key(server: str, public_key: bytes) -> None:
         stream.write(entry + b"\n")
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def _public_key(data: bytes) -> bytes:
-    words = data.strip().split(maxsplit=2)
-    if len(words) < 2 or words[0] not in _PUBLIC_KEY_TYPES or b"\n" in data.strip() or b"\r" in data.strip():
-        raise ValueError("Expected one Ed25519 or ML-DSA/Ed25519 public key")
-    algorithm, blob = words[:2]
-    try:
-        decoded = b64decode(blob, validate=True)
-    except Base64Error:
-        raise ValueError("Invalid SSH public key") from None
-    if not decoded.startswith(len(algorithm).to_bytes(4, "big") + algorithm):
-        raise ValueError("Invalid SSH public key")
-    return b" ".join((algorithm, blob))
 
 
 async def _command_output(*command: str) -> tuple[int, bytes, bytes]:

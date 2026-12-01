@@ -140,6 +140,8 @@ The intended user workflow is:
 
 Registration must be bound to approved authentication credentials, not self-asserted UUID/hostname/IP values. The bootstrap trust exchange must be documented; do not silently auto-enrol arbitrary clients.
 
+For authenticated pull registration, the client sends the public host key from `/etc/ssh/ssh_host_ed25519_key.pub`. The server binds the key to the authenticated client UUID and writes a per-client OpenSSH `known_hosts` file under `/var/lib/8472backup/pull-known-hosts/` before publishing the repository metadata. The future pull connection uses the client UUID as `HostKeyAlias` and verifies the key strictly. Replacing a pinned host key requires a separate administrative operation. Push and local development registration omit the client host key.
+
 The client starts `init_repository` in both modes. Repository creation is a create-once operation on server storage. An init request for an existing initialized repository fails. Chapter 11 defines local initialization.
 
 The user may supply a passphrase through the CLI. Exact secure input mechanisms remain OPEN; prevent accidental secret exposure in logs and avoid argv exposure as the only input mechanism.

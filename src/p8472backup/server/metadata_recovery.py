@@ -26,7 +26,8 @@ _PREPARED_FILE = "prepared.json"
 _COPY_BLOCK_SIZE = 64 * 1024
 
 
-def _state_root() -> Path:
+def server_state_directory() -> Path:
+    """Return the server state directory for the current operation."""
     return (state_directory_override.get() or DEFAULT_STATE_DIRECTORY).resolve()
 
 
@@ -49,7 +50,7 @@ class MetadataRecovery:
     def __init__(self, repository: Path, client_id: UUID, identity: UUID, lock: RepositoryLock) -> None:
         self._repository = repository
         self._lock = lock
-        self._root = _state_root()
+        self._root = server_state_directory()
         self._directory = self._root / "recovery" / str(client_id) / str(identity)
 
     @classmethod
@@ -61,7 +62,7 @@ class MetadataRecovery:
         try:
             entry = read_json(path, lock, workspace="recovery identity")
         except FileNotFoundError:
-            client_directory = _state_root() / "recovery" / str(client_id)
+            client_directory = server_state_directory() / "recovery" / str(client_id)
             if not detached and client_directory.is_dir() and any(client_directory.iterdir()):
                 raise InconsistentStateError("Metadata recovery identity is missing") from None
             return None

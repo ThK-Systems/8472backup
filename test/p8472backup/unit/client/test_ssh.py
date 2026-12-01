@@ -3,10 +3,13 @@ from base64 import b64encode
 from pathlib import Path
 from struct import pack
 from unittest.mock import patch
+from uuid import UUID
 
 import pytest
 
 from p8472backup.client import ssh
+from p8472backup.client.state import ClientState
+from p8472backup.common.ssh_keys import normalize_public_key
 
 
 _COMMAND = ["ssh", "-o", "StrictHostKeyChecking=yes"]
@@ -53,3 +56,44 @@ def test_changed_host_key_is_not_enrolled(tmp_path: Path) -> None:
 
     run.assert_awaited_once()
     assert store.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("ip", "fingerprint", "results", "message"),
+    [
+        ("192.0.2.42", "not-a-fingerprint", [], "Expected an OpenSSH SHA256"),
+        ("192.0.2.42", None, [(255, b"", _UNKNOWN)], "provide its verified fingerprint"),
+        ("127.0.0.1", None, [(255, b"", _UNKNOWN)], "Local SSH host key unavailable"),
+        ("192.0.2.42", ssh._fingerprint(_BLOB), [(255, b"", _UNKNOWN), (0, b"", b"")], "Unable to determine the SSH server port"),
+        ("192.0.2.42", ssh._fingerprint(b"YWJj"), [(255, b"", _VERIFIED)], "does not match the trusted fingerprint"),
+    ],
+)
+def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ip: str, fingerprint: str | None, results: list[tuple[int, bytes, bytes]], message: str) -> None:
+    store = tmp_path / "client.known_hosts"
+    monkeypatch.setattr(ssh, "_LOCAL_HOST_PUBLIC_KEY", tmp_path / "missing.pub")
+    with patch.object(ssh, "_command_output", side_effect=results), pytest.raises(ValueError, match=message):
+        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", ip, store, fingerprint))
+    assert not store.exists()
+
+
+def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -> None:
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {})
+    state_path = tmp_path / "client.toml"
+    identity = tmp_path / f"{state.client_id}.ssh"
+    identity.touch(mode=0o600)
+    with (
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, _KEY, b"")]) as run,
+        patch("builtins.input", return_value="yes"),
+    ):
+        command = asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state_path, state))
+    assert "StrictHostKeyChecking=yes" in command
+    assert command[-5:] == ["-i", str(identity), "--", "backup.example.net", "8472backup-connector"]
+    assert run.await_args_list[1].args == ("ssh-keygen", "-y", "-f", str(identity))
+    with pytest.raises(ValueError, match="Invalid SSH host key alias"):
+        asyncio.run(ssh.prepare_ssh_connection("invalid name", state_path, state))
+
+
+@pytest.mark.parametrize("data", (b"ssh-ed25519 $$$$", b"ssh-ed25519 YWJj", _KEY + b"\n" + _KEY))
+def test_malformed_public_key_is_rejected(data: bytes) -> None:
+    with pytest.raises(ValueError, match="public key"):
+        normalize_public_key(data)
