@@ -119,7 +119,7 @@ async def _handle_connection(
         request = await header.FrameHeader.read_from(reader)
         authenticated_id: UUID | None = None
         if request.action == header.Action.INIT and request.sub_action == header.InitSubAction.IDENTIFY:
-            if dev or facade is None or request.protocol_version != header.PROTOCOL_VERSION or request.request_id != 0 or request.payload_length != header.CLIENT_ID_BYTES:
+            if request.protocol_version != header.PROTOCOL_VERSION or request.request_id != 0 or request.payload_length != header.CLIENT_ID_BYTES:
                 raise ValueError("Invalid connector identity header")
             async with asyncio.timeout(10):
                 authenticated_id = UUID(bytes=await reader.readexactly(header.CLIENT_ID_BYTES))
@@ -133,6 +133,7 @@ async def _handle_connection(
         if request.protocol_version != header.PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 
+        response_sub_action = request.sub_action
         match request.action:
             case header.Action.VERSION:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
@@ -146,9 +147,12 @@ async def _handle_connection(
             case header.Action.INIT if request.sub_action == header.InitSubAction.REGISTER:
                 if not 0 < request.payload_length <= header.MAX_INIT_BYTES:
                     raise ValueError("Invalid init request header")
-                if facade is None or (not dev and authenticated_id is None):
+                if (dev and authenticated_id is not None) or (not dev and authenticated_id is None):
                     Log.warning("Repository initialization denied request_id=%d", request.request_id)
                     payload = b"Repository initialization is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Repository initialization requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -158,19 +162,29 @@ async def _handle_connection(
                         async with init_lock:
                             # The repository service performs synchronous storage I/O.
                             payload = await asyncio.to_thread(_init_repository, facade, data, authenticated_id)
+                if payload:
+                    response_sub_action = header.InitSubAction.ERROR
             case header.Action.INIT if request.sub_action == header.InitSubAction.PULL_KEY:
                 if request.payload_length != 0:
                     raise ValueError("Invalid pull key request header")
-                if authenticated_id is None or not pull_key:
-                    Log.warning("Pull key unavailable request_id=%d", request.request_id)
-                    payload = b""
-                else:
+                denial: bytes | None = None
+                if dev or authenticated_id is None:
+                    denial = b"SSH initialization is not authorized on this connection"
+                elif facade is None:
+                    denial = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                elif not pull_key:
+                    denial = b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"
+                if denial is None:
                     payload = pull_key
+                else:
+                    Log.warning("Pull key unavailable request_id=%d: %s", request.request_id, denial.decode("ascii"))
+                    payload = denial
+                    response_sub_action = header.InitSubAction.ERROR
             case header.Action.INIT:
                 raise ValueError("Invalid init sub-action")
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
-        writer.write(replace(request, payload_length=len(payload)).to_bytes() + payload)
+        writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
         await writer.drain()
     except asyncio.IncompleteReadError as error:
         if error.partial:

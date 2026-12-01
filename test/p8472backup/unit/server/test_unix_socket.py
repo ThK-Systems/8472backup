@@ -5,9 +5,12 @@ import socket
 import stat
 from pathlib import Path
 from struct import pack
+from uuid import uuid4
 
 import pytest
 
+from p8472backup.protocol.header import CLIENT_ID_BYTES, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
 
 
@@ -60,6 +63,35 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
         ("p8472backup", logging.INFO, f"Unix socket request protocol_version={protocol_version} action={action_name} request_id=42"),
         ("p8472backup", logging.WARNING, f"Unix socket request failed: {message}"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("storage_configured", "error"),
+    [
+        (False, b"P8472BACKUP_STORAGE_ROOT is not configured on the server"),
+        (True, b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"),
+    ],
+)
+def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, storage_configured: bool, error: bytes) -> None:
+    path = tmp_path / "server.sock"
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
+    identify = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
+    request = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.PULL_KEY, 42, 0)
+
+    async def check() -> None:
+        async with open_unix_socket(path, facade=facade):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            try:
+                writer.write(identify.to_bytes() + uuid4().bytes + request.to_bytes())
+                await writer.drain()
+                response = await asyncio.wait_for(FrameHeader.read_from(reader), timeout=2)
+                assert response == FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.ERROR, 42, len(error))
+                assert await asyncio.wait_for(reader.readexactly(response.payload_length), timeout=2) == error
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    asyncio.run(check())
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

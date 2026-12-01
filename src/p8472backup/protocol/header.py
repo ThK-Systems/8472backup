@@ -30,6 +30,7 @@ class InitSubAction(IntEnum):
     REGISTER = NO_SUB_ACTION
     IDENTIFY = 1
     PULL_KEY = 2
+    ERROR = 3
 
 
 @dataclass(frozen=True)

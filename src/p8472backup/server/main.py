@@ -45,43 +45,42 @@ def main() -> None:
 
 
 async def _run_server() -> None:
-    dev_root = getenv("P8472BACKUP_DEV_STORAGE_ROOT")
-    if dev_root is not None:
-        if not dev_root:
-            raise ValueError("P8472BACKUP_DEV_STORAGE_ROOT must name an existing directory")
-        root = Path(dev_root).resolve(strict=True)
-        if not root.is_dir():
-            raise NotADirectoryError(root)
-        dev_facade = ServerFacade(root, server_fqdn=getfqdn())
-        recovery_state = metadata_recovery.state_directory_override.set(root / ".server-state")
-        try:
-            async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=dev_facade, dev=True):
-                Log.info("Development server started version=%s socket=%s storage_root=%s", VERSION, DEFAULT_SOCKET_PATH, root)
-                await asyncio.Future[None]()
-        finally:
-            metadata_recovery.state_directory_override.reset(recovery_state)
-        return
-
-    storage_root = getenv("P8472BACKUP_STORAGE_ROOT")
-    facade = ServerFacade(Path(storage_root), server_fqdn=getfqdn()) if storage_root else None
-    pull_key = b""
-    pull_key_path = getenv("P8472BACKUP_PULL_PUBLIC_KEY")
-    if pull_key_path:
-        with Path(pull_key_path).open("rb") as stream:
-            pull_key = stream.read(MAX_PUBLIC_KEY_BYTES + 1).strip()
-        if not 0 < len(pull_key) <= MAX_PUBLIC_KEY_BYTES:
-            raise ValueError("Invalid server pull public key length")
     clock = TrustedTime()
     try:
         await clock.synchronize()
         trusted_time.server_clock = clock
+        recovery_state = None
         try:
-            async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=facade, pull_key=pull_key):
-                Log.info("Server started version=%s socket=%s", VERSION, DEFAULT_SOCKET_PATH)
-                clock_task = asyncio.create_task(clock.run(), name="trusted-time")
-                scheduler_task = asyncio.create_task(Scheduler().run(), name="scheduler")
-                tasks = (clock_task, scheduler_task)
+            dev_root = getenv("P8472BACKUP_DEV_STORAGE_ROOT")
+            dev = dev_root is not None
+            storage_root: Path | None
+            pull_key = b""
+            if dev_root is not None:
+                if not dev_root:
+                    raise ValueError("P8472BACKUP_DEV_STORAGE_ROOT must name an existing directory")
+                storage_root = Path(dev_root).resolve(strict=True)
+                if not storage_root.is_dir():
+                    raise NotADirectoryError(storage_root)
+                recovery_state = metadata_recovery.state_directory_override.set(storage_root / ".server-state")
+            else:
+                configured_root = getenv("P8472BACKUP_STORAGE_ROOT")
+                storage_root = Path(configured_root) if configured_root else None
+                pull_key_path = getenv("P8472BACKUP_PULL_PUBLIC_KEY")
+                if pull_key_path:
+                    with Path(pull_key_path).open("rb") as stream:
+                        pull_key = stream.read(MAX_PUBLIC_KEY_BYTES + 1).strip()
+                    if not 0 < len(pull_key) <= MAX_PUBLIC_KEY_BYTES:
+                        raise ValueError("Invalid server pull public key length")
+            facade = ServerFacade(storage_root, server_fqdn=getfqdn()) if storage_root is not None else None
+
+            async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=facade, dev=dev, pull_key=pull_key):
+                tasks = [asyncio.create_task(clock.run(), name="trusted-time")]
                 try:
+                    if dev:
+                        Log.info("Development server started version=%s socket=%s storage_root=%s", VERSION, DEFAULT_SOCKET_PATH, storage_root)
+                    else:
+                        Log.info("Server started version=%s socket=%s", VERSION, DEFAULT_SOCKET_PATH)
+                        tasks.append(asyncio.create_task(Scheduler().run(), name="scheduler"))
                     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in tasks:
                         if task.done():
@@ -91,6 +90,8 @@ async def _run_server() -> None:
                         task.cancel()
                     await asyncio.gather(*tasks, return_exceptions=True)
         finally:
+            if recovery_state is not None:
+                metadata_recovery.state_directory_override.reset(recovery_state)
             del trusted_time.server_clock
     finally:
         clock.close()

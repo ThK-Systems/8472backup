@@ -4,24 +4,29 @@ import asyncio
 import os
 import re
 import stat
-from base64 import b64decode
+from base64 import b64decode, b64encode
 from binascii import Error as Base64Error
 from contextlib import suppress
 from fcntl import LOCK_EX, flock
+from hashlib import sha256
+from ipaddress import ip_address
 from pathlib import Path
 from socket import getfqdn
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from p8472backup.client.state import ClientState
 
 
 _PQC_TYPE = "mldsa44-ed25519"
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
+_LOCAL_HOST_PUBLIC_KEY = Path("/etc/ssh/ssh_host_ed25519_key.pub")
 
 
-async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState) -> list[str]:
+async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
     """Prepare a key and ask the operator to authorize it before connecting."""
     host_alias = server.removesuffix(".")
+    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
+        raise ValueError("Invalid SSH host key alias")
     command = [
         "ssh",
         "-T",
@@ -30,7 +35,13 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
         "-o",
         "StrictHostKeyChecking=yes",
         "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "FingerprintHash=sha256",
+        "-o",
         "ClearAllForwardings=yes",
+        "-o",
+        "ControlPath=none",
         "-o",
         "ConnectTimeout=10",
         "-o",
@@ -38,6 +49,8 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
         "-o",
         f"HostKeyAlias={host_alias}",
     ]
+    known_hosts = state_path.with_name(f"{state.client_id}.known_hosts")
+    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint)
     identity = state_path.parent / f"{state.client_id}.ssh"
     comment = f"backup8472@{getfqdn()}"
     if not identity.exists():
@@ -45,7 +58,6 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
         status, local_keys, _ = await _command_output("ssh", "-Q", "key")
         pqc = f"ssh-{_PQC_TYPE}".encode()
         if status == 0 and pqc in local_keys.splitlines():
-            _, _, diagnostic = await _command_output(*command, "-v", "-o", "PreferredAuthentications=none", "--", server)
             signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
             if signatures is not None and pqc in signatures[1].split(b","):
                 key_type = _PQC_TYPE
@@ -74,6 +86,64 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     if not confirmed:
         raise ValueError("SSH key installation was not confirmed")
     return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+
+
+async def _verify_host_key(command: list[str], server: str, alias: str, ip: str, known_hosts: Path, fingerprint: str | None) -> tuple[list[str], bytes]:
+    if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
+        raise ValueError("Expected an OpenSSH SHA256 host key fingerprint")
+    managed = known_hosts.exists()
+    trust_option = ["-o", f'UserKnownHostsFile="{known_hosts}"']
+    if managed:
+        command = [*command, *trust_option]
+
+    probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
+    _, _, diagnostic = await _command_output(*command, *probe_args)
+    if not managed and re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
+        if fingerprint is None:
+            if not ip_address(ip).is_loopback:
+                raise ValueError("Unknown SSH host key; provide its verified fingerprint with --host-key-fingerprint")
+            try:
+                fingerprint = _fingerprint(_public_key(_LOCAL_HOST_PUBLIC_KEY.read_bytes()).split()[1])
+            except OSError as error:
+                raise ValueError("Local SSH host key unavailable; provide its verified fingerprint with --host-key-fingerprint") from error
+
+        status, settings, _ = await _command_output(*command, "-G", "--", server)
+        port = re.search(rb"^port ([0-9]+)$", settings, re.MULTILINE)
+        if status != 0 or port is None:
+            raise ValueError("Unable to determine the SSH server port")
+        _, keys, _ = await _command_output("ssh-keyscan", "-T", "5", "-p", port[1].decode("ascii"), "--", ip)
+        for line in keys.splitlines():
+            fields = line.split()
+            if len(fields) == 3 and not fields[0].startswith(b"#") and _fingerprint(fields[2]) == fingerprint:
+                with NamedTemporaryFile(dir=known_hosts.parent, prefix=".host-key-", delete_on_close=False) as output:
+                    output.write(alias.encode("ascii") + b" " + b" ".join(fields[1:]) + b"\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                    with suppress(FileExistsError):
+                        os.link(output.name, known_hosts)
+                break
+        else:
+            raise ValueError("The SSH server did not present a host key matching the trusted fingerprint")
+        command = [*command, *trust_option]
+        _, _, diagnostic = await _command_output(*command, *probe_args)
+
+    if b"SSH2_MSG_SERVICE_ACCEPT received" not in diagnostic:
+        lines = diagnostic.decode(errors="replace").splitlines()
+        detail = lines[-1] if lines and lines[-1].isprintable() else "no SSH response"
+        raise ValueError(f"SSH host verification failed: {detail}")
+    if fingerprint is not None:
+        offered = re.search(rb"Server host key: [^ ]+ (SHA256:[A-Za-z0-9+/]+)", diagnostic)
+        if offered is None or offered[1].decode("ascii") != fingerprint:
+            raise ValueError("The SSH host key does not match the trusted fingerprint")
+    return command, diagnostic
+
+
+def _fingerprint(blob: bytes) -> str:
+    try:
+        key = b64decode(blob, validate=True)
+    except Base64Error:
+        return ""
+    return "SHA256:" + b64encode(sha256(key).digest()).rstrip(b"=").decode("ascii")
 
 
 def install_pull_key(server: str, public_key: bytes) -> None:

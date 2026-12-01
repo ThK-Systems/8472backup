@@ -45,6 +45,7 @@ def main(argv: list[str] | None = None) -> None:
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
     init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
+    init.add_argument("--host-key-fingerprint", metavar="SHA256:FINGERPRINT", help="Verify and enroll an unknown SSH host key")
     args = parser.parse_args(argv)
 
     try:
@@ -55,7 +56,7 @@ def main(argv: list[str] | None = None) -> None:
                 raise ValueError("No client configuration directory found")
             config = load_init_config(directory, args.sets)
             state_path, state = prepare_client_state(args.server, config.backup_sets, args.passphrase, dev=args.dev)
-            asyncio.run(_init_repository(args.server, state_path, state, config.mode, dev=args.dev))
+            asyncio.run(_init_repository(args.server, state_path, state, config.mode, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
             return
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
@@ -73,7 +74,7 @@ async def _server_version() -> str:
     return version
 
 
-async def _init_repository(server: str, state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool) -> None:
+async def _init_repository(server: str, state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
     payload = dumps(
         {
             "client_id": str(state.client_id),
@@ -84,7 +85,7 @@ async def _init_repository(server: str, state_path: Path, state: ClientState, mo
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 
-    command = None if dev else await prepare_ssh_connection(server, state_path, state)
+    command = None if dev else await prepare_ssh_connection(server, state_path, state, host_key_fingerprint=host_key_fingerprint)
     if not dev and mode == BackupMode.PULL:
         key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
         if not key:
@@ -118,7 +119,12 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 await writer.drain()
                 writer.close()
                 response = await FrameHeader.read_from(reader)
-                if response != replace(request, payload_length=response.payload_length) or response.payload_length > max_response or (action == Action.VERSION and response.payload_length == 0):
+                failed_init = action == Action.INIT and response.sub_action == InitSubAction.ERROR
+                response_limit = MAX_INIT_ERROR_BYTES if failed_init else max_response
+                expected_sub_action = InitSubAction.ERROR if failed_init else sub_action
+                if response != replace(request, sub_action=expected_sub_action, payload_length=response.payload_length) or response.payload_length > response_limit:
+                    raise ValueError(f"Invalid {action.name.lower()} response header")
+                if action == Action.VERSION and response.payload_length == 0:
                     raise ValueError(f"Invalid {action.name.lower()} response header")
                 result = await reader.readexactly(response.payload_length)
             except ConnectionError, asyncio.IncompleteReadError:
@@ -131,6 +137,11 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 raise ValueError(f"Unexpected data after {action.name.lower()} response")
             if await process.wait() != 0:
                 raise SystemExit(1)
+            if failed_init:
+                error = result.decode("utf-8")
+                if not error.isprintable():
+                    raise ValueError("Invalid init error response")
+                raise ValueError(error)
             return result
     finally:
         if process.returncode is None:

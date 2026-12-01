@@ -10,7 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from shutil import which
 from struct import pack
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -18,6 +18,7 @@ import pytest
 from p8472backup.client import main as client_main
 from p8472backup.server import main as server_main, metadata_recovery
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.server.unix_socket import open_unix_socket
 
 
@@ -140,6 +141,13 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
     path = tmp_path / "server.sock"
     monkeypatch.setattr(server_main, "DEFAULT_SOCKET_PATH", path)
     monkeypatch.setenv("P8472BACKUP_DEV_STORAGE_ROOT", str(storage))
+    clock = Mock(spec=TrustedTime)
+
+    async def refresh() -> None:
+        await asyncio.Future[None]()
+
+    clock.run.side_effect = refresh
+    monkeypatch.setattr(server_main, "TrustedTime", lambda: clock)
 
     async def check() -> None:
         daemon = asyncio.create_task(server_main._run_server())
@@ -194,6 +202,9 @@ from pathlib import Path
 if sys.argv[1:] == ["-Q", "key"]:
     print("ssh-ed25519")
     sys.exit(0)
+if "PreferredAuthentications=none" in sys.argv:
+    print("debug1: SSH2_MSG_SERVICE_ACCEPT received", file=sys.stderr)
+    sys.exit(255)
 assert "StrictHostKeyChecking=yes" in sys.argv
 assert sys.argv[-1] == "8472backup-connector"
 state_path, = Path(os.environ["TEST_STATE_ROOT"]).glob("*.toml")
