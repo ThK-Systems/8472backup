@@ -12,3 +12,5 @@ build/
 .VSCodeCounter
 playground
 /spec/private/
+cleanup.sh
+create_scripts.sh
