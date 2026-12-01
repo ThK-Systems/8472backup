@@ -30,17 +30,13 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
     args = ["init", "BACKUP.EXAMPLE.NET.", "--dev", f"--passphrase={user_input}"]
     path = dev_home / ".state" / "8472backup" / "backup.example.net.toml"
 
-    with patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error:
-        with pytest.raises(SystemExit) as failure:
-            main.main(args)
-        assert failure.value.code == 1
+    with patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error, patch.object(main, "_init_repository"):
+        main.main(args)
         original = path.read_bytes()
-        with pytest.raises(SystemExit) as failure:
-            main.main(args)
-        assert failure.value.code == 1
+        main.main(args)
         assert path.read_bytes() == original
         info.assert_not_called()
-        assert all(user_input not in str(arg) for call in error.call_args_list for arg in call.args)
+        error.assert_not_called()
 
     saved = tomllib.loads(original.decode())
     assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42"}
@@ -54,7 +50,7 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
 
 
 def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
-    path = state.prepare_dev_state("192.0.2.42", ("firstset",))
+    path, _ = state.prepare_client_state("192.0.2.42", ("firstset",), dev=True)
 
     assert path == dev_home / ".state" / "8472backup" / "192.0.2.42.toml"
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
@@ -63,20 +59,20 @@ def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
 
 
 def test_dev_state_reports_conflicts_without_overwriting(dev_home: Path) -> None:
-    path = state.prepare_dev_state("backup.example.net", ("firstset",), "original")
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), "original", dev=True)
     original = path.read_bytes()
 
     with pytest.raises(ValueError, match="Selected backup sets do not match"):
-        state.prepare_dev_state("backup.example.net", ("second",), "original")
+        state.prepare_client_state("backup.example.net", ("second",), "original", dev=True)
     with pytest.raises(ValueError, match="Passphrase does not match"):
-        state.prepare_dev_state("backup.example.net", ("firstset",), "different")
+        state.prepare_client_state("backup.example.net", ("firstset",), "different", dev=True)
 
     assert path.read_bytes() == original
 
 
 def test_dev_state_does_not_replace_invalid_file(dev_home: Path) -> None:
-    path = state.prepare_dev_state("backup.example.net", ("firstset",))
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
     path.write_text("[server", encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid client state"):
-        state.prepare_dev_state("backup.example.net", ("firstset",))
+        state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
     assert path.read_text(encoding="utf-8") == "[server"

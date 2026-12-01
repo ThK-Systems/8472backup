@@ -1,7 +1,10 @@
 """Provide the local Unix socket for the server process."""
 
+from __future__ import annotations
+
 import asyncio
 import errno
+import json
 import os
 import socket
 import stat
@@ -10,26 +13,34 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
+from typing import TYPE_CHECKING
+from uuid import UUID
 
+from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
+
+
+if TYPE_CHECKING:
+    from p8472backup.server.server_facade import ServerFacade
 
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
 
 
 @asynccontextmanager
-async def open_unix_socket(path: Path) -> AsyncGenerator[None]:
+async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, dev: bool = False, pull_key: bytes = b"") -> AsyncGenerator[None]:
     """Listen on a socket owned by the server user for the duration of the context."""
     connections: set[asyncio.StreamWriter] = set()
     closing = False
+    init_lock = asyncio.Lock()
 
     def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> Coroutine[None, None, None] | None:
         if closing:
             writer.close()
             return None
         connections.add(writer)
-        return _handle_connection(reader, writer, connections)
+        return _handle_connection(reader, writer, connections, facade, dev, pull_key, init_lock)
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -95,9 +106,25 @@ def _unlink_socket(path: Path, expected: os.stat_result) -> bool:
     return False
 
 
-async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, connections: set[asyncio.StreamWriter]) -> None:
+async def _handle_connection(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    connections: set[asyncio.StreamWriter],
+    facade: ServerFacade | None,
+    dev: bool,
+    pull_key: bytes,
+    init_lock: asyncio.Lock,
+) -> None:
     try:
         request = await header.FrameHeader.read_from(reader)
+        authenticated_id: UUID | None = None
+        if request.action == header.Action.INIT and request.sub_action == header.InitSubAction.IDENTIFY:
+            if dev or facade is None or request.protocol_version != header.PROTOCOL_VERSION or request.request_id != 0 or request.payload_length != header.CLIENT_ID_BYTES:
+                raise ValueError("Invalid connector identity header")
+            async with asyncio.timeout(10):
+                authenticated_id = UUID(bytes=await reader.readexactly(header.CLIENT_ID_BYTES))
+                request = await header.FrameHeader.read_from(reader)
+
         try:
             action_name = header.Action(request.action).name
         except ValueError:
@@ -116,6 +143,31 @@ async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.Strea
                 payload = ServerFacade.version().encode("utf-8")
                 if not 0 < len(payload) <= header.MAX_VERSION_BYTES:
                     raise ValueError("Invalid server version length")
+            case header.Action.INIT if request.sub_action == header.InitSubAction.REGISTER:
+                if not 0 < request.payload_length <= header.MAX_INIT_BYTES:
+                    raise ValueError("Invalid init request header")
+                if facade is None or (not dev and authenticated_id is None):
+                    Log.warning("Repository initialization denied request_id=%d", request.request_id)
+                    payload = b"Repository initialization is not authorized on this connection"
+                else:
+                    async with asyncio.timeout(10):
+                        data = await reader.readexactly(request.payload_length)
+                    if init_lock.locked():
+                        payload = b"Repository initialization is busy; retry later"
+                    else:
+                        async with init_lock:
+                            # The repository service performs synchronous storage I/O.
+                            payload = await asyncio.to_thread(_init_repository, facade, data, authenticated_id)
+            case header.Action.INIT if request.sub_action == header.InitSubAction.PULL_KEY:
+                if request.payload_length != 0:
+                    raise ValueError("Invalid pull key request header")
+                if authenticated_id is None or not pull_key:
+                    Log.warning("Pull key unavailable request_id=%d", request.request_id)
+                    payload = b""
+                else:
+                    payload = pull_key
+            case header.Action.INIT:
+                raise ValueError("Invalid init sub-action")
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, payload_length=len(payload)).to_bytes() + payload)
@@ -130,3 +182,39 @@ async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.Strea
         connections.discard(writer)
         with suppress(ConnectionError):
             await writer.wait_closed()
+
+
+def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+    from p8472backup.server.json_file import is_json_object
+    from p8472backup.server.repository import Repository
+
+    try:
+        request: object = json.loads(payload.decode("utf-8"))
+        if not is_json_object(request) or set(request) != {"client_id", "mode", "backup_sets"}:
+            raise ValueError("Invalid init request")
+        raw_client_id, mode, sets = request["client_id"], request["mode"], request["backup_sets"]
+        if not isinstance(raw_client_id, str) or not Repository.is_backup_mode(mode) or not is_json_object(sets):
+            raise ValueError("Invalid init request")
+        client_id = UUID(raw_client_id)
+        if authenticated_id is not None and authenticated_id != client_id:
+            raise ValueError("Client UUID does not match the connector identity")
+        backup_sets: dict[UUID, UUID] = {}
+        names: dict[UUID, str] = {}
+        for raw_set_id, details in sets.items():
+            if not isinstance(raw_set_id, str) or not is_json_object(details) or set(details) != {"key_id", "name"}:
+                raise ValueError("Invalid backup set in init request")
+            raw_key_id, name = details["key_id"], details["name"]
+            if not isinstance(raw_key_id, str) or not isinstance(name, str):
+                raise ValueError("Invalid backup set in init request")
+            set_id = UUID(raw_set_id)
+            if set_id in backup_sets:
+                raise ValueError("Duplicate backup set ID")
+            backup_sets[set_id] = UUID(raw_key_id)
+            names[set_id] = name
+        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names)
+    except FileExistsError:
+        return b"Backup repository already exists."
+    except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
+        Log.warning("Init request failed reason=%s detail=%.256r", type(error).__name__, str(error))
+        return b"Repository initialization failed"
+    return b""

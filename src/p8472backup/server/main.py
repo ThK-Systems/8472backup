@@ -2,10 +2,15 @@
 """Entry point for the 8472backup server service."""
 
 import asyncio
+from os import getenv
+from pathlib import Path
+from socket import getfqdn
 
 from p8472backup.common.log import Log
-from p8472backup.server import trusted_time
+from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
+from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.scheduler.scheduler import Scheduler
+from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import DEFAULT_SOCKET_PATH, open_unix_socket
 
@@ -40,12 +45,38 @@ def main() -> None:
 
 
 async def _run_server() -> None:
+    dev_root = getenv("P8472BACKUP_DEV_STORAGE_ROOT")
+    if dev_root is not None:
+        if not dev_root:
+            raise ValueError("P8472BACKUP_DEV_STORAGE_ROOT must name an existing directory")
+        root = Path(dev_root).resolve(strict=True)
+        if not root.is_dir():
+            raise NotADirectoryError(root)
+        dev_facade = ServerFacade(root, server_fqdn=getfqdn())
+        recovery_state = metadata_recovery.state_directory_override.set(root / ".server-state")
+        try:
+            async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=dev_facade, dev=True):
+                Log.info("Development server started version=%s socket=%s storage_root=%s", VERSION, DEFAULT_SOCKET_PATH, root)
+                await asyncio.Future[None]()
+        finally:
+            metadata_recovery.state_directory_override.reset(recovery_state)
+        return
+
+    storage_root = getenv("P8472BACKUP_STORAGE_ROOT")
+    facade = ServerFacade(Path(storage_root), server_fqdn=getfqdn()) if storage_root else None
+    pull_key = b""
+    pull_key_path = getenv("P8472BACKUP_PULL_PUBLIC_KEY")
+    if pull_key_path:
+        with Path(pull_key_path).open("rb") as stream:
+            pull_key = stream.read(MAX_PUBLIC_KEY_BYTES + 1).strip()
+        if not 0 < len(pull_key) <= MAX_PUBLIC_KEY_BYTES:
+            raise ValueError("Invalid server pull public key length")
     clock = TrustedTime()
     try:
         await clock.synchronize()
         trusted_time.server_clock = clock
         try:
-            async with open_unix_socket(DEFAULT_SOCKET_PATH):
+            async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=facade, pull_key=pull_key):
                 Log.info("Server started version=%s socket=%s", VERSION, DEFAULT_SOCKET_PATH)
                 clock_task = asyncio.create_task(clock.run(), name="trusted-time")
                 scheduler_task = asyncio.create_task(Scheduler().run(), name="scheduler")

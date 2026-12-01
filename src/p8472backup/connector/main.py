@@ -4,19 +4,25 @@ import asyncio
 import os
 import sys
 from pathlib import Path
+from uuid import UUID
 
 from p8472backup.common.log import Log
+from p8472backup.protocol import header
 from p8472backup.server.unix_socket import DEFAULT_SOCKET_PATH
 
 
 _BLOCK_SIZE = 64 * 1024
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     """Run the local connector until the server closes the connection."""
     try:
         Log.configure(stdout_reserved=True)
-        asyncio.run(_relay(DEFAULT_SOCKET_PATH, sys.stdin.fileno(), sys.stdout.fileno()))
+        args = sys.argv[1:] if argv is None else argv
+        if len(args) > 1:
+            raise ValueError("Expected at most one client UUID")
+        client_id = UUID(args[0]) if args else None
+        asyncio.run(_relay(DEFAULT_SOCKET_PATH, sys.stdin.fileno(), sys.stdout.fileno(), client_id))
     except (OSError, ValueError) as error:
         Log.error("Connector stopped: %s", error)
         raise SystemExit(1) from error
@@ -24,10 +30,14 @@ def main() -> None:
         raise SystemExit(130) from None
 
 
-async def _relay(path: Path, stdin: int, stdout: int) -> None:
+async def _relay(path: Path, stdin: int, stdout: int, client_id: UUID | None) -> None:
     blocking_modes = ((stdin, os.get_blocking(stdin)), (stdout, os.get_blocking(stdout)))
     reader, writer = await asyncio.open_unix_connection(str(path), limit=_BLOCK_SIZE)
     try:
+        if client_id is not None:
+            identity = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.INIT, header.InitSubAction.IDENTIFY, 0, header.CLIENT_ID_BYTES)
+            writer.write(identity.to_bytes() + client_id.bytes)
+            await writer.drain()
         for fd, _ in blocking_modes:
             os.set_blocking(fd, False)
 

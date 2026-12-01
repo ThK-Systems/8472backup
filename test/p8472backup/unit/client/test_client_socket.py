@@ -1,0 +1,226 @@
+import asyncio
+import json
+import logging
+import os
+import re
+import sys
+import tomllib
+from base64 import b64encode
+from contextlib import suppress
+from pathlib import Path
+from shutil import which
+from struct import pack
+from unittest.mock import patch
+from uuid import uuid4
+
+import pytest
+
+from p8472backup.client import main as client_main
+from p8472backup.server import main as server_main, metadata_recovery
+from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.unix_socket import open_unix_socket
+
+
+@pytest.fixture
+def connector_environment(tmp_path: Path) -> dict[str, str]:
+    connector = tmp_path / "8472backup-connector"
+    socket_path = tmp_path / "server.sock"
+    connector.write_text(
+        f"""#!{sys.executable}
+from pathlib import Path
+from p8472backup.connector import main
+main.DEFAULT_SOCKET_PATH = Path({str(socket_path)!r})
+main.main()
+""",
+        encoding="utf-8",
+    )
+    connector.chmod(0o700)
+    return os.environ | {"PATH": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
+
+
+async def _run_version(env: dict[str, str]) -> tuple[int, bytes, bytes]:
+    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "p8472backup.client.main", "version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
+        assert process.returncode is not None
+        return process.returncode, stdout, stderr
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+
+
+def test_client_prints_server_version_through_connector(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock"):
+            assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
+
+    asyncio.run(check())
+    ((logger, level, message),) = caplog.record_tuples
+    assert (logger, level) == ("p8472backup", logging.INFO)
+    assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+", message)
+
+
+def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("PATH", connector_environment["PATH"])
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock"):
+            assert await client_main._server_version() == server_main.VERSION
+            assert await client_main._server_version() == server_main.VERSION
+
+    with patch.object(client_main, "randbits", side_effect=(42, 2**32 - 1)):
+        asyncio.run(check())
+
+    assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
+
+
+def test_client_reports_unavailable_server_once(connector_environment: dict[str, str]) -> None:
+    status, stdout, stderr = asyncio.run(_run_version(connector_environment))
+
+    assert status == 1
+    assert stdout == b""
+    (message,) = stderr.splitlines()
+    assert message.startswith(b"ERROR Connector stopped:")
+
+
+@pytest.fixture
+def init_environment(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    monkeypatch.setattr(metadata_recovery, "DEFAULT_STATE_DIRECTORY", tmp_path / "recovery-state")
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "client.toml").write_text('[common]\nmode = "pull"\n', encoding="utf-8")
+    for name in ("first", "second"):
+        (config / f"{name}.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    return connector_environment | {"HOME": str(home), "8472BACKUP_CONFIG_DIR": str(config), "TEST_STATE_ROOT": str(tmp_path / "client-state")}
+
+
+async def _run_init(env: dict[str, str], *, dev: bool) -> tuple[int, bytes, bytes]:
+    entry = "import os; from pathlib import Path; from p8472backup.client import main, state; state._STATE_DIRECTORY = Path(os.environ['TEST_STATE_ROOT']); main.main()"
+    args = ("init", "127.0.0.1", "--dev") if dev else ("init", "127.0.0.1")
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", entry, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(b"" if dev else b"yes\n"), timeout=15)
+        return await process.wait(), stdout, stderr
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+            await process.communicate()
+
+
+def _check_repository(state_root: Path, storage: Path) -> bytes:
+    (path,) = state_root.glob("*.toml")
+    data = path.read_bytes()
+    state = tomllib.loads(data.decode())
+    repository = storage / state["client"]["client_id"]
+    metadata = json.loads((repository / "repository.json").read_text(encoding="utf-8"))
+    assert metadata["mode"] == "pull"
+    default_key = state["client"]["default_key_id"]
+    assert (repository / "data" / "packs" / default_key).is_dir()
+    assert (repository / "data" / "index" / default_key).is_file()
+    for name, entry in state["backup_sets"].items():
+        assert metadata["backup_sets"][entry["id"]]["key_id"] == default_key
+        assert metadata["backup_sets"][entry["id"]]["name"] == name
+        assert (repository / "snapshots" / entry["id"]).is_dir()
+    return data
+
+
+def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    path = tmp_path / "server.sock"
+    monkeypatch.setattr(server_main, "DEFAULT_SOCKET_PATH", path)
+    monkeypatch.setenv("P8472BACKUP_DEV_STORAGE_ROOT", str(storage))
+
+    async def check() -> None:
+        daemon = asyncio.create_task(server_main._run_server())
+        try:
+            async with asyncio.timeout(3):
+                while not path.is_socket():
+                    if daemon.done():
+                        daemon.result()
+                        raise RuntimeError("Development server stopped before listening")
+                    await asyncio.sleep(0.01)
+            assert await _run_init(init_environment, dev=True) == (0, b"", b"")
+            state_root = tmp_path / "home" / ".state" / "8472backup"
+            original = _check_repository(state_root, storage)
+            assert (storage / ".server-state" / "recovery").is_dir()
+            assert await _run_init(init_environment, dev=True) == (1, b"", b"ERROR Init failed: Backup repository already exists.\n")
+            assert _check_repository(state_root, storage) == original
+        finally:
+            daemon.cancel()
+            with suppress(asyncio.CancelledError):
+                await daemon
+
+    asyncio.run(check())
+
+
+def test_bare_init_is_denied_on_the_regular_socket(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_init(init_environment, dev=True) == (1, b"", b"ERROR Init failed: Repository initialization is not authorized on this connection\n")
+            assert not tuple(storage.iterdir())
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("matched", (True, False))
+def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool) -> None:
+    keygen = which("ssh-keygen")
+    if keygen is None:
+        pytest.skip("OpenSSH keygen is unavailable")
+    (tmp_path / "ssh-keygen").symlink_to(keygen)
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        f"""#!{sys.executable}
+import os
+import sys
+import tomllib
+from pathlib import Path
+
+if sys.argv[1:] == ["-Q", "key"]:
+    print("ssh-ed25519")
+    sys.exit(0)
+assert "StrictHostKeyChecking=yes" in sys.argv
+assert sys.argv[-1] == "8472backup-connector"
+state_path, = Path(os.environ["TEST_STATE_ROOT"]).glob("*.toml")
+with state_path.open("rb") as stream:
+    client_id = tomllib.load(stream)["client"]["client_id"]
+os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", client_id if {matched!r} else {str(uuid4())!r}])
+""",
+        encoding="utf-8",
+    )
+    ssh.chmod(0o700)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    key = b"ssh-ed25519 " + b64encode(pack("!I", 11) + b"ssh-ed25519" + pack("!I", 32) + bytes(range(32)))
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=key):
+            status, stdout, stderr = await _run_init(init_environment, dev=False)
+            assert b'restrict,command="8472backup-connector ' in stdout
+            assert b"backup8472@" in stdout
+            authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
+            assert authorized_keys.read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
+            if matched:
+                assert (status, stderr) == (0, b"")
+                _check_repository(tmp_path / "client-state", storage)
+            else:
+                assert (status, stderr) == (1, b"ERROR Init failed: Repository initialization failed\n")
+                assert not tuple(storage.iterdir())
+
+    asyncio.run(check())

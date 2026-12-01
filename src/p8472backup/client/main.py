@@ -4,15 +4,17 @@ import argparse
 import asyncio
 from contextlib import suppress
 from dataclasses import replace
+from json import dumps
 from os import getenv, scandir
 from pathlib import Path
 from secrets import randbits
 from shutil import which
 
-from p8472backup.client.config import load_init_config
-from p8472backup.client.state import prepare_dev_state
+from p8472backup.client.config import BackupMode, load_init_config
+from p8472backup.client.ssh import install_pull_key, prepare_ssh_connection
+from p8472backup.client.state import ClientState, prepare_client_state
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
+from p8472backup.protocol.header import MAX_INIT_BYTES, MAX_INIT_ERROR_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
@@ -38,10 +40,10 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="8472backup")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version", help="Show the server version")
-    init = commands.add_parser("init", help="Prepare client state for repository initialization")
+    init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
-    init.add_argument("--dev", action="store_true", help="Use the local development state directory")
+    init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     args = parser.parse_args(argv)
 
@@ -52,9 +54,9 @@ def main(argv: list[str] | None = None) -> None:
             if directory is None:
                 raise ValueError("No client configuration directory found")
             config = load_init_config(directory, args.sets)
-            if args.dev:
-                prepare_dev_state(args.server, config.backup_sets, args.passphrase)
-            raise ValueError("Repository initialization is not implemented yet")
+            state_path, state = prepare_client_state(args.server, config.backup_sets, args.passphrase, dev=args.dev)
+            asyncio.run(_init_repository(args.server, state_path, state, config.mode, dev=args.dev))
+            return
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
         operation = "Init" if args.command == "init" else "Version request"
@@ -65,26 +67,60 @@ def main(argv: list[str] | None = None) -> None:
 
 
 async def _server_version() -> str:
-    connector = which("8472backup-connector")
-    if connector is None:
-        raise FileNotFoundError("8472backup-connector was not found in PATH")
+    version = (await _exchange(Action.VERSION, MAX_VERSION_BYTES)).decode("utf-8")
+    if not version.isprintable():
+        raise ValueError("Invalid version response text")
+    return version
 
-    process = await asyncio.create_subprocess_exec(connector, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+
+async def _init_repository(server: str, state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool) -> None:
+    payload = dumps(
+        {
+            "client_id": str(state.client_id),
+            "mode": mode,
+            "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
+        }
+    ).encode("utf-8")
+    if len(payload) > MAX_INIT_BYTES:
+        raise ValueError("Init request exceeds the maximum size")
+
+    command = None if dev else await prepare_ssh_connection(server, state_path, state)
+    if not dev and mode == BackupMode.PULL:
+        key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
+        if not key:
+            raise ValueError("Server pull public key is unavailable")
+        install_pull_key(state.fqdn or state.ip, key)
+    response = await _exchange(Action.INIT, MAX_INIT_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
+    if response:
+        error = response.decode("utf-8")
+        if not error.isprintable():
+            raise ValueError("Invalid init error response")
+        raise ValueError(error)
+
+
+async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str] | None = None) -> bytes:
+    if command is None:
+        connector = which("8472backup-connector")
+        if connector is None:
+            raise FileNotFoundError("8472backup-connector was not found in PATH")
+        command = [connector]
+
+    process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
     try:
         reader, writer = process.stdout, process.stdin
         if reader is None or writer is None:
             raise RuntimeError("Connector pipes are unavailable")
 
-        request = FrameHeader(PROTOCOL_VERSION, Action.VERSION, NO_SUB_ACTION, request_id=randbits(32), payload_length=0)
+        request = FrameHeader(PROTOCOL_VERSION, action, sub_action, request_id=randbits(32), payload_length=len(payload))
         async with asyncio.timeout(10):
             try:
-                writer.write(request.to_bytes())
+                writer.write(request.to_bytes() + payload)
                 await writer.drain()
                 writer.close()
                 response = await FrameHeader.read_from(reader)
-                if response != replace(request, payload_length=response.payload_length) or not 0 < response.payload_length <= MAX_VERSION_BYTES:
-                    raise ValueError("Invalid version response header")
-                version = (await reader.readexactly(response.payload_length)).decode("utf-8")
+                if response != replace(request, payload_length=response.payload_length) or response.payload_length > max_response or (action == Action.VERSION and response.payload_length == 0):
+                    raise ValueError(f"Invalid {action.name.lower()} response header")
+                result = await reader.readexactly(response.payload_length)
             except ConnectionError, asyncio.IncompleteReadError:
                 # A failed connector reports its own diagnostic on stderr.
                 if await process.wait() != 0:
@@ -92,12 +128,10 @@ async def _server_version() -> str:
                 raise
 
             if await reader.read(1):
-                raise ValueError("Unexpected data after version response")
+                raise ValueError(f"Unexpected data after {action.name.lower()} response")
             if await process.wait() != 0:
                 raise SystemExit(1)
-            if not version.isprintable():
-                raise ValueError("Invalid version response text")
-            return version
+            return result
     finally:
         if process.returncode is None:
             with suppress(ProcessLookupError):

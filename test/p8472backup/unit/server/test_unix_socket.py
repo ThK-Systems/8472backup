@@ -35,7 +35,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
     ("protocol_version", "action", "sub_action", "payload_length", "action_name", "message"),
     (
         pytest.param(2, 1, 0, 0, "VERSION", "Unsupported protocol version 2", id="protocol-version"),
-        pytest.param(1, 2, 0, 0, "UNKNOWN(2)", "Unsupported action 2", id="action"),
+        pytest.param(1, 99, 0, 0, "UNKNOWN(99)", "Unsupported action 99", id="action"),
         pytest.param(1, 1, 1, 0, "VERSION", "Invalid version request header", id="sub-action"),
         pytest.param(1, 1, 0, 2**63, "VERSION", "Invalid version request header", id="payload"),
     ),

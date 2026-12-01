@@ -70,19 +70,20 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_dir))
 
+    state = object()
     with (
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
-        patch.object(main, "prepare_dev_state") as prepare_state,
-        pytest.raises(SystemExit) as failure,
+        patch.object(main, "prepare_client_state", return_value=(config_dir, state)) as prepare_state,
+        patch.object(main, "_init_repository") as initialize,
     ):
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"])
 
-    assert failure.value.code == 1
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True)
+    initialize.assert_awaited_once_with("backup.example.net", config_dir, state, BackupMode.PUSH, dev=True)
     info.assert_not_called()
-    error.assert_called_once_with("%s failed: %s", "Init", "Repository initialization is not implemented yet")
+    error.assert_not_called()
 
 
 @pytest.mark.parametrize(("selection", "message"), [("firstset,", "Empty backup set name"), ("client", "Unknown backup sets: client"), ("missing", "Unknown backup sets: missing")])

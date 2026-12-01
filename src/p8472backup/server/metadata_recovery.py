@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from hashlib import file_digest, sha256
 from pathlib import Path
@@ -18,10 +19,15 @@ from p8472backup.server.lock import RepositoryLock
 
 
 DEFAULT_STATE_DIRECTORY = Path("/var/lib/8472backup")
+state_directory_override: ContextVar[Path | None] = ContextVar("state_directory_override", default=None)
 _IDENTITY_FILE = ".metadata-recovery"
 _CONFIRMED_FILE = "confirmed.json"
 _PREPARED_FILE = "prepared.json"
 _COPY_BLOCK_SIZE = 64 * 1024
+
+
+def _state_root() -> Path:
+    return (state_directory_override.get() or DEFAULT_STATE_DIRECTORY).resolve()
 
 
 @dataclass(frozen=True)
@@ -43,7 +49,7 @@ class MetadataRecovery:
     def __init__(self, repository: Path, client_id: UUID, identity: UUID, lock: RepositoryLock) -> None:
         self._repository = repository
         self._lock = lock
-        self._root = DEFAULT_STATE_DIRECTORY.resolve()
+        self._root = _state_root()
         self._directory = self._root / "recovery" / str(client_id) / str(identity)
 
     @classmethod
@@ -55,7 +61,7 @@ class MetadataRecovery:
         try:
             entry = read_json(path, lock, workspace="recovery identity")
         except FileNotFoundError:
-            client_directory = DEFAULT_STATE_DIRECTORY.resolve() / "recovery" / str(client_id)
+            client_directory = _state_root() / "recovery" / str(client_id)
             if not detached and client_directory.is_dir() and any(client_directory.iterdir()):
                 raise InconsistentStateError("Metadata recovery identity is missing") from None
             return None

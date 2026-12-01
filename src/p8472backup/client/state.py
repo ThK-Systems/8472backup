@@ -1,4 +1,4 @@
-"""Persist the local identity prepared by the development init command."""
+"""Persist the local identity prepared by the init command."""
 
 import os
 import re
@@ -16,6 +16,7 @@ from uuid import UUID, uuid4
 
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
+_STATE_DIRECTORY = Path("/var/lib/8472backup/state")
 
 
 @dataclass(frozen=True)
@@ -52,12 +53,12 @@ class ClientState:
         return "\n".join(lines) + "\n"
 
 
-def prepare_dev_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None) -> Path:
-    """Create the development state once or reuse a matching existing file."""
+def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool) -> tuple[Path, ClientState]:
+    """Create the client state once or reuse a matching existing file."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
-    directory = Path.home() / ".state" / "8472backup"
+    directory = Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
@@ -86,7 +87,7 @@ def prepare_dev_state(server: str, backup_sets: tuple[str, ...], passphrase: str
         raise ValueError(f"Selected backup sets do not match the existing state: {path}")
     if passphrase is not None and passphrase != state.passphrase:
         raise ValueError(f"Passphrase does not match the existing state: {path}")
-    return path
+    return path, state
 
 
 def _resolve_server(server: str) -> tuple[str | None, str]:

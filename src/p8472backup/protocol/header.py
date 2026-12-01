@@ -10,6 +10,10 @@ from typing import Self
 PROTOCOL_VERSION = 1
 NO_SUB_ACTION = 0
 MAX_VERSION_BYTES = 256
+MAX_INIT_BYTES = 64 * 1024
+MAX_INIT_ERROR_BYTES = 256
+MAX_PUBLIC_KEY_BYTES = 8192
+CLIENT_ID_BYTES = 16
 _HEADER = Struct("!HHHIQ")
 
 
@@ -17,6 +21,15 @@ class Action(IntEnum):
     """Define the action codes used in protocol headers."""
 
     VERSION = 1
+    INIT = 2
+
+
+class InitSubAction(IntEnum):
+    """Define the local connector preface and init requests."""
+
+    REGISTER = NO_SUB_ACTION
+    IDENTIFY = 1
+    PULL_KEY = 2
 
 
 @dataclass(frozen=True)
