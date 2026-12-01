@@ -13,6 +13,7 @@ from subprocess import DEVNULL, CompletedProcess, TimeoutExpired, run
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from p8472backup.common.error import InconsistentStateError
+from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
@@ -64,7 +65,8 @@ def ensure_ssh_key_pair(name: str, *, key_type: str = "ed25519") -> tuple[Path, 
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         flock(directory_fd, LOCK_EX)
-        if not private.exists(follow_symlinks=False):
+        created = not private.exists(follow_symlinks=False)
+        if created:
             if public.exists(follow_symlinks=False):
                 raise InconsistentStateError(f"SSH public key exists without its private key: {public}")
             with TemporaryDirectory(dir=directory, prefix=".ssh-key-") as work:
@@ -101,6 +103,8 @@ def ensure_ssh_key_pair(name: str, *, key_type: str = "ed25519") -> tuple[Path, 
                 saved = stream.read(MAX_PUBLIC_KEY_BYTES + 1)
             if len(saved) > MAX_PUBLIC_KEY_BYTES or normalize_public_key(saved) != key:
                 raise InconsistentStateError(f"SSH public key does not match the private key: {public}")
+        if created and name == SERVER_SSH_IDENTITY:
+            Log.info("Server SSH key pair created private_key=%s public_key=%s comment=%s", private, public, comment)
         return private, entry
     finally:
         os.close(directory_fd)

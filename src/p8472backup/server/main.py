@@ -63,10 +63,9 @@ async def _run_server() -> None:
                     raise NotADirectoryError(storage_root)
                 recovery_state = metadata_recovery.state_directory_override.set(storage_root / ".server-state")
             else:
+                _, pull_key = await asyncio.to_thread(ensure_ssh_key_pair, SERVER_SSH_IDENTITY)
                 configured_root = getenv("P8472BACKUP_STORAGE_ROOT")
                 storage_root = Path(configured_root) if configured_root else None
-                if storage_root is not None:
-                    _, pull_key = await asyncio.to_thread(ensure_ssh_key_pair, SERVER_SSH_IDENTITY)
             facade = ServerFacade(storage_root, server_fqdn=getfqdn()) if storage_root is not None else None
 
             async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=facade, dev=dev, pull_key=pull_key):

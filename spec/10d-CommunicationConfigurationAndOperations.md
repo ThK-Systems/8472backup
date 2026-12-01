@@ -130,7 +130,7 @@ These requirements define the concurrency architecture. Implementation details r
 
 The intended user workflow is:
 
-1. Install the Linux server. At regular startup with repository storage configured, the server creates or reuses its Ed25519 SSH key pair under `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. New keys use the comment `8472backup@<fqdn>`.
+1. Install the Linux server. On its first regular startup, the server creates its Ed25519 SSH key pair if needed and reuses it on later starts. The files are `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. New keys use the comment `8472backup@<fqdn>`.
 2. Install the client and run `8472backup init <server>` with at least one valid backup-set configuration and any encryption-passphrase input. Pass `--push` to select push mode.
 3. Generate or reuse the client account's SSH key pair under `~/.ssh/8472backup-client` and `~/.ssh/8472backup-client.pub`. Generate keys without a passphrase for unattended operations and use the comment `8472backup@<fqdn>`. Require mode `0600` for the private key.
 4. Display instructions for installing that public key on the server with the restricted command.

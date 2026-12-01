@@ -29,24 +29,33 @@ from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
 
 
-def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("storage_configured", (False, True))
+def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, storage_configured: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", tmp_path / "server.sock")
-    monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path))
+    if storage_configured:
+        monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path))
+    else:
+        monkeypatch.delenv("P8472BACKUP_STORAGE_ROOT", raising=False)
     monkeypatch.setenv("P8472BACKUP_COMPACT_THRESHOLD_PERCENT", "invalid")
     monkeypatch.setenv("P8472BACKUP_PROTECTION_SECONDS", "invalid")
 
     clock = Mock(spec=TrustedTime)
+    caplog.set_level(logging.INFO, logger="p8472backup")
     with patch.object(Log, "configure"), patch.object(main, "TrustedTime", return_value=clock), patch.object(main, "Scheduler", autospec=True) as scheduler:
         main.main()
+        main.main()
 
-    scheduler.assert_called_once_with()
-    scheduler.return_value.run.assert_awaited_once_with()
+    assert scheduler.call_count == 2
+    scheduler.assert_called_with()
+    assert scheduler.return_value.run.await_count == 2
     identity = tmp_path / ".ssh" / "8472backup-server"
     assert S_IMODE(identity.stat().st_mode) == 0o600
-    public = identity.with_suffix(".pub").read_bytes().split()
+    public_key = identity.with_suffix(".pub")
+    public = public_key.read_bytes().split()
     assert public[0] == b"ssh-ed25519"
     assert public[2] == f"8472backup@{getfqdn()}".encode()
+    assert [message for message in caplog.messages if message.startswith("Server SSH key pair created")] == [f"Server SSH key pair created private_key={identity} public_key={public_key} comment=8472backup@{getfqdn()}"]
 
 
 @pytest.mark.parametrize("value", (-1, 101))
