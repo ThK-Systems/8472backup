@@ -10,6 +10,7 @@ from secrets import randbits
 from shutil import which
 
 from p8472backup.client.config import load_init_config
+from p8472backup.client.state import prepare_dev_state
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
 
@@ -27,7 +28,7 @@ def find_config_dir() -> Path | None:
             with scandir(directory) as entries:
                 if any(entry.name.endswith(".toml") and entry.is_file() for entry in entries):
                     return directory
-        except (FileNotFoundError, NotADirectoryError):
+        except FileNotFoundError, NotADirectoryError:
             continue
     return None
 
@@ -37,9 +38,11 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="8472backup")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version", help="Show the server version")
-    init = commands.add_parser("init", help="Validate the configuration for repository initialization")
+    init = commands.add_parser("init", help="Prepare client state for repository initialization")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    init.add_argument("--dev", action="store_true", help="Use the local development state directory")
+    init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     args = parser.parse_args(argv)
 
     try:
@@ -49,7 +52,8 @@ def main(argv: list[str] | None = None) -> None:
             if directory is None:
                 raise ValueError("No client configuration directory found")
             config = load_init_config(directory, args.sets)
-            Log.info("Configuration validated for %s: mode=%s, sets=%s", args.server, config.mode, ", ".join(config.backup_sets))
+            if args.dev:
+                prepare_dev_state(args.server, config.backup_sets, args.passphrase)
             raise ValueError("Repository initialization is not implemented yet")
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:

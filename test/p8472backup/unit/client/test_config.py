@@ -70,11 +70,18 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_dir))
 
-    with patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error, pytest.raises(SystemExit) as failure:
-        main.main(["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"])
+    with (
+        patch.object(Log, "configure"),
+        patch.object(Log, "info") as info,
+        patch.object(Log, "error") as error,
+        patch.object(main, "prepare_dev_state") as prepare_state,
+        pytest.raises(SystemExit) as failure,
+    ):
+        main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"])
 
     assert failure.value.code == 1
-    info.assert_called_once_with("Configuration validated for %s: mode=%s, sets=%s", "backup.example.net", BackupMode.PUSH, "second, firstset, third")
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None)
+    info.assert_not_called()
     error.assert_called_once_with("%s failed: %s", "Init", "Repository initialization is not implemented yet")
 
 
@@ -104,16 +111,16 @@ def test_load_init_config_reports_invalid_sets_and_keeps_valid_ones(config_dir: 
     (config_dir / "invalid-retention.toml").write_text(_SET_CONFIG + "[retention]\nminutes = 30\n", encoding="utf-8")
     (config_dir / "conflicting.toml").write_text(_SET_CONFIG + 'mode = "pull"\n', encoding="utf-8")
 
-    with patch.object(Log, "warning") as warning:
+    with patch.object(Log, "error") as error:
         assert load_init_config(config_dir).backup_sets == ("firstset",)
 
-    assert [call.args[1].name for call in warning.call_args_list] == ["broken.toml", "conflicting.toml", "invalid-retention.toml"]
+    assert [call.args[1].name for call in error.call_args_list] == ["broken.toml", "conflicting.toml", "invalid-retention.toml"]
 
 
 def test_load_init_config_requires_one_valid_set(config_dir: Path) -> None:
     (config_dir / "firstset.toml").write_text(_SET_CONFIG + "[retention]\nweeks = true\n", encoding="utf-8")
 
-    with patch.object(Log, "warning") as warning, pytest.raises(ValueError, match="No valid backup sets"):
+    with patch.object(Log, "error") as error, pytest.raises(ValueError, match="No valid backup sets"):
         load_init_config(config_dir)
 
-    assert str(warning.call_args.args[2]) == "Retention weeks must be a non-negative integer"
+    assert str(error.call_args.args[2]) == "Retention weeks must be a non-negative integer"

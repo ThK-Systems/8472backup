@@ -40,11 +40,7 @@ def load_init_config(directory: Path, selections: list[str] | None = None) -> In
         raise ValueError(f"{client_file}: {error}") from error
 
     with scandir(directory) as entries:
-        files = {
-            entry.name.removesuffix(".toml"): Path(entry.path)
-            for entry in entries
-            if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()
-        }
+        files = {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()}
 
     if selections is None:
         names = sorted(files)
@@ -61,7 +57,7 @@ def load_init_config(directory: Path, selections: list[str] | None = None) -> In
         try:
             _validate_backup_set(files[name])
         except (OSError, ValueError) as error:
-            Log.warning("Invalid backup set %s: %s", files[name], error)
+            Log.error("Invalid backup set %s: %s", files[name], error)
         else:
             valid_sets.append(name)
     if not valid_sets:
