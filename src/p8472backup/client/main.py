@@ -4,11 +4,31 @@ import argparse
 import asyncio
 from contextlib import suppress
 from dataclasses import replace
+from os import getenv, scandir
+from pathlib import Path
 from secrets import randbits
 from shutil import which
 
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
+
+
+_SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
+
+
+def find_config_dir() -> Path | None:
+    """Return the first client configuration directory containing a TOML file."""
+    for location in (getenv("8472BACKUP_CONFIG_DIR"), "~/.config/8472backup", "~/.8472backup", _SYSTEM_CONFIG_DIR):
+        if not location:
+            continue
+        directory = Path(location).expanduser()
+        try:
+            with scandir(directory) as entries:
+                if any(entry.name.endswith(".toml") and entry.is_file() for entry in entries):
+                    return directory
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+    return None
 
 
 def main(argv: list[str] | None = None) -> None:
