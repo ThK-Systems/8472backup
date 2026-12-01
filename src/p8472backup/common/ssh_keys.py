@@ -8,12 +8,17 @@ from binascii import Error as Base64Error
 from fcntl import LOCK_EX, flock
 from pathlib import Path
 from shutil import which
-from subprocess import TimeoutExpired, run
+from socket import getfqdn
+from subprocess import DEVNULL, CompletedProcess, TimeoutExpired, run
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from p8472backup.common.error import InconsistentStateError
+from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
+CLIENT_SSH_IDENTITY = "8472backup-client"
+SERVER_SSH_IDENTITY = "8472backup-server"
 
 
 def normalize_public_key(data: bytes) -> bytes:
@@ -43,6 +48,74 @@ def ssh_directory() -> Path:
     return directory
 
 
+def check_private_key(path: Path) -> None:
+    """Require a private key file owned by the current user."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise PermissionError(f"SSH file must be a regular file owned by the current user with mode 0600: {path}")
+
+
+def ensure_ssh_key_pair(name: str, *, key_type: str = "ed25519") -> tuple[Path, bytes]:
+    """Create or reuse an SSH identity and publish its matching public key."""
+    directory = ssh_directory()
+    private = directory / name
+    public = private.with_suffix(".pub")
+    comment = f"8472backup@{getfqdn()}"
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flock(directory_fd, LOCK_EX)
+        if not private.exists(follow_symlinks=False):
+            if public.exists(follow_symlinks=False):
+                raise InconsistentStateError(f"SSH public key exists without its private key: {public}")
+            with TemporaryDirectory(dir=directory, prefix=".ssh-key-") as work:
+                temporary_key = Path(work) / "key"
+                if _ssh_keygen("-q", "-t", key_type, "-C", comment, "-N", "", "-f", str(temporary_key)).returncode != 0:
+                    raise ValueError(f"Unable to generate an SSH {key_type} key: {private}")
+                check_private_key(temporary_key)
+                with temporary_key.open("rb") as stream:
+                    os.fsync(stream.fileno())
+                os.link(temporary_key, private)
+            os.fsync(directory_fd)
+
+        check_private_key(private)
+        result = _ssh_keygen("-y", "-f", str(private))
+        if result.returncode != 0:
+            raise ValueError(f"Unable to read the public key for SSH identity: {private}")
+        key = normalize_public_key(result.stdout)
+        entry = key + b" " + comment.encode("utf-8")
+        try:
+            fd = os.open(public, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            # A retry can recover the public file from a durably written private key.
+            with NamedTemporaryFile(dir=directory, prefix=".ssh-key-", delete_on_close=False) as output:
+                output.write(entry + b"\n")
+                output.flush()
+                os.fsync(output.fileno())
+                os.link(output.name, public)
+            os.fsync(directory_fd)
+        else:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise PermissionError(f"Unsafe SSH public key file: {public}")
+                saved = stream.read(MAX_PUBLIC_KEY_BYTES + 1)
+            if len(saved) > MAX_PUBLIC_KEY_BYTES or normalize_public_key(saved) != key:
+                raise InconsistentStateError(f"SSH public key does not match the private key: {public}")
+        return private, entry
+    finally:
+        os.close(directory_fd)
+
+
+def _ssh_keygen(*args: str) -> CompletedProcess[bytes]:
+    ssh_keygen = which("ssh-keygen")
+    if ssh_keygen is None:
+        raise FileNotFoundError("ssh-keygen was not found in PATH")
+    try:
+        return run([ssh_keygen, *args], stdin=DEVNULL, capture_output=True, timeout=5, check=False)  # noqa: S603
+    except TimeoutExpired as error:
+        raise ValueError("ssh-keygen timed out") from error
+
+
 def known_host_entries(path: Path, alias: str) -> list[bytes]:
     """Find matching entries using OpenSSH's known_hosts matching rules."""
     try:
@@ -50,13 +123,7 @@ def known_host_entries(path: Path, alias: str) -> list[bytes]:
     except FileNotFoundError:
         return []
     _check_known_hosts(path, info)
-    ssh_keygen = which("ssh-keygen")
-    if ssh_keygen is None:
-        raise FileNotFoundError("ssh-keygen was not found in PATH")
-    try:
-        result = run([ssh_keygen, "-F", alias, "-f", str(path)], capture_output=True, timeout=5, check=False)  # noqa: S603
-    except TimeoutExpired as error:
-        raise ValueError(f"Timed out reading SSH host keys from {path}") from error
+    result = _ssh_keygen("-F", alias, "-f", str(path))
     if result.returncode not in (0, 1) or result.stderr:
         raise ValueError(f"Unable to read SSH host keys from {path}")
     return [line for line in result.stdout.splitlines() if not line.startswith(b"#")]

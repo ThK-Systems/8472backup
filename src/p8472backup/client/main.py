@@ -15,6 +15,7 @@ from p8472backup.client.ssh import install_pull_key, local_host_public_key, prep
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
 
@@ -61,20 +62,20 @@ def main(argv: list[str] | None = None) -> None:
                 raise ValueError("No client configuration directory found")
             sets = select_backup_sets(directory, args.sets)
             state_path, state = prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode)
-            asyncio.run(_init_repository(args.server, state_path, state, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
+            asyncio.run(_init_repository(args.server, state, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
             backup_directory = state_path.parent if args.dev else state_path.parent.parent
             if not args.dev:
                 print()
             print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
             if not args.dev:
-                print(f"Also back up the client SSH key at ~/.ssh/{state.client_id}.ssh.")
+                print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
             return
         if args.command == "set-mode":
             with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
                 if state.mode == args.mode:
                     print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
                     return
-                asyncio.run(_set_server_mode(state_path, state, args.mode, dev=args.dev, server=args.server))
+                asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server))
                 write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
             return
         print(asyncio.run(_server_version()))
@@ -93,7 +94,7 @@ async def _server_version() -> str:
     return version
 
 
-async def _init_repository(server: str, state_path: Path, state: ClientState, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
+async def _init_repository(server: str, state: ClientState, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
     registration: dict[str, object] = {
         "client_id": str(state.client_id),
         "mode": state.mode,
@@ -105,7 +106,7 @@ async def _init_repository(server: str, state_path: Path, state: ClientState, *,
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 
-    command = None if dev else await prepare_ssh_connection(server, state_path, state, host_key_fingerprint=host_key_fingerprint)
+    command = None if dev else await prepare_ssh_connection(server, state, host_key_fingerprint=host_key_fingerprint)
     if not dev and state.mode == BackupMode.PULL:
         await _install_server_pull_key(state, command)
     await _exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
@@ -118,8 +119,8 @@ async def _install_server_pull_key(state: ClientState, command: list[str] | None
     install_pull_key(state.fqdn or state.ip, key)
 
 
-async def _set_server_mode(state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool, server: str | None) -> None:
-    command = None if dev else registered_ssh_command(state_path, state, server=server)
+async def _set_server_mode(state: ClientState, mode: BackupMode, *, dev: bool, server: str | None) -> None:
+    command = None if dev else registered_ssh_command(state, server=server)
     request: dict[str, str] = {"mode": mode}
     if dev:
         request["client_id"] = str(state.client_id)

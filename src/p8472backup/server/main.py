@@ -7,7 +7,7 @@ from pathlib import Path
 from socket import getfqdn
 
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
+from p8472backup.common.ssh_keys import SERVER_SSH_IDENTITY, ensure_ssh_key_pair
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.scheduler.scheduler import Scheduler
 from p8472backup.server.server_facade import ServerFacade
@@ -65,12 +65,8 @@ async def _run_server() -> None:
             else:
                 configured_root = getenv("P8472BACKUP_STORAGE_ROOT")
                 storage_root = Path(configured_root) if configured_root else None
-                pull_key_path = getenv("P8472BACKUP_PULL_PUBLIC_KEY")
-                if pull_key_path:
-                    with Path(pull_key_path).open("rb") as stream:
-                        pull_key = stream.read(MAX_PUBLIC_KEY_BYTES + 1).strip()
-                    if not 0 < len(pull_key) <= MAX_PUBLIC_KEY_BYTES:
-                        raise ValueError("Invalid server pull public key length")
+                if storage_root is not None:
+                    _, pull_key = await asyncio.to_thread(ensure_ssh_key_pair, SERVER_SSH_IDENTITY)
             facade = ServerFacade(storage_root, server_fqdn=getfqdn()) if storage_root is not None else None
 
             async with open_unix_socket(DEFAULT_SOCKET_PATH, facade=facade, dev=dev, pull_key=pull_key):

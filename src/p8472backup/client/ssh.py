@@ -11,13 +11,9 @@ from fcntl import LOCK_EX, flock
 from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
-from shutil import copyfileobj
-from socket import getfqdn
-from tempfile import NamedTemporaryFile, TemporaryDirectory
-from uuid import UUID
 
 from p8472backup.client.state import ClientState
-from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
@@ -34,38 +30,22 @@ def local_host_public_key() -> bytes:
     return normalize_public_key(data)
 
 
-async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
+async def prepare_ssh_connection(server: str, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
     """Prepare a key and ask the operator to authorize it before connecting."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
     command = _ssh_command(host_alias, state.ip)
     pin_alias = f"8472backup-server-{state.client_id}"
     command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint, pin_alias=pin_alias)
-    identity = _client_identity(state_path, state.client_id)
-    comment = f"backup8472@{getfqdn()}"
-    if not identity.exists():
-        key_type = "ed25519"
-        status, local_keys, _ = await _command_output("ssh", "-Q", "key")
+    key_type = "ed25519"
+    if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
+        signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
         pqc = f"ssh-{_PQC_TYPE}".encode()
-        if status == 0 and pqc in local_keys.splitlines():
-            signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
-            if signatures is not None and pqc in signatures[1].split(b","):
+        if signatures is not None and pqc in signatures[1].split(b","):
+            status, local_keys, _ = await _command_output("ssh", "-Q", "key")
+            if status == 0 and pqc in local_keys.splitlines():
                 key_type = _PQC_TYPE
-        with TemporaryDirectory(dir=identity.parent, prefix=".ssh-key-") as directory:
-            temporary_key = Path(directory) / "key"
-            status, _, _ = await _command_output("ssh-keygen", "-q", "-t", key_type, "-C", comment, "-N", "", "-f", str(temporary_key))
-            if status != 0:
-                raise ValueError(f"Unable to generate an SSH {key_type} key")
-            with temporary_key.open("rb") as stream:
-                os.fsync(stream.fileno())
-            with suppress(FileExistsError):
-                os.link(temporary_key, identity)
-
-    _check_ssh_file(identity)
-    status, public_key, _ = await _command_output("ssh-keygen", "-y", "-f", str(identity))
-    if status != 0:
-        raise ValueError(f"Unable to read the public key for SSH identity: {identity}")
-    key = normalize_public_key(public_key).decode("ascii")
-    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key} {comment}\n', flush=True)
+    identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, key_type=key_type)
+    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {public_key.decode("utf-8")}\n', flush=True)
     try:
         confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
@@ -75,10 +55,10 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
 
 
-def registered_ssh_command(state_path: Path, state: ClientState, *, server: str | None = None) -> list[str]:
+def registered_ssh_command(state: ClientState, *, server: str | None = None) -> list[str]:
     """Use the registered identity and existing host trust for an SSH request."""
-    identity = _client_identity(state_path, state.client_id)
-    _check_ssh_file(identity)
+    identity = ssh_directory() / CLIENT_SSH_IDENTITY
+    check_private_key(identity)
     server, host_alias, known_hosts = _server_host(state, server)
     command = _ssh_command(host_alias, state.ip)
     if host_alias != server:
@@ -125,41 +105,6 @@ def _ssh_command(host_alias: str, ip: str) -> list[str]:
         "-o",
         f"HostKeyAlias={host_alias}",
     ]
-
-
-def _check_ssh_file(path: Path) -> None:
-    info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
-        raise PermissionError(f"SSH file must be a regular file owned by the client user with mode 0600: {path}")
-
-
-def _client_identity(state_path: Path, client_id: UUID) -> Path:
-    directory = ssh_directory()
-    identity = directory / f"{client_id}.ssh"
-    legacy = state_path.with_name(identity.name)
-    if legacy == identity:
-        return identity
-    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        flock(directory_fd, LOCK_EX)
-        if identity.exists(follow_symlinks=False) or not legacy.exists(follow_symlinks=False):
-            return identity
-
-        _check_ssh_file(legacy)
-        with legacy.open("rb") as source, NamedTemporaryFile(dir=directory, prefix=".ssh-key-", delete_on_close=False) as output:
-            os.fchmod(output.fileno(), 0o600)
-            copyfileobj(source, output)
-            output.flush()
-            os.fsync(output.fileno())
-            try:
-                os.link(output.name, identity)
-            except FileExistsError:
-                return identity
-        os.fsync(directory_fd)
-        legacy.unlink()
-        return identity
-    finally:
-        os.close(directory_fd)
 
 
 async def _verify_host_key(

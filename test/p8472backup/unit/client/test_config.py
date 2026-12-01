@@ -84,7 +84,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
     prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode)
-    initialize.assert_awaited_once_with("backup.example.net", config_dir, state, dev=True, host_key_fingerprint=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, host_key_fingerprint=None)
     info.assert_not_called()
     error.assert_not_called()
 

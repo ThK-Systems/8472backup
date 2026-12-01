@@ -249,12 +249,12 @@ def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_en
     state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "", {"first": uuid4()}, BackupMode.PULL)
     connector = str(tmp_path / "8472backup-connector")
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
-    expected = "P8472BACKUP_PULL_PUBLIC_KEY" if storage_configured else "P8472BACKUP_STORAGE_ROOT"
+    expected = "Server pull public key is unavailable" if storage_configured else "P8472BACKUP_STORAGE_ROOT is not configured on the server"
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            with pytest.raises(ValueError, match=rf"{expected} is not configured on the server"):
-                await client_main._init_repository("127.0.0.1", tmp_path / "127.0.0.1.toml", state, dev=False)
+            with pytest.raises(ValueError, match=expected):
+                await client_main._init_repository("127.0.0.1", state, dev=False)
 
     with (
         patch.object(client_main, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]),
@@ -307,7 +307,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
             status, stdout, stderr = await _run_init(init_environment, dev=False, push=push)
             assert stdout.startswith(b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ")
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
-            assert b"backup8472@" in stdout
+            assert b"8472backup@" in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             if push:
                 assert not authorized_keys.exists()
@@ -318,8 +318,9 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
-                identity = tmp_path / "home" / ".ssh" / f"{state['client']['client_id']}.ssh"
+                identity = tmp_path / "home" / ".ssh" / "8472backup-client"
                 assert identity.stat().st_mode & 0o777 == 0o600
+                assert identity.with_suffix(".pub").read_bytes().strip() in stdout
                 assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 if push:

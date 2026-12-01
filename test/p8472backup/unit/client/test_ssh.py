@@ -10,7 +10,8 @@ import pytest
 
 from p8472backup.client import ssh
 from p8472backup.client.state import BackupMode, ClientState
-from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key
+from p8472backup.common.error import InconsistentStateError
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, SERVER_SSH_IDENTITY, ensure_ssh_key_pair, known_host_entries, normalize_public_key
 
 
 _COMMAND = ["ssh", "-o", "StrictHostKeyChecking=yes"]
@@ -93,31 +94,25 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
-    state_path = tmp_path / "backup.example.net.toml"
-    legacy = tmp_path / f"{state.client_id}.ssh"
-    legacy.write_bytes(b"existing private key")
-    legacy.chmod(0o600)
-    identity = tmp_path / ".ssh" / legacy.name
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
     with (
-        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, _KEY, b"")]) as run,
+        patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run,
         patch("builtins.input", return_value="yes"),
     ):
-        command = asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state_path, state))
+        command = asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state))
     assert "StrictHostKeyChecking=yes" in command
     assert command[-5:] == ["-i", str(identity), "--", "backup.example.net", "8472backup-connector"]
-    assert run.await_args_list[1].args == ("ssh-keygen", "-y", "-f", str(identity))
-    assert identity.read_bytes() == b"existing private key"
+    run.assert_awaited_once()
+    assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
-    assert not legacy.exists()
     with pytest.raises(ValueError, match="Invalid SSH host key alias"):
-        asyncio.run(ssh.prepare_ssh_connection("invalid name", state_path, state))
+        asyncio.run(ssh.prepare_ssh_connection("invalid name", state))
 
 
 def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH)
-    state_path = tmp_path / "backup.example.net.toml"
-    identity = tmp_path / ".ssh" / f"{state.client_id}.ssh"
+    identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
     identity.parent.mkdir(mode=0o700)
     identity.touch(mode=0o600)
     shared = identity.parent / "known_hosts"
@@ -125,17 +120,17 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     shared.write_bytes(f"backup,{pin_alias} ".encode() + _KEY + b"\n")
     shared.chmod(0o600)
 
-    command = ssh.registered_ssh_command(state_path, state, server=state.ip)
+    command = ssh.registered_ssh_command(state, server=state.ip)
 
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     assert f"HostKeyAlias={pin_alias}" in command
     assert "HostName=192.0.2.42" in command
     assert "StrictHostKeyChecking=yes" in command
     assert f'UserKnownHostsFile="{shared}"' in command
-    assert ssh.registered_ssh_command(state_path, state) == command
+    assert ssh.registered_ssh_command(state) == command
 
     shared.unlink()
-    command = ssh.registered_ssh_command(state_path, state, server=state.ip)
+    command = ssh.registered_ssh_command(state, server=state.ip)
     assert "HostKeyAlias=192.0.2.42" in command
     assert command[-2:] == ["192.0.2.42", "8472backup-connector"]
 
@@ -144,15 +139,35 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
 def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
-    identity = tmp_path / f"{state.client_id}.ssh"
+    identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
+    identity.parent.mkdir(mode=0o700)
     identity.touch()
     identity.chmod(mode)
 
-    with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*\.ssh$"):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", tmp_path / "backup.example.net.toml", state))
+    with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*8472backup-client$"):
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state))
 
     run.assert_awaited_once()
     assert S_IMODE(identity.stat().st_mode) == mode
+
+
+def test_key_pair_reuses_private_key_and_checks_public_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
+    public = identity.with_suffix(".pub")
+    saved_identity = identity.read_bytes()
+    public.unlink()
+
+    assert ensure_ssh_key_pair(CLIENT_SSH_IDENTITY) == (identity, public_key)
+    assert public.read_bytes() == public_key + b"\n"
+    assert identity.read_bytes() == saved_identity
+
+    _, server_key = ensure_ssh_key_pair(SERVER_SSH_IDENTITY)
+    public.write_bytes(server_key + b"\n")
+    with pytest.raises(InconsistentStateError, match="does not match the private key"):
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
+    assert identity.read_bytes() == saved_identity
+    assert public.read_bytes() == server_key + b"\n"
 
 
 @pytest.mark.parametrize("data", (b"ssh-ed25519 $$$$", b"ssh-ed25519 YWJj", _KEY + b"\n" + _KEY))

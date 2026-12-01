@@ -72,7 +72,7 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
     [
         (False, True, b"SSH initialization is not authorized on this connection"),
         (True, False, b"P8472BACKUP_STORAGE_ROOT is not configured on the server"),
-        (True, True, b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"),
+        (True, True, b"Server pull public key is unavailable"),
     ],
 )
 def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, authenticated: bool, storage_configured: bool, error: bytes) -> None:

@@ -7,6 +7,8 @@ from contextlib import ExitStack, suppress
 from datetime import UTC, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
+from socket import getfqdn
+from stat import S_IMODE
 from threading import Event
 from typing import Literal
 from unittest.mock import Mock, patch
@@ -28,6 +30,7 @@ from p8472backup.server.trusted_time import TrustedTime
 
 
 def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", tmp_path / "server.sock")
     monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_COMPACT_THRESHOLD_PERCENT", "invalid")
@@ -39,6 +42,11 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
 
     scheduler.assert_called_once_with()
     scheduler.return_value.run.assert_awaited_once_with()
+    identity = tmp_path / ".ssh" / "8472backup-server"
+    assert S_IMODE(identity.stat().st_mode) == 0o600
+    public = identity.with_suffix(".pub").read_bytes().split()
+    assert public[0] == b"ssh-ed25519"
+    assert public[2] == f"8472backup@{getfqdn()}".encode()
 
 
 @pytest.mark.parametrize("value", (-1, 101))

@@ -173,7 +173,7 @@ async def _handle_connection(
                 elif facade is None:
                     denial = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
                 elif not pull_key:
-                    denial = b"P8472BACKUP_PULL_PUBLIC_KEY is not configured on the server"
+                    denial = b"Server pull public key is unavailable"
                 if denial is None:
                     payload = pull_key
                 else:

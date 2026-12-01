@@ -130,9 +130,9 @@ These requirements define the concurrency architecture. Implementation details r
 
 The intended user workflow is:
 
-1. Install the Linux server. During installation, generate an Ed25519 SSH key pair for the user running the installation. Set the SSH key comment to `8472backup-<user>@<fqdn>`, using that account's username and the server's fully qualified domain name.
+1. Install the Linux server. At regular startup with repository storage configured, the server creates or reuses its Ed25519 SSH key pair under `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. New keys use the comment `8472backup@<fqdn>`.
 2. Install the client and run `8472backup init <server>` with at least one valid backup-set configuration and any encryption-passphrase input. Pass `--push` to select push mode.
-3. Generate a client authentication key without a passphrase for unattended operations where needed. Store it as `~/.ssh/<client-id>.ssh` with mode `0600`.
+3. Generate or reuse the client account's SSH key pair under `~/.ssh/8472backup-client` and `~/.ssh/8472backup-client.pub`. Generate keys without a passphrase for unattended operations and use the comment `8472backup@<fqdn>`. Require mode `0600` for the private key.
 4. Display instructions for installing that public key on the server with the restricted command.
 5. For server-initiated pull, install the server's public SSH key on the client with the corresponding restricted command. Push-only operation does not itself require a server-to-client SSH connection; bootstrap details remain OPEN.
 6. Generate a stable host UUID and the selected encryption material.
@@ -148,7 +148,7 @@ The client starts `init_repository` in both modes. Repository creation is a crea
 
 The user may supply a passphrase through the CLI. Exact secure input mechanisms remain OPEN; prevent accidental secret exposure in logs and avoid argv exposure as the only input mechanism.
 
-The passphrase-protection and key-separation direction is defined in chapter 7. OPEN: exact backup key generation/wrapping and unattended unlocking, server SSH key storage, address updates, host reinstallation, recovery/re-enrolment, and authentication-key rotation.
+The passphrase-protection and key-separation direction is defined in chapter 7. OPEN: exact backup key generation/wrapping and unattended unlocking, address updates, host reinstallation, recovery/re-enrolment, and authentication-key rotation.
 
 Switch the server's SSH authentication key to a post-quantum signature key once a suitable algorithm is supported by the OpenSSH versions on both peers. An ML-DSA-based key is a candidate. Hybrid SSH key exchange with ML-KEM, the standard derived from Kyber, is evaluated separately under [the quantum security review](10b-CryptographyObjectsAndPacks.md#76-quantum-security-review).
 ## 15. Backup descriptions and configuration
