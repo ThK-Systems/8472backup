@@ -1,6 +1,7 @@
 import asyncio
 from base64 import b64encode
 from pathlib import Path
+from stat import S_IMODE
 from struct import pack
 from unittest.mock import patch
 from uuid import UUID
@@ -33,6 +34,7 @@ def test_unknown_host_enrolls_only_the_verified_key(tmp_path: Path, monkeypatch:
         command, _ = asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", ip, store, fingerprint))
 
     assert store.read_bytes() == b"backup.example.net " + _KEY + b"\n"
+    assert S_IMODE(store.stat().st_mode) == 0o600
     assert command == [*_COMMAND, "-o", f'UserKnownHostsFile="{store}"']
     assert run.await_args_list[2].args == ("ssh-keyscan", "-T", "5", "-p", "2222", "--", ip)
 
@@ -49,6 +51,7 @@ def test_changed_host_key_is_not_enrolled(tmp_path: Path) -> None:
     store = tmp_path / "client.known_hosts"
     original = b"backup.example.net " + _KEY + b"\n"
     store.write_bytes(original)
+    store.chmod(0o600)
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _HOST_CHANGED)) as run:
         with pytest.raises(ValueError, match="SSH host verification failed"):
@@ -56,6 +59,18 @@ def test_changed_host_key_is_not_enrolled(tmp_path: Path) -> None:
 
     run.assert_awaited_once()
     assert store.read_bytes() == original
+
+
+def test_managed_host_key_rejects_wrong_permissions_before_ssh(tmp_path: Path) -> None:
+    store = tmp_path / "client.known_hosts"
+    store.write_bytes(b"backup.example.net " + _KEY + b"\n")
+    store.chmod(0o644)
+
+    with patch.object(ssh, "_command_output") as run, pytest.raises(PermissionError, match=r"mode 0600: .*client\.known_hosts$"):
+        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store, None))
+
+    run.assert_not_called()
+    assert S_IMODE(store.stat().st_mode) == 0o644
 
 
 @pytest.mark.parametrize(
@@ -91,6 +106,20 @@ def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -
     assert run.await_args_list[1].args == ("ssh-keygen", "-y", "-f", str(identity))
     with pytest.raises(ValueError, match="Invalid SSH host key alias"):
         asyncio.run(ssh.prepare_ssh_connection("invalid name", state_path, state))
+
+
+@pytest.mark.parametrize("mode", (0o400, 0o640))
+def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int) -> None:
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
+    identity = tmp_path / f"{state.client_id}.ssh"
+    identity.touch()
+    identity.chmod(mode)
+
+    with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*\.ssh$"):
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", tmp_path / "backup.example.net.toml", state))
+
+    run.assert_awaited_once()
+    assert S_IMODE(identity.stat().st_mode) == mode
 
 
 @pytest.mark.parametrize("data", (b"ssh-ed25519 $$$$", b"ssh-ed25519 YWJj", _KEY + b"\n" + _KEY))

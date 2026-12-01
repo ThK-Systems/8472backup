@@ -81,9 +81,7 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
             with suppress(FileExistsError):
                 os.link(temporary_key, identity)
 
-    info = identity.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
-        raise PermissionError(f"Invalid permissions or owner for the SSH identity: {identity}")
+    _check_ssh_file(identity)
     status, public_key, _ = await _command_output("ssh-keygen", "-y", "-f", str(identity))
     if status != 0:
         raise ValueError(f"Unable to read the public key for SSH identity: {identity}")
@@ -98,12 +96,22 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
 
 
+def _check_ssh_file(path: Path) -> None:
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+        raise PermissionError(f"SSH file must be a regular file owned by the client user with mode 0600: {path}")
+
+
 async def _verify_host_key(command: list[str], server: str, alias: str, ip: str, known_hosts: Path, fingerprint: str | None) -> tuple[list[str], bytes]:
     if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
         raise ValueError("Expected an OpenSSH SHA256 host key fingerprint")
-    managed = known_hosts.exists()
     trust_option = ["-o", f'UserKnownHostsFile="{known_hosts}"']
-    if managed:
+    try:
+        _check_ssh_file(known_hosts)
+    except FileNotFoundError:
+        managed = False
+    else:
+        managed = True
         command = [*command, *trust_option]
 
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
@@ -126,6 +134,7 @@ async def _verify_host_key(command: list[str], server: str, alias: str, ip: str,
             fields = line.split()
             if len(fields) == 3 and not fields[0].startswith(b"#") and _fingerprint(fields[2]) == fingerprint:
                 with NamedTemporaryFile(dir=known_hosts.parent, prefix=".host-key-", delete_on_close=False) as output:
+                    os.fchmod(output.fileno(), 0o600)
                     output.write(alias.encode("ascii") + b" " + b" ".join(fields[1:]) + b"\n")
                     output.flush()
                     os.fsync(output.fileno())
@@ -134,6 +143,7 @@ async def _verify_host_key(command: list[str], server: str, alias: str, ip: str,
                 break
         else:
             raise ValueError("The SSH server did not present a host key matching the trusted fingerprint")
+        _check_ssh_file(known_hosts)
         command = [*command, *trust_option]
         _, _, diagnostic = await _command_output(*command, *probe_args)
 

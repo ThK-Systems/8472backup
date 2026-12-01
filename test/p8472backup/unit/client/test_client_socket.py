@@ -106,7 +106,7 @@ def init_environment(tmp_path: Path, connector_environment: dict[str, str], monk
     return connector_environment | {
         "HOME": str(home),
         "8472BACKUP_CONFIG_DIR": str(config),
-        "TEST_STATE_ROOT": str(tmp_path / "client-state"),
+        "TEST_STATE_ROOT": str(tmp_path / "8472backup" / "state"),
         "TEST_CLIENT_HOST_KEY": str(host_key),
     }
 
@@ -177,8 +177,10 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
                         raise RuntimeError("Development server stopped before listening")
                     await asyncio.sleep(0.01)
             push = mode is BackupMode.PUSH
-            assert await _run_init(init_environment, dev=True, push=push) == (0, b"", b"")
             state_root = tmp_path / "home" / ".state" / "8472backup"
+            status, stdout, stderr = await _run_init(init_environment, dev=True, push=push)
+            assert (status, stderr) == (0, b"")
+            assert stdout.startswith(f"Back up the contents of {state_root} regularly.".encode())
             original = _check_repository(state_root, storage, mode)
             assert (storage / ".server-state" / "recovery").is_dir()
             assert not (storage / ".server-state" / "pull-known-hosts").exists()
@@ -260,6 +262,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
     storage.mkdir()
     facade = ServerFacade(storage, server_fqdn="backup.example.net")
     key = _ed25519_key(bytes(range(32)))
+    state_root = Path(init_environment["TEST_STATE_ROOT"])
     push = mode is BackupMode.PUSH
     if push:
         Path(init_environment["TEST_CLIENT_HOST_KEY"]).unlink()
@@ -276,7 +279,9 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert authorized_keys.read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
             if matched:
                 assert (status, stderr) == (0, b"")
-                state = tomllib.loads(_check_repository(tmp_path / "client-state", storage, mode).decode())
+                assert f"Back up the contents of {state_root.parent} regularly.".encode() in stdout
+                assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
+                state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 known_hosts = tmp_path / "recovery-state" / "pull-known-hosts"
                 if push:
                     assert not known_hosts.exists()
@@ -285,6 +290,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                     assert (known_hosts / f"{client}.known_hosts").read_bytes() == client.encode("ascii") + b" " + Path(init_environment["TEST_CLIENT_HOST_KEY"]).read_bytes()
             else:
                 assert (status, stderr) == (1, b"ERROR Init failed: Repository initialization failed\n")
+                assert b"Back up the contents of" not in stdout
                 assert not tuple(storage.iterdir())
                 assert not (tmp_path / "recovery-state" / "pull-known-hosts").exists()
 

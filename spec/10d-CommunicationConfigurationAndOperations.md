@@ -134,9 +134,9 @@ The intended user workflow is:
 4. Display instructions for installing that public key on the server with the restricted command.
 5. For server-initiated pull, install the server's public SSH key on the client with the corresponding restricted command. Push-only operation does not itself require a server-to-client SSH connection; bootstrap details remain OPEN.
 6. Generate a stable host UUID and the selected encryption material.
-7. Persist the client's state, including identity, encryption material, and backup mode, in a TOML file named after the server's FQDN or IP address. Store the file under `/var/lib/8472backup/state/` on Linux or under `~/.state/8472backup/` with `--dev`.
+7. Persist the client's state, including identity, encryption material, and backup mode, in a TOML file named after the server's FQDN or IP address. Store the file under `/var/lib/8472backup/state/` on Linux or under `~/.state/8472backup/` with `--dev`. Require mode `0700` for the project state directories and mode `0600` for the state TOML, private SSH identity, and managed `known_hosts` file.
 8. Authenticate to the server and request repository initialization with the client mode and the required operational fields for all valid sets. The client reports invalid set configurations individually. The server validates the submitted operational fields and registers all accepted sets together. Pull scheduling starts after successful registration for a client in pull mode. Omitted mode defaults to pull.
-9. Clearly tell the user to back up the recovery state separately.
+9. After successful initialization, tell the user to back up the contents of `/var/lib/8472backup` regularly because it holds the client's only copy of the keys and passphrases needed for recovery. With `--dev`, name the development state directory instead.
 
 Registration must be bound to approved authentication credentials, not self-asserted UUID/hostname/IP values. The bootstrap trust exchange must be documented; do not silently auto-enrol arbitrary clients.
 

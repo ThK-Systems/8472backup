@@ -70,15 +70,17 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
     directory = Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not dev:
+        root = directory.parent
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        _check_state_directory(root, root.lstat())
+    directory.mkdir(mode=0o700, parents=dev, exist_ok=True)
     filename = fqdn if fqdn is not None and len(fqdn) <= 250 else ip
     path = directory / f"{filename}.toml"
 
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        info = os.fstat(directory_fd)
-        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise PermissionError(f"State directory must be owned and writable only by the client user: {directory}")
+        _check_state_directory(directory, os.fstat(directory_fd))
         flock(directory_fd, LOCK_EX)
         try:
             state, needs_mode = _read_state(path, mode)
@@ -110,6 +112,11 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         return path, state
     finally:
         os.close(directory_fd)
+
+
+def _check_state_directory(path: Path, info: os.stat_result) -> None:
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise PermissionError(f"State directory must be owned by the client user with mode 0700: {path}")
 
 
 def _resolve_server(server: str) -> tuple[str | None, str]:

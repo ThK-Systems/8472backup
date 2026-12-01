@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> None:
             sets = select_backup_sets(directory, args.sets)
             state_path, state = prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode)
             asyncio.run(_init_repository(args.server, state_path, state, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
+            backup_directory = state_path.parent if args.dev else state_path.parent.parent
+            print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
             return
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:

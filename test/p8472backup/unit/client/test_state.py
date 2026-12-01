@@ -40,6 +40,7 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
     saved = tomllib.loads(original.decode())
     assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42"}
     assert saved["client"]["mode"] == "pull"
+    assert S_IMODE(path.parent.stat().st_mode) == 0o700
     assert S_IMODE(path.stat().st_mode) == 0o600
     key = saved["client"]["default_key_id"]
     assert saved["key_domains"] == {key: {"passphrase": user_input}}
@@ -93,6 +94,31 @@ def test_dev_state_does_not_replace_invalid_file(dev_home: Path) -> None:
     with pytest.raises(ValueError, match="Invalid client state"):
         state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
     assert path.read_text(encoding="utf-8") == "[server"
+
+
+@pytest.mark.parametrize(("directory", "bad_mode", "required"), [(True, 0o750, "0700"), (False, 0o640, "0600")])
+def test_dev_state_rejects_wrong_permissions(dev_home: Path, directory: bool, bad_mode: int, required: str) -> None:
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+    target = path.parent if directory else path
+    target.chmod(bad_mode)
+
+    with pytest.raises(PermissionError, match=rf"mode {required}: .*{target.name}$"):
+        state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+
+    assert S_IMODE(target.stat().st_mode) == bad_mode
+
+
+def test_production_state_rejects_wrong_root_permissions(dev_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = dev_home / "8472backup"
+    root.mkdir()
+    root.chmod(0o755)
+    directory = root / "state"
+    monkeypatch.setattr(state, "_STATE_DIRECTORY", directory)
+
+    with pytest.raises(PermissionError, match=r"mode 0700: .*8472backup$"):
+        state.prepare_client_state("backup.example.net", ("firstset",), dev=False)
+
+    assert not directory.exists()
 
 
 @pytest.mark.parametrize("invalid", ['"backup"', "true"])
