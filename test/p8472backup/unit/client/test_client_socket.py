@@ -314,7 +314,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert authorized_keys.read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
             if matched:
                 assert (status, stderr) == (0, b"")
-                assert f"Back up the contents of {state_root.parent} regularly.".encode() in stdout
+                assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 known_hosts = tmp_path / "recovery-state" / "pull-known-hosts"
