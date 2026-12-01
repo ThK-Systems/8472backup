@@ -42,7 +42,10 @@ async def _relay(path: Path, stdin: int, stdout: int, client_id: UUID | None) ->
             identity += ip_address(fields[0]).packed
 
     blocking_modes = ((stdin, os.get_blocking(stdin)), (stdout, os.get_blocking(stdout)))
-    reader, writer = await asyncio.open_unix_connection(str(path), limit=_BLOCK_SIZE)
+    try:
+        reader, writer = await asyncio.open_unix_connection(str(path), limit=_BLOCK_SIZE)
+    except (FileNotFoundError, ConnectionRefusedError) as error:
+        raise ConnectionError(f"Backup server is not listening on {path}. Check that 8472backupd is running.") from error
     try:
         if identity:
             preface = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.INIT, header.InitSubAction.IDENTIFY, 0, len(identity))

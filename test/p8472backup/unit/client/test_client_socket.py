@@ -84,13 +84,12 @@ def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment
     assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
 
 
-def test_client_reports_unavailable_server_once(connector_environment: dict[str, str]) -> None:
+def test_client_reports_unavailable_server_once(tmp_path: Path, connector_environment: dict[str, str]) -> None:
     status, stdout, stderr = asyncio.run(_run_version(connector_environment))
 
     assert status == 1
     assert stdout == b""
-    (message,) = stderr.splitlines()
-    assert message.startswith(b"ERROR Connector stopped:")
+    assert stderr == f"ERROR Connector stopped: Backup server is not listening on {tmp_path / 'server.sock'}. Check that 8472backupd is running.\n".encode()
 
 
 @pytest.fixture

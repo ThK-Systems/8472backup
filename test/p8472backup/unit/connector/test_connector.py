@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import os
+import socket
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
@@ -154,13 +155,18 @@ def test_connector_exits_when_server_closes_first(tmp_path: Path) -> None:
     asyncio.run(check())
 
 
-def test_connector_logs_connection_failure_to_stderr(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stale", (False, True))
+def test_connector_logs_connection_failure_to_stderr(tmp_path: Path, stale: bool) -> None:
+    path = tmp_path / "server.sock"
+    if stale:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(str(path))
+
     async def check() -> None:
-        async with _connector(tmp_path / "missing.sock") as process:
+        async with _connector(path) as process:
             stdout, stderr = await asyncio.wait_for(process.communicate(b""), timeout=5)
             assert process.returncode == 1
             assert stdout == b""
-            (message,) = stderr.splitlines()
-            assert message.startswith(b"ERROR Connector stopped:")
+            assert stderr == f"ERROR Connector stopped: Backup server is not listening on {path}. Check that 8472backupd is running.\n".encode()
 
     asyncio.run(check())
