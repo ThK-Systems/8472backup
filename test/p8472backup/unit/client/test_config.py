@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client import main
-from p8472backup.client.config import BackupMode, InitConfig, load_init_config
+from p8472backup.client.config import BackupMode, InitConfig, load_backup_set, load_init_config
 from p8472backup.common.log import Log
 
 
@@ -124,3 +124,71 @@ def test_load_init_config_requires_one_valid_set(config_dir: Path) -> None:
         load_init_config(config_dir)
 
     assert str(error.call_args.args[2]) == "Retention weeks must be a non-negative integer"
+
+
+def test_load_backup_set_applies_server_overrides_to_each_section(config_dir: Path) -> None:
+    path = config_dir / "firstset.toml"
+    path.write_text(
+        _SET_CONFIG
+        + """
+[retention]
+days = 7
+[retention.servers."backup-a.example.net"]
+months = 12
+
+[exclusions]
+exclusions = ["*.tmp"]
+exclusions_files = ["/source/ignore"]
+[exclusions.servers."backup-a.example.net"]
+exclusions = ["*.cache"]
+
+[cleanup]
+auto-cleanup = true
+[cleanup.servers."backup-b.example.net"]
+auto-cleanup = false
+
+[scripts]
+before = ["default-preparation"]
+[scripts.servers."backup-a.example.net"]
+after = ["server-specific-cleanup"]
+[scripts.servers."backup-b.example.net"]
+""",
+        encoding="utf-8",
+    )
+    defaults = {
+        "common": {"paths": ["/source"]},
+        "retention": {"days": 7},
+        "exclusions": {"exclusions": ["*.tmp"], "exclusions_files": ["/source/ignore"]},
+        "cleanup": {"auto-cleanup": True},
+        "scripts": {"before": ["default-preparation"]},
+    }
+
+    assert load_backup_set(path) == defaults
+    assert load_backup_set(path, server="other.example.net") == defaults
+    assert load_backup_set(path, server="backup-a.example.net") == defaults | {
+        "retention": {"months": 12},
+        "exclusions": {"exclusions": ["*.cache"]},
+        "scripts": {"after": ["server-specific-cleanup"]},
+    }
+    assert load_backup_set(path, server="backup-b.example.net") == defaults | {
+        "cleanup": {"auto-cleanup": False},
+        "scripts": {},
+    }
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ('[common.servers."backup-b.example.net"]\npaths = ["/other"]', "common does not support server overrides"),
+        ('[cleanup.servers."backup-b.example.net"]\nauto-cleanup = "yes"', "cleanup.auto-cleanup must be a boolean"),
+        ('[exclusions.servers."backup-b.example.net"]\nexclusions = [123]', "exclusions.exclusions must be a list"),
+        ("[scripts]\nservers = []", "scripts.servers must be a table"),
+        ('[scripts.servers]\nbackup = "example"', "scripts.servers entries need a server name and a table"),
+    ],
+)
+def test_load_backup_set_validates_all_overrides(config_dir: Path, override: str, message: str) -> None:
+    path = config_dir / "firstset.toml"
+    path.write_text(_SET_CONFIG + override, encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        load_backup_set(path, server="backup-a.example.net")
