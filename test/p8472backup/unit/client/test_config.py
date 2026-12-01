@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -84,7 +85,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
-        patch.object(main, "prepare_client_state", return_value=(config_dir, state)) as prepare_state,
+        patch.object(main, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
         patch.object(main, "_init_repository") as initialize,
     ):
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])

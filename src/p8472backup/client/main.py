@@ -61,11 +61,11 @@ def main(argv: list[str] | None = None) -> None:
             if directory is None:
                 raise ValueError("No client configuration directory found")
             sets = select_backup_sets(directory, args.sets)
-            ssh_config = None if args.dev else _choose_ssh_config()
-            state_path, state = prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode)
-            if not args.dev:
-                save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
-            asyncio.run(_init_repository(args.server, state, dev=args.dev, ssh_config=ssh_config, host_key_fingerprint=args.host_key_fingerprint))
+            with prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode) as (state_path, state):
+                ssh_config = None if args.dev else _choose_ssh_config()
+                if not args.dev:
+                    save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
+                asyncio.run(_init_repository(args.server, state, dev=args.dev, ssh_config=ssh_config, host_key_fingerprint=args.host_key_fingerprint))
             backup_directory = state_path.parent if args.dev else state_path.parent.parent
             if not args.dev:
                 print()

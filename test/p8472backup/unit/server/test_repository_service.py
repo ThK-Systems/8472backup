@@ -46,11 +46,18 @@ def test_init_pins_pull_host_key_without_replacing_existing_trust(tmp_path: Path
 
     existing = b"other.example.net " + initial + b"\n" + expected
     host_file.write_bytes(existing)
+    original = tmp_path / "first" / str(_CLIENT_ID)
+    service.init_repository(original, _CLIENT_ID, registration, client_host_key=initial, resume=True)
+    with pytest.raises(InconsistentStateError, match="differs from the pinned key"):
+        service.init_repository(original, _CLIENT_ID, registration, client_host_key=key(b"\x01" * 32), resume=True)
     service.init_repository(tmp_path / "retry" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=initial)
     with pytest.raises(InconsistentStateError, match="differs from the pinned key"):
         service.init_repository(tmp_path / "changed" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=key(b"\x01" * 32))
     assert not (tmp_path / "changed" / str(_CLIENT_ID) / "repository.json").exists()
     assert host_file.read_bytes() == existing
+    host_file.write_bytes(b"other.example.net " + initial + b"\n")
+    with pytest.raises(InconsistentStateError, match="differs from the pinned key"):
+        service.init_repository(original, _CLIENT_ID, registration, client_host_key=initial, resume=True)
 
     host_file.chmod(0o622)
     with pytest.raises(PermissionError, match="Unsafe SSH known_hosts file"):
@@ -77,9 +84,11 @@ def test_init_repository_rejects_second_init_and_preserves_backup(tmp_path: Path
     contents = tuple(file.read_bytes() for file in files)
 
     with pytest.raises(FileExistsError):
-        RepositoryService().init_repository(path, _CLIENT_ID, ((_BACKUP_SET_ID, _KEY_ID),))
+        RepositoryService().init_repository(path, _CLIENT_ID, ((other_set_id, _KEY_ID), (_BACKUP_SET_ID, _KEY_ID)))
     with pytest.raises(FileExistsError):
-        RepositoryService().init_repository(path, _CLIENT_ID, ((UUID(int=4), UUID(int=5)),))
+        RepositoryService().init_repository(path, _CLIENT_ID, ((_BACKUP_SET_ID, _KEY_ID),), resume=True)
+    with pytest.raises(FileExistsError):
+        RepositoryService().init_repository(path, _CLIENT_ID, ((other_set_id, _KEY_ID), (_BACKUP_SET_ID, _KEY_ID)), mode="push", resume=True)
 
     assert tuple(file.read_bytes() for file in files) == contents
     reopened = RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)

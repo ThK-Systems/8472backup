@@ -36,10 +36,11 @@ class ServerFacade:
         mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
         client_host_key: bytes | None = None,
+        resume: bool = False,
     ) -> Repository:
-        """Register the initial backup sets and return the repository."""
+        """Register the initial backup sets or confirm a matching registration."""
         try:
-            return RepositoryService().init_repository(self._storage_root / str(client_id), client_id, backup_sets.items(), mode=mode, backup_set_names=backup_set_names, client_host_key=client_host_key)
+            return RepositoryService().init_repository(self._storage_root / str(client_id), client_id, backup_sets.items(), mode=mode, backup_set_names=backup_set_names, client_host_key=client_host_key, resume=resume)
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             Log.warning("Operation init_repository failed client_id=%s reason=%s", client_id, type(error).__name__)
             raise

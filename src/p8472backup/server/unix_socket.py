@@ -253,7 +253,7 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
                 raise ValueError("Duplicate backup set ID")
             backup_sets[set_id] = UUID(raw_key_id)
             names[set_id] = name
-        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key)
+        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key, resume=True)
     except FileExistsError:
         return b"Backup repository already exists."
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:

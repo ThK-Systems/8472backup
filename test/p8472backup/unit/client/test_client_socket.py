@@ -11,13 +11,13 @@ from pathlib import Path
 from shutil import which
 from struct import pack
 from unittest.mock import Mock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from p8472backup.client import main as client_main
 from p8472backup.client.state import BackupMode, ClientState
-from p8472backup.server import main as server_main, metadata_recovery
+from p8472backup.server import main as server_main, metadata_recovery, unix_socket
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
@@ -196,12 +196,47 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
             original = _check_repository(state_root, storage, mode)
             assert (storage / ".server-state" / "recovery").is_dir()
             assert not (tmp_path / "home" / ".ssh" / "known_hosts").exists()
-            assert await _run_init(init_environment, dev=True, push=push) == (1, b"", b"ERROR Init failed: Backup repository already exists.\n")
+            (state_path,) = state_root.glob("*.toml")
+            assert await _run_init(init_environment, dev=True, push=push) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
             assert _check_repository(state_root, storage, mode) == original
         finally:
             daemon.cancel()
             with suppress(asyncio.CancelledError):
                 await daemon
+
+    asyncio.run(check())
+
+
+def test_init_retries_after_losing_repository_confirmation(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    state_root = Path(init_environment["HOME"]) / ".state" / "8472backup"
+    register = unix_socket._init_repository
+
+    def register_without_reply(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+        assert register(facade, payload, authenticated_id) == b""
+        raise ConnectionResetError("Registration confirmation lost")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade, dev=True):
+            with patch.object(unix_socket, "_init_repository", register_without_reply):
+                status, stdout, stderr = await _run_init(init_environment, dev=True)
+            assert (status, stdout) == (1, b"")
+            assert stderr.startswith(b"ERROR Init failed:")
+            (pending,) = state_root.glob("*.toml.pending")
+            assert pending.stat().st_mode & 0o777 == 0o600
+            assert not tuple(state_root.glob("*.toml"))
+            assert (await _run_client(init_environment, "set-mode", "push", "--dev"))[2].startswith(b"ERROR Set-mode failed: No client state files")
+            original = pending.read_bytes()
+            client_id = tomllib.loads(original.decode())["client"]["client_id"]
+            metadata = storage / client_id / "repository.json"
+            original_metadata = metadata.read_bytes()
+
+            assert (await _run_init(init_environment, dev=True))[0] == 0
+            assert not pending.exists()
+            assert _check_repository(state_root, storage, BackupMode.PULL) == original
+            assert metadata.read_bytes() == original_metadata
 
     asyncio.run(check())
 
@@ -274,7 +309,7 @@ def test_init_rejects_missing_custom_ssh_config(tmp_path: Path, init_environment
     status, _, error = asyncio.run(_run_init(init_environment, dev=False, ssh_config=missing))
     assert status == 1
     assert error == f"ERROR Init failed: SSH config file does not exist: {missing}\n".encode()
-    assert not Path(init_environment["TEST_STATE_ROOT"]).exists()
+    assert not tuple(Path(init_environment["TEST_STATE_ROOT"]).glob("*.toml"))
     assert not (Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml").exists()
 
 
@@ -306,7 +341,8 @@ if "PreferredAuthentications=none" in sys.argv:
     sys.exit(255)
 assert "StrictHostKeyChecking=yes" in sys.argv
 assert sys.argv[-1] == "8472backup-connector"
-state_path, = Path(os.environ["TEST_STATE_ROOT"]).glob("*.toml")
+state_root = Path(os.environ["TEST_STATE_ROOT"])
+state_path, = tuple(state_root.glob("*.toml")) or tuple(state_root.glob("*.toml.pending"))
 with state_path.open("rb") as stream:
     client_id = tomllib.load(stream)["client"]["client_id"]
 os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", client_id if {matched!r} else {str(uuid4())!r}])
@@ -341,6 +377,8 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
                 assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
+                (state_path,) = state_root.glob("*.toml")
+                assert await _run_init(init_environment, dev=False, push=push, ssh_config=ssh_config) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"
                 if custom:
                     assert not identity.exists()

@@ -12,7 +12,7 @@ from uuid import UUID
 
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
-from p8472backup.common.ssh_keys import normalize_public_key, pin_known_host, ssh_directory
+from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
@@ -120,8 +120,9 @@ class RepositoryService:
         mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
         client_host_key: bytes | None = None,
+        resume: bool = False,
     ) -> Repository:
-        """Create the repository and register all its initial backup sets."""
+        """Create the repository, or confirm an identical registration on retry."""
         if client_host_key is not None:
             if mode != "pull":
                 raise ValueError("A client SSH host key requires pull mode")
@@ -143,12 +144,14 @@ class RepositoryService:
             try:
                 path.mkdir(mode=0o700)
             except FileExistsError as error:
-                if not path.is_dir():
+                if path.is_symlink() or not path.is_dir():
                     raise
                 try:
                     (path / _METADATA_NAME).stat()
                 except FileNotFoundError as missing_metadata:
                     self._raise_missing_repository_metadata(missing_metadata)
+                if resume:
+                    return self._confirm_registration(repository, client_host_key)
                 raise FileExistsError("Backup repository already exists.") from error
             with RepositoryLock(repository.path) as lock:
                 if client_host_key is not None:
@@ -167,6 +170,19 @@ class RepositoryService:
                 self._write_metadata(repository, lock)
         Log.info("Repository initialized client_id=%s mode=%s backup_sets=%d", client_id, mode, len(sets))
         return repository
+
+    def _confirm_registration(self, expected: Repository, client_host_key: bytes | None) -> Repository:
+        with RepositoryLock(expected.path) as lock:
+            current = self._read_metadata(expected.path, lock, client_id=expected.client_id)
+            if current.deleted or current.mode != expected.mode or current.backup_sets != expected.backup_sets:
+                raise FileExistsError("Backup repository already exists.")
+            if client_host_key is not None:
+                entries = known_host_entries(ssh_directory() / "known_hosts", str(current.client_id))
+                if not entries or any(entry.lstrip().startswith(b"@") or b" ".join(entry.split()[1:3]) != client_host_key for entry in entries):
+                    raise InconsistentStateError(f"SSH host key for {current.client_id} differs from the pinned key")
+            # Metadata may already be visible after an interrupted directory sync.
+            sync_directory(current.path)
+            return current
 
     @staticmethod
     def _pin_client_host_key(repository: Repository, lock: RepositoryLock, key: bytes) -> None:

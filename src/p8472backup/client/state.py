@@ -66,8 +66,9 @@ class ClientState:
         return "\n".join(lines) + "\n"
 
 
-def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL) -> tuple[Path, ClientState]:
-    """Create the client state once or reuse a matching existing file."""
+@contextmanager
+def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL) -> Iterator[tuple[Path, ClientState]]:
+    """Keep the pending state under lock until the caller finishes registration."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
@@ -77,38 +78,45 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         _check_state_directory(root, root.lstat())
     directory.mkdir(mode=0o700, parents=dev, exist_ok=True)
-    filename = fqdn if fqdn is not None and len(fqdn) <= 250 else ip
+    filename = fqdn if fqdn is not None and len(fqdn) <= 255 - len(".toml.pending") else ip
     path = directory / f"{filename}.toml"
+    pending = path.with_suffix(".toml.pending")
+    try:
+        ip_address(server)
+    except ValueError:
+        literal_ip = False
+    else:
+        literal_ip = True
 
     with _locked_directory(directory) as directory_fd:
+        if path.exists(follow_symlinks=False):
+            raise FileExistsError(f"Client state already exists: {path}")
+        ip_path = directory / f"{ip}.toml"
+        if ip_path.exists(follow_symlinks=False):
+            raise FileExistsError(f"Client state already exists: {ip_path}")
+        if literal_ip or filename == ip:
+            for existing in directory.glob("*.toml"):
+                registered = _read_state(existing)
+                if (literal_ip and registered.ip == ip) or (fqdn is not None and registered.fqdn == fqdn):
+                    raise FileExistsError(f"Client state already exists: {existing}")
         try:
-            state, needs_migration = _read_state(path, mode)
+            state = _read_state(pending)
         except FileNotFoundError:
             state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
-            try:
-                write_client_state(path, state, directory_fd)
-            except FileExistsError:
-                state, needs_migration = _read_state(path, mode)
-            else:
-                return path, state
-
-        try:
-            ip_address(server)
-        except ValueError:
-            literal_ip = False
+            write_client_state(pending, state, directory_fd)
         else:
-            literal_ip = True
-        if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
-            raise ValueError(f"Stored server identity does not match the requested server: {path}")
-        if state.backup_sets.keys() != set(backup_sets):
-            raise ValueError(f"Selected backup sets do not match the existing state: {path}")
-        if passphrase is not None and passphrase != state.passphrase:
-            raise ValueError(f"Passphrase does not match the existing state: {path}")
-        if state.mode != mode:
-            raise ValueError(f"Requested backup mode {mode} does not match the existing state ({state.mode}): {path}")
-        if needs_migration:
-            write_client_state(path, state, directory_fd, replace_existing=True)
-        return path, state
+            if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
+                raise ValueError(f"Stored server identity does not match the requested server: {pending}")
+            if state.backup_sets.keys() != set(backup_sets):
+                raise ValueError(f"Selected backup sets do not match the pending state: {pending}")
+            if passphrase is not None and passphrase != state.passphrase:
+                raise ValueError(f"Passphrase does not match the pending state: {pending}")
+            if state.mode != mode:
+                raise ValueError(f"Requested backup mode {mode} does not match the pending state ({state.mode}): {pending}")
+
+        yield path, state
+        pending.rename(path)
+        os.fsync(directory_fd)
 
 
 @contextmanager
@@ -124,7 +132,7 @@ def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path
         if server is None:
             if len(paths) != 1:
                 raise ValueError("Multiple client state files found; specify --server")
-            state, _ = _read_state(paths[0])
+            state = _read_state(paths[0])
             yield paths[0], state, directory_fd
             return
 
@@ -132,7 +140,7 @@ def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path
         if fqdn is not None:
             path = directory / f"{fqdn}.toml"
             if path in paths:
-                state, _ = _read_state(path)
+                state = _read_state(path)
                 if state.fqdn == fqdn:
                     yield path, state, directory_fd
                     return
@@ -143,7 +151,7 @@ def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path
             ip = None
         matches: list[tuple[Path, ClientState]] = []
         for path in paths:
-            state, _ = _read_state(path)
+            state = _read_state(path)
             if (fqdn is not None and state.fqdn == fqdn) or (ip is not None and state.ip == ip):
                 matches.append((path, state))
         if not matches:
@@ -218,7 +226,7 @@ def write_client_state(path: Path, state: ClientState, directory_fd: int, *, rep
     os.fsync(directory_fd)
 
 
-def _read_state(path: Path, default_mode: BackupMode | None = None) -> tuple[ClientState, bool]:
+def _read_state(path: Path) -> ClientState:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -228,8 +236,7 @@ def _read_state(path: Path, default_mode: BackupMode | None = None) -> tuple[Cli
             data = tomllib.load(stream)
             server = data["server"]
             client = data["client"]
-            needs_migration = "mode" not in server or "mode" in client
-            raw_mode = server.get("mode", client.get("mode", default_mode))
+            raw_mode = server.get("mode", client.get("mode"))
             if not isinstance(raw_mode, str):
                 raise ValueError
             mode = BackupMode(raw_mode)
@@ -249,6 +256,6 @@ def _read_state(path: Path, default_mode: BackupMode | None = None) -> tuple[Cli
                 if UUID(entry["key_id"]) != default_key_id:
                     raise ValueError
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode), needs_migration
+            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode)
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None
