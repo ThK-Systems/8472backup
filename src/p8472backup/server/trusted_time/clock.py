@@ -86,7 +86,7 @@ class TrustedTime:
                     if abs(correction) > _MAX_CORRECTION:
                         raise self._invalidate(f"Trusted time correction {correction:+.3f}s exceeds the {_MAX_CORRECTION:g}s limit")
                 self._reference = anchor, estimate, lower, upper
-                self._reading()
+                synchronized_at, _, _ = self._reading()
         except Exception as error:
             with self._lock:
                 reason = str(error) if isinstance(error, TrustedTimeError) else f"Trusted time synchronization failed: {error}"
@@ -94,7 +94,7 @@ class TrustedTime:
         if agreeing < len(self._sources):
             Log.warning("Trusted time synchronized with %d of %d sources agreeing", agreeing, len(self._sources))
         else:
-            Log.info("Trusted time synchronized sources=%d", agreeing)
+            Log.info("Trusted time synchronized sources=%d now=%s timezone=UTC", agreeing, synchronized_at.isoformat(timespec="seconds"))
 
     async def run(self) -> None:
         """Refresh an initialized clock until failure or task cancellation."""

@@ -49,10 +49,10 @@ def test_startup_requires_a_majority_of_configured_sources(monkeypatch: pytest.M
         clock.now()
 
 
-@pytest.mark.parametrize("samples", (3, 4))
-def test_successful_time_round_reports_degraded_quorum_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, samples: int) -> None:
+@pytest.mark.parametrize(("samples", "agreeing"), ((3, 3), (4, 3), (4, 4)))
+def test_successful_time_round_reports_quorum_once(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, samples: int, agreeing: int) -> None:
     readings = [(_EPOCH - 1, _EPOCH + 1, 10, 10)] * samples
-    if samples == 4:
+    if samples > agreeing:
         readings[-1] = (_EPOCH + 19, _EPOCH + 21, 10, 10)
     monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=readings))
     monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
@@ -62,9 +62,12 @@ def test_successful_time_round_reports_degraded_quorum_once(monkeypatch: pytest.
         asyncio.run(clock.synchronize())
 
     assert clock.now() == _UTC
+    result = (logging.INFO, "Trusted time synchronized sources=4 now=2026-01-01T00:00:00+00:00 timezone=UTC")
+    if agreeing < len(_SOURCES):
+        result = (logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing")
     assert caplog.record_tuples == [
         ("p8472backup", logging.INFO, f"Trusted time NTS round samples={samples}/4 quorum=3 elapsed=0.000s timeout=5s spread=3s"),
-        ("p8472backup", logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing"),
+        ("p8472backup", *result),
     ]
 
 
