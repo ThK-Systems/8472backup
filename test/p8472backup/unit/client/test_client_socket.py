@@ -187,6 +187,7 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
             status, stdout, stderr = await _run_init(init_environment, dev=True, push=push)
             assert (status, stderr) == (0, b"")
             assert stdout.startswith(f"Back up the contents of {state_root} regularly.".encode())
+            assert stdout.endswith(b"needed for recovery.\n\n")
             original = _check_repository(state_root, storage, mode)
             assert (storage / ".server-state" / "recovery").is_dir()
             assert not (tmp_path / "home" / ".ssh" / "known_hosts").exists()
@@ -317,6 +318,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert (status, stderr) == (0, b"")
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
+                assert stdout.endswith(b"Also back up the client SSH key at ~/.ssh/8472backup-client.\n\n")
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"
                 assert identity.stat().st_mode & 0o777 == 0o600

@@ -69,6 +69,7 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
             if not args.dev:
                 print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
+            print()
             return
         if args.command == "set-mode":
             with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
