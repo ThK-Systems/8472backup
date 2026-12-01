@@ -32,15 +32,15 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("protocol_version", "action", "sub_action", "payload_length", "message"),
+    ("protocol_version", "action", "sub_action", "payload_length", "action_name", "message"),
     (
-        pytest.param(2, 1, 0, 0, "Unsupported protocol version 2", id="protocol-version"),
-        pytest.param(1, 2, 0, 0, "Unsupported action 2", id="action"),
-        pytest.param(1, 1, 1, 0, "Invalid version request header", id="sub-action"),
-        pytest.param(1, 1, 0, 2**63, "Invalid version request header", id="payload"),
+        pytest.param(2, 1, 0, 0, "VERSION", "Unsupported protocol version 2", id="protocol-version"),
+        pytest.param(1, 2, 0, 0, "UNKNOWN(2)", "Unsupported action 2", id="action"),
+        pytest.param(1, 1, 1, 0, "VERSION", "Invalid version request header", id="sub-action"),
+        pytest.param(1, 1, 0, 2**63, "VERSION", "Invalid version request header", id="payload"),
     ),
 )
-def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, message: str) -> None:
+def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
     path = tmp_path / "server.sock"
     caplog.set_level(logging.INFO, logger="p8472backup")
 
@@ -57,7 +57,7 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
 
     asyncio.run(check())
     assert caplog.record_tuples == [
-        ("p8472backup", logging.INFO, f"Unix socket request protocol_version={protocol_version} action={action} request_id=42"),
+        ("p8472backup", logging.INFO, f"Unix socket request protocol_version={protocol_version} action={action_name} request_id=42"),
         ("p8472backup", logging.WARNING, f"Unix socket request failed: {message}"),
     ]
 

@@ -51,7 +51,7 @@ def test_client_prints_server_version_through_connector(tmp_path: Path, connecto
                 assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
 
     asyncio.run(check())
-    assert caplog.record_tuples == [("p8472backup", logging.INFO, "Unix socket request protocol_version=1 action=1 request_id=1")] * 2
+    assert caplog.record_tuples == [("p8472backup", logging.INFO, "Unix socket request protocol_version=1 action=VERSION request_id=1")] * 2
 
 
 def test_client_reports_unavailable_server_once(connector_environment: dict[str, str]) -> None:

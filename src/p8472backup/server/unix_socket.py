@@ -98,12 +98,16 @@ def _unlink_socket(path: Path, expected: os.stat_result) -> bool:
 async def _handle_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, connections: set[asyncio.StreamWriter]) -> None:
     try:
         request = await header.FrameHeader.read_from(reader)
-        Log.info("Unix socket request protocol_version=%d action=%d request_id=%d", request.protocol_version, request.action, request.request_id)
+        try:
+            action_name = header.Action(request.action).name
+        except ValueError:
+            action_name = f"UNKNOWN({request.action})"
+        Log.info("Unix socket request protocol_version=%d action=%s request_id=%d", request.protocol_version, action_name, request.request_id)
         if request.protocol_version != header.PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 
         match request.action:
-            case header.ACTION_VERSION:
+            case header.Action.VERSION:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
                     raise ValueError("Invalid version request header")
 

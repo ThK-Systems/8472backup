@@ -2,15 +2,21 @@
 
 from asyncio import StreamReader
 from dataclasses import dataclass
+from enum import IntEnum
 from struct import Struct
 from typing import Self
 
 
 PROTOCOL_VERSION = 1
-ACTION_VERSION = 1
 NO_SUB_ACTION = 0
 MAX_VERSION_BYTES = 256
 _HEADER = Struct("!HHHIQ")
+
+
+class Action(IntEnum):
+    """Define the action codes used in protocol headers."""
+
+    VERSION = 1
 
 
 @dataclass(frozen=True)

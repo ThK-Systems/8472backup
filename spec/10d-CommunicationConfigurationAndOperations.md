@@ -183,7 +183,7 @@ Import of Borg history through a mount was discussed as feasible but is not comm
 ## 17. Operations and observability
 
 - Explicit CLI commands, useful exit codes, and logs suitable for systemd/journald and automation.
-- Log the first complete request header of each server connection at INFO, with protocol version, action, and request ID. Subsequent sub-actions do not repeat the connection log.
+- Log the first complete request header of each server connection at INFO, with protocol version, action name, and request ID. Use `UNKNOWN(<code>)` for unrecognized action codes. Subsequent sub-actions do not repeat the connection log.
 - Report completed, failed, partial, and protected/pruned states accurately.
 - Never log passwords, key material, or unintended plaintext file contents.
 - Bound client consumption of server resources; quotas or equivalent admission limits must not evict protected history.

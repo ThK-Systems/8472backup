@@ -7,7 +7,7 @@ from dataclasses import replace
 from shutil import which
 
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import ACTION_VERSION, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, FrameHeader
+from p8472backup.protocol.header import MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -37,7 +37,7 @@ async def _server_version() -> str:
         if reader is None or writer is None:
             raise RuntimeError("Connector pipes are unavailable")
 
-        request = FrameHeader(PROTOCOL_VERSION, ACTION_VERSION, NO_SUB_ACTION, request_id=1, payload_length=0)
+        request = FrameHeader(PROTOCOL_VERSION, Action.VERSION, NO_SUB_ACTION, request_id=1, payload_length=0)
         async with asyncio.timeout(10):
             try:
                 writer.write(request.to_bytes())
