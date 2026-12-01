@@ -182,6 +182,19 @@ async def _handle_connection(
                     response_sub_action = header.InitSubAction.ERROR
             case header.Action.INIT:
                 raise ValueError("Invalid init sub-action")
+            case header.Action.SET_MODE:
+                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_MODE_BYTES:
+                    raise ValueError("Invalid set-mode request header")
+                if (dev and authenticated_id is not None) or (not dev and authenticated_id is None):
+                    Log.warning("Backup mode change denied request_id=%d", request.request_id)
+                    payload = b"Changing the backup mode is not authorized on this connection"
+                elif facade is None:
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Backup mode change requires P8472BACKUP_STORAGE_ROOT")
+                else:
+                    async with asyncio.timeout(10):
+                        data = await reader.readexactly(request.payload_length)
+                    payload = await asyncio.to_thread(_set_mode, facade, data, authenticated_id)
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
@@ -239,4 +252,38 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
         Log.warning("Init request failed reason=%s detail=%.256r", type(error).__name__, str(error))
         return b"Repository initialization failed"
+    return b""
+
+
+def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+    from p8472backup.server.json_file import is_json_object
+    from p8472backup.server.repository import Repository
+
+    try:
+        request: object = json.loads(payload.decode("utf-8"))
+        if not is_json_object(request):
+            raise ValueError("Invalid set-mode request")
+        mode = request.get("mode")
+        if not Repository.is_backup_mode(mode):
+            raise ValueError("Invalid backup mode")
+        client_host_key = None
+        if authenticated_id is None:
+            raw_id = request.get("client_id")
+            if set(request) != {"mode", "client_id"} or not isinstance(raw_id, str):
+                raise ValueError("Invalid development set-mode request")
+            client_id = UUID(raw_id)
+        else:
+            client_id = authenticated_id
+            if mode == "pull":
+                key = request.get("client_host_key")
+                if set(request) != {"mode", "client_host_key"} or not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
+                    raise ValueError("A client SSH host key is required to switch to pull")
+                client_host_key = key.encode("ascii")
+            elif set(request) != {"mode"}:
+                raise ValueError("Invalid set-mode request")
+
+        facade.set_mode(client_id, mode, client_host_key=client_host_key)
+    except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
+        Log.warning("Set-mode request failed reason=%s detail=%.256r", type(error).__name__, str(error))
+        return b"Backup mode change failed"
     return b""

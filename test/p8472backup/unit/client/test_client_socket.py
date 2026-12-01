@@ -18,6 +18,7 @@ import pytest
 from p8472backup.client import main as client_main
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.server import main as server_main, metadata_recovery
+from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.server.unix_socket import open_unix_socket
@@ -116,17 +117,21 @@ def _ed25519_key(public_bytes: bytes) -> bytes:
 
 
 async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False) -> tuple[int, bytes, bytes]:
-    entry = (
-        "import os; from pathlib import Path; from p8472backup.client import main, ssh, state; state._STATE_DIRECTORY = Path(os.environ['TEST_STATE_ROOT']); ssh._LOCAL_HOST_PUBLIC_KEY = Path(os.environ['TEST_CLIENT_HOST_KEY']); main.main()"
-    )
     args = ["init", "127.0.0.1"]
     if dev:
         args.append("--dev")
     if push:
         args.append("--push")
+    return await _run_client(env, *args, input_data=b"" if dev else b"yes\n")
+
+
+async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"") -> tuple[int, bytes, bytes]:
+    entry = (
+        "import os; from pathlib import Path; from p8472backup.client import main, ssh, state; state._STATE_DIRECTORY = Path(os.environ['TEST_STATE_ROOT']); ssh._LOCAL_HOST_PUBLIC_KEY = Path(os.environ['TEST_CLIENT_HOST_KEY']); main.main()"
+    )
     process = await asyncio.create_subprocess_exec(sys.executable, "-c", entry, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
     try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(b"" if dev else b"yes\n"), timeout=15)
+        stdout, stderr = await asyncio.wait_for(process.communicate(input_data), timeout=15)
         return await process.wait(), stdout, stderr
     finally:
         if process.returncode is None:
@@ -203,6 +208,35 @@ def test_bare_init_is_denied_on_the_regular_socket(tmp_path: Path, init_environm
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_init(init_environment, dev=True) == (1, b"", b"ERROR Init failed: Repository initialization is not authorized on this connection\n")
             assert not tuple(storage.iterdir())
+
+    asyncio.run(check())
+
+
+def test_dev_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    state_root = tmp_path / "home" / ".state" / "8472backup"
+    target = ("set-mode", "pull", "--dev")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade, dev=True):
+            assert (await _run_init(init_environment, dev=True, push=True))[0] == 0
+            original = _check_repository(state_root, storage, BackupMode.PUSH)
+            client_id = tomllib.loads(original.decode())["client"]["client_id"]
+            (state_path,) = state_root.glob("*.toml")
+            with RepositoryLock(storage / client_id):
+                assert await _run_client(init_environment, *target) == (1, b"", b"ERROR Set-mode failed: Backup mode change failed\n")
+                assert state_path.read_bytes() == original
+            assert await _run_client(init_environment, *target) == (0, b"", b"")
+            updated = _check_repository(state_root, storage, BackupMode.PULL)
+            assert updated == original.replace(b'mode = "push"', b'mode = "pull"', 1)
+
+            # A lost acknowledgement leaves the previous client state on disk.
+            state_path.write_bytes(original)
+            assert await _run_client(init_environment, *target) == (0, b"", b"")
+            assert _check_repository(state_root, storage, BackupMode.PULL) == updated
+            assert state_path.stat().st_mode & 0o777 == 0o600
 
     asyncio.run(check())
 
@@ -293,5 +327,22 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert b"Back up the contents of" not in stdout
                 assert not tuple(storage.iterdir())
                 assert not (tmp_path / "recovery-state" / "pull-known-hosts").exists()
+
+        if matched and push:
+            local_host_key = Path(init_environment["TEST_CLIENT_HOST_KEY"])
+            local_host_key.write_bytes(_ed25519_key(b"\x42" * 32) + b"\n")
+            original = _check_repository(state_root, storage, BackupMode.PUSH)
+            client_id = tomllib.loads(original.decode())["client"]["client_id"]
+            expected_pin = tmp_path / "recovery-state" / "pull-known-hosts" / f"{client_id}.known_hosts"
+            async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=key):
+                assert await _run_client(init_environment, "set-mode", "pull", "--server", "127.0.0.1") == (0, b"", b"")
+                assert expected_pin.read_bytes() == client_id.encode() + b" " + local_host_key.read_bytes()
+                assert (tmp_path / "home" / ".ssh" / "authorized_keys").read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
+                _check_repository(state_root, storage, BackupMode.PULL)
+                assert await _run_client(init_environment, "set-mode", "push") == (0, b"", b"")
+                assert _check_repository(state_root, storage, BackupMode.PUSH) == original
+                local_host_key.write_bytes(_ed25519_key(b"\x43" * 32) + b"\n")
+                assert await _run_client(init_environment, "set-mode", "pull") == (1, b"", b"ERROR Set-mode failed: Backup mode change failed\n")
+                assert _check_repository(state_root, storage, BackupMode.PUSH) == original
 
     asyncio.run(check())

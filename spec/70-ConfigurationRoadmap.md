@@ -8,7 +8,7 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 
 | Setting | Status | Scope and current direction |
 | --- | --- | --- |
-| Backup mode | Init implemented | Persisted in the client state for each server and shared by all sets on that server. `init` defaults to `pull`. Pass `--push` to select `push`. Switching commands and acknowledgement remain open. |
+| Backup mode | Init and switching implemented | Persisted in the client state for each server and shared by all sets on that server. `init` defaults to `pull`. Pass `--push` to select `push`. `set-mode` updates the client state after the server acknowledges the change. |
 | Push retry interval | Planned | Client waits before retrying a push request when the server's concurrent backup-set limit is reached. Default: 60 seconds. Retry limits and cancellation remain open. |
 | Backup sets and source selection | Planned | One TOML file per set for selected paths, exclusions, and other set settings. Capture and validate one description per run. Later edits affect subsequent runs. |
 | Requested retention | Planned | Per set. Select UTC calendar periods from hours through years under [chapter 12](10c-SnapshotsCommitAndRetention.md#12-retention-minimum-protection-and-garbage-collection). Server minimum protection always applies. |

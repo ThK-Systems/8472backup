@@ -391,13 +391,17 @@ class RepositoryService:
             with LocationIndex() as index:
                 index.save_to(repository.index_directory / str(key_id), lock)
 
-    def set_mode(self, repository: Repository, mode: BackupMode, lock: RepositoryLock) -> None:
+    def set_mode(self, repository: Repository, mode: BackupMode, lock: RepositoryLock, *, client_host_key: bytes | None = None) -> None:
         """Persist the mode using the repository and lock from locked_repository()."""
         metadata_path = lock.require_held_for(repository.path / _METADATA_NAME)
         if repository.deleted:
             raise ValueError(f"Repository is deleted: {repository.client_id}")
         if not Repository.is_backup_mode(mode):
             raise ValueError(f"Unsupported backup mode: {mode!r}")
+        if client_host_key is not None:
+            if mode != "pull":
+                raise ValueError("A client SSH host key requires pull mode")
+            self._pin_client_host_key(repository, lock, normalize_public_key(client_host_key))
         if repository.mode == mode:
             # A prior replacement can be visible after a failed directory sync.
             sync_directory(metadata_path.parent)

@@ -11,10 +11,10 @@ from secrets import randbits
 from shutil import which
 
 from p8472backup.client.config import backup_set_files, select_backup_sets
-from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection
-from p8472backup.client.state import BackupMode, ClientState, prepare_client_state
+from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
+from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import MAX_INIT_BYTES, MAX_INIT_ERROR_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
@@ -46,6 +46,10 @@ def main(argv: list[str] | None = None) -> None:
     init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--host-key-fingerprint", metavar="SHA256:FINGERPRINT", help="Verify and enroll an unknown SSH host key")
+    set_mode = commands.add_parser("set-mode", help="Change the backup mode for a registered server")
+    set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
+    set_mode.add_argument("--server", help="Select an existing server by its saved name or IP address")
+    set_mode.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     args = parser.parse_args(argv)
 
     try:
@@ -60,9 +64,17 @@ def main(argv: list[str] | None = None) -> None:
             backup_directory = state_path.parent if args.dev else state_path.parent.parent
             print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
             return
+        if args.command == "set-mode":
+            with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
+                if state.mode == args.mode:
+                    print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
+                    return
+                asyncio.run(_set_server_mode(state_path, state, args.mode, dev=args.dev, server=args.server))
+                write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
+            return
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
-        operation = "Init" if args.command == "init" else "Version request"
+        operation = {"init": "Init", "set-mode": "Set-mode"}.get(args.command, "Version request")
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
@@ -90,15 +102,30 @@ async def _init_repository(server: str, state_path: Path, state: ClientState, *,
 
     command = None if dev else await prepare_ssh_connection(server, state_path, state, host_key_fingerprint=host_key_fingerprint)
     if not dev and state.mode == BackupMode.PULL:
-        key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
-        if not key:
-            raise ValueError("Server pull public key is unavailable")
-        install_pull_key(state.fqdn or state.ip, key)
-    response = await _exchange(Action.INIT, MAX_INIT_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
+        await _install_server_pull_key(state, command)
+    await _exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
+
+
+async def _install_server_pull_key(state: ClientState, command: list[str] | None) -> None:
+    key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
+    if not key:
+        raise ValueError("Server pull public key is unavailable")
+    install_pull_key(state.fqdn or state.ip, key)
+
+
+async def _set_server_mode(state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool, server: str | None) -> None:
+    command = None if dev else registered_ssh_command(state_path, state, server=server)
+    request: dict[str, str] = {"mode": mode}
+    if dev:
+        request["client_id"] = str(state.client_id)
+    elif mode == BackupMode.PULL:
+        request["client_host_key"] = local_host_public_key().decode("ascii")
+        await _install_server_pull_key(state, command)
+    response = await _exchange(Action.SET_MODE, MAX_ERROR_BYTES, payload=dumps(request).encode("utf-8"), command=command)
     if response:
         error = response.decode("utf-8")
         if not error.isprintable():
-            raise ValueError("Invalid init error response")
+            raise ValueError("Invalid set-mode error response")
         raise ValueError(error)
 
 
@@ -123,7 +150,7 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 writer.close()
                 response = await FrameHeader.read_from(reader)
                 failed_init = action == Action.INIT and response.sub_action == InitSubAction.ERROR
-                response_limit = MAX_INIT_ERROR_BYTES if failed_init else max_response
+                response_limit = MAX_ERROR_BYTES if failed_init else max_response
                 expected_sub_action = InitSubAction.ERROR if failed_init else sub_action
                 if response != replace(request, sub_action=expected_sub_action, payload_length=response.payload_length) or response.payload_length > response_limit:
                     raise ValueError(f"Invalid {action.name.lower()} response header")
@@ -140,7 +167,7 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 raise ValueError(f"Unexpected data after {action.name.lower()} response")
             if await process.wait() != 0:
                 raise SystemExit(1)
-            if failed_init:
+            if failed_init or (action == Action.INIT and sub_action == InitSubAction.REGISTER and result):
                 error = result.decode("utf-8")
                 if not error.isprintable():
                     raise ValueError("Invalid init error response")

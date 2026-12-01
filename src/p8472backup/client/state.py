@@ -4,6 +4,8 @@ import os
 import re
 import stat
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from fcntl import LOCK_EX, flock
@@ -69,7 +71,7 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
-    directory = Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
+    directory = _state_directory(dev)
     if not dev:
         root = directory.parent
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -78,16 +80,13 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
     filename = fqdn if fqdn is not None and len(fqdn) <= 250 else ip
     path = directory / f"{filename}.toml"
 
-    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        _check_state_directory(directory, os.fstat(directory_fd))
-        flock(directory_fd, LOCK_EX)
+    with _locked_directory(directory) as directory_fd:
         try:
             state, needs_migration = _read_state(path, mode)
         except FileNotFoundError:
             state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
             try:
-                _write_state(path, state, directory_fd)
+                write_client_state(path, state, directory_fd)
             except FileExistsError:
                 state, needs_migration = _read_state(path, mode)
             else:
@@ -108,8 +107,64 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         if state.mode != mode:
             raise ValueError(f"Requested backup mode {mode} does not match the existing state ({state.mode}): {path}")
         if needs_migration:
-            _write_state(path, state, directory_fd, replace_existing=True)
+            write_client_state(path, state, directory_fd, replace_existing=True)
         return path, state
+
+
+@contextmanager
+def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path, ClientState, int]]:
+    """Select and read an existing state while holding its directory lock."""
+    directory = _state_directory(dev)
+    if not dev:
+        _check_state_directory(directory.parent, directory.parent.lstat())
+    with _locked_directory(directory) as directory_fd:
+        paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
+        if not paths:
+            raise ValueError(f"No client state files in {directory}")
+        if server is None:
+            if len(paths) != 1:
+                raise ValueError("Multiple client state files found; specify --server")
+            state, _ = _read_state(paths[0])
+            yield paths[0], state, directory_fd
+            return
+
+        fqdn = _as_fqdn(server)
+        if fqdn is not None:
+            path = directory / f"{fqdn}.toml"
+            if path in paths:
+                state, _ = _read_state(path)
+                if state.fqdn == fqdn:
+                    yield path, state, directory_fd
+                    return
+
+        try:
+            ip = str(ip_address(server))
+        except ValueError:
+            ip = None
+        matches: list[tuple[Path, ClientState]] = []
+        for path in paths:
+            state, _ = _read_state(path)
+            if (fqdn is not None and state.fqdn == fqdn) or (ip is not None and state.ip == ip):
+                matches.append((path, state))
+        if not matches:
+            raise ValueError(f"No client state for server {server}")
+        if len(matches) != 1:
+            raise ValueError(f"Multiple client state files match {server}; specify the server FQDN")
+        path, state = matches[0]
+        yield path, state, directory_fd
+
+
+def _state_directory(dev: bool) -> Path:
+    return Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
+
+
+@contextmanager
+def _locked_directory(directory: Path) -> Iterator[int]:
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        _check_state_directory(directory, os.fstat(directory_fd))
+        flock(directory_fd, LOCK_EX)
+        yield directory_fd
     finally:
         os.close(directory_fd)
 
@@ -145,7 +200,8 @@ def _quote(value: str) -> str:
     return dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
-def _write_state(path: Path, state: ClientState, directory_fd: int, *, replace_existing: bool = False) -> None:
+def write_client_state(path: Path, state: ClientState, directory_fd: int, *, replace_existing: bool = False) -> None:
+    """Persist state atomically under its directory lock."""
     try:
         content = state.to_toml().encode("utf-8")
     except UnicodeEncodeError:
@@ -162,7 +218,7 @@ def _write_state(path: Path, state: ClientState, directory_fd: int, *, replace_e
     os.fsync(directory_fd)
 
 
-def _read_state(path: Path, default_mode: BackupMode) -> tuple[ClientState, bool]:
+def _read_state(path: Path, default_mode: BackupMode | None = None) -> tuple[ClientState, bool]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())

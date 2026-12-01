@@ -108,6 +108,29 @@ def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -
         asyncio.run(ssh.prepare_ssh_connection("invalid name", state_path, state))
 
 
+def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path) -> None:
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH)
+    state_path = tmp_path / "backup.example.net.toml"
+    identity = tmp_path / f"{state.client_id}.ssh"
+    identity.touch(mode=0o600)
+    store = tmp_path / f"{state.client_id}.known_hosts"
+    store.write_bytes(b"backup " + _KEY + b"\n")
+    store.chmod(0o600)
+
+    command = ssh.registered_ssh_command(state_path, state, server=state.ip)
+
+    assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
+    assert "HostKeyAlias=backup" in command
+    assert "HostName=192.0.2.42" in command
+    assert "StrictHostKeyChecking=yes" in command
+    assert f'UserKnownHostsFile="{store}"' in command
+
+    store.unlink()
+    command = ssh.registered_ssh_command(state_path, state, server=state.ip)
+    assert "HostKeyAlias=192.0.2.42" in command
+    assert command[-2:] == ["192.0.2.42", "8472backup-connector"]
+
+
 @pytest.mark.parametrize("mode", (0o400, 0o640))
 def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int) -> None:
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)

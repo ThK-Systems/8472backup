@@ -59,6 +59,41 @@ def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
 
 
+def test_set_mode_reports_matching_mode_without_a_request(dev_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+    original = path.read_bytes()
+
+    with patch.object(Log, "configure"), patch.object(main, "_set_server_mode") as request:
+        main.main(["set-mode", "pull", "--dev"])
+
+    request.assert_not_called()
+    assert capsys.readouterr().out == "Backup mode for backup.example.net is already pull.\n"
+    assert path.read_bytes() == original
+
+
+def test_select_existing_state_by_name_or_ip(dev_home: Path) -> None:
+    first, first_state = state.prepare_client_state("first.example.net", ("firstset",), dev=True)
+    with state.locked_client_state(first_state.ip, dev=True) as (path, selected, _):
+        assert (path, selected) == (first, first_state)
+
+    second, second_state = state.prepare_client_state("second.example.net", ("firstset",), dev=True)
+    with state.locked_client_state("SECOND.EXAMPLE.NET.", dev=True) as (path, selected, _):
+        assert (path, selected) == (second, second_state)
+    with pytest.raises(ValueError, match="specify --server"), state.locked_client_state(None, dev=True):
+        pytest.fail("A server must be selected when multiple states exist")
+    with pytest.raises(ValueError, match="specify the server FQDN"), state.locked_client_state(first_state.ip, dev=True):
+        pytest.fail("A shared IP must not select a server")
+    with pytest.raises(ValueError, match="No client state for server"), state.locked_client_state("absent.example.net", dev=True):
+        pytest.fail("An unregistered server must not select a state")
+
+
+def test_set_mode_requires_a_stored_mode(dev_home: Path) -> None:
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+    path.write_text(path.read_text(encoding="utf-8").replace('mode = "pull"\n', ""), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None, dev=True):
+        pytest.fail("A mode change requires a known starting mode")
+
+
 @pytest.mark.parametrize("legacy_mode", (None, state.BackupMode.PUSH))
 def test_dev_state_migrates_mode_to_server(dev_home: Path, legacy_mode: state.BackupMode | None) -> None:
     path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)

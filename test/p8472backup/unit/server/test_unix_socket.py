@@ -5,6 +5,7 @@ import socket
 import stat
 from pathlib import Path
 from struct import pack
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -41,6 +42,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(1, 99, 0, 0, "UNKNOWN(99)", "Unsupported action 99", id="action"),
         pytest.param(1, 1, 1, 0, "VERSION", "Invalid version request header", id="sub-action"),
         pytest.param(1, 1, 0, 2**63, "VERSION", "Invalid version request header", id="payload"),
+        pytest.param(1, 3, 0, 0, "SET_MODE", "Invalid set-mode request header", id="set-mode-payload"),
     ),
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
@@ -95,6 +97,39 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, au
                 await writer.wait_closed()
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("authenticated", "payload", "error"),
+    [
+        (False, b'{"mode":"push"}', b"Changing the backup mode is not authorized on this connection"),
+        (True, b'{"mode":"push","client_id":"00000000-0000-0000-0000-000000000001"}', b"Backup mode change failed"),
+        (True, b'{"mode":"pull"}', b"Backup mode change failed"),
+    ],
+)
+def test_set_mode_checks_authorization_and_pull_host_key(tmp_path: Path, authenticated: bool, payload: bytes, error: bytes) -> None:
+    path = tmp_path / "server.sock"
+    facade = Mock(spec=ServerFacade)
+    identify = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
+    request = FrameHeader(PROTOCOL_VERSION, Action.SET_MODE, 0, 42, len(payload))
+
+    async def check() -> None:
+        async with open_unix_socket(path, facade=facade):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            try:
+                if authenticated:
+                    writer.write(identify.to_bytes() + uuid4().bytes)
+                writer.write(request.to_bytes() + payload)
+                await writer.drain()
+                response = await asyncio.wait_for(FrameHeader.read_from(reader), timeout=2)
+                assert response == FrameHeader(PROTOCOL_VERSION, Action.SET_MODE, 0, 42, len(error))
+                assert await asyncio.wait_for(reader.readexactly(response.payload_length), timeout=2) == error
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    asyncio.run(check())
+    facade.set_mode.assert_not_called()
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

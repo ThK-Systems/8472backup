@@ -35,30 +35,7 @@ def local_host_public_key() -> bytes:
 async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
     """Prepare a key and ask the operator to authorize it before connecting."""
     host_alias = server.removesuffix(".")
-    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
-        raise ValueError("Invalid SSH host key alias")
-    command = [
-        "ssh",
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "UpdateHostKeys=no",
-        "-o",
-        "FingerprintHash=sha256",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "ControlPath=none",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        f"HostName={state.ip}",
-        "-o",
-        f"HostKeyAlias={host_alias}",
-    ]
+    command = _ssh_command(host_alias, state.ip)
     known_hosts = state_path.with_name(f"{state.client_id}.known_hosts")
     command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint)
     identity = state_path.parent / f"{state.client_id}.ssh"
@@ -94,6 +71,54 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     if not confirmed:
         raise ValueError("SSH key installation was not confirmed")
     return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+
+
+def registered_ssh_command(state_path: Path, state: ClientState, *, server: str | None = None) -> list[str]:
+    """Use the registered identity and existing host trust for an SSH request."""
+    identity = state_path.with_name(f"{state.client_id}.ssh")
+    _check_ssh_file(identity)
+    known_hosts = state_path.with_name(f"{state.client_id}.known_hosts")
+    try:
+        _check_ssh_file(known_hosts)
+    except FileNotFoundError:
+        server = (server or state.fqdn or state.ip).removesuffix(".")
+        command = _ssh_command(server, state.ip)
+    else:
+        # The managed host-key entry uses the SSH alias supplied during init.
+        with known_hosts.open("rb") as stream:
+            alias, separator, _ = stream.read(256).partition(b" ")
+        if not separator:
+            raise ValueError(f"Invalid managed SSH host key: {known_hosts}")
+        server = alias.decode("ascii")
+        command = [*_ssh_command(server, state.ip), "-o", f'UserKnownHostsFile="{known_hosts}"']
+    return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+
+
+def _ssh_command(host_alias: str, ip: str) -> list[str]:
+    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
+        raise ValueError("Invalid SSH host key alias")
+    return [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "UpdateHostKeys=no",
+        "-o",
+        "FingerprintHash=sha256",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "ControlPath=none",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        f"HostName={ip}",
+        "-o",
+        f"HostKeyAlias={host_alias}",
+    ]
 
 
 def _check_ssh_file(path: Path) -> None:

@@ -63,11 +63,11 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="remove_repository") as (repository, lock):
             service.remove_repository(repository, lock, protection_duration=self._protection_duration)
 
-    def set_mode(self, client_id: UUID, mode: BackupMode) -> None:
+    def set_mode(self, client_id: UUID, mode: BackupMode, *, client_host_key: bytes | None = None) -> None:
         """Set the backup mode for all sets of the verified client."""
         service = RepositoryService()
         with service.locked_repository(self._storage_root, client_id, operation="set_mode") as (repository, lock):
-            service.set_mode(repository, mode, lock)
+            service.set_mode(repository, mode, lock, client_host_key=client_host_key)
 
     def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
         """Commit records and prune, passing the open writer to a callable source."""
