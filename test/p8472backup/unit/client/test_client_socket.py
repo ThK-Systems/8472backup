@@ -317,6 +317,9 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
+                identity = tmp_path / "home" / ".ssh" / f"{state['client']['client_id']}.ssh"
+                assert identity.stat().st_mode & 0o777 == 0o600
+                assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "recovery-state" / "pull-known-hosts"
                 if push:
                     assert not known_hosts.exists()

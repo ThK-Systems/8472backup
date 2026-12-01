@@ -91,11 +91,14 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
     assert not store.exists()
 
 
-def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -> None:
+def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
     state_path = tmp_path / "backup.example.net.toml"
-    identity = tmp_path / f"{state.client_id}.ssh"
-    identity.touch(mode=0o600)
+    legacy = tmp_path / f"{state.client_id}.ssh"
+    legacy.write_bytes(b"existing private key")
+    legacy.chmod(0o600)
+    identity = tmp_path / ".ssh" / legacy.name
     with (
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, _KEY, b"")]) as run,
         patch("builtins.input", return_value="yes"),
@@ -104,14 +107,19 @@ def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -
     assert "StrictHostKeyChecking=yes" in command
     assert command[-5:] == ["-i", str(identity), "--", "backup.example.net", "8472backup-connector"]
     assert run.await_args_list[1].args == ("ssh-keygen", "-y", "-f", str(identity))
+    assert identity.read_bytes() == b"existing private key"
+    assert S_IMODE(identity.stat().st_mode) == 0o600
+    assert not legacy.exists()
     with pytest.raises(ValueError, match="Invalid SSH host key alias"):
         asyncio.run(ssh.prepare_ssh_connection("invalid name", state_path, state))
 
 
-def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path) -> None:
+def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH)
     state_path = tmp_path / "backup.example.net.toml"
-    identity = tmp_path / f"{state.client_id}.ssh"
+    identity = tmp_path / ".ssh" / f"{state.client_id}.ssh"
+    identity.parent.mkdir(mode=0o700)
     identity.touch(mode=0o600)
     store = tmp_path / f"{state.client_id}.known_hosts"
     store.write_bytes(b"backup " + _KEY + b"\n")
@@ -132,7 +140,8 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("mode", (0o400, 0o640))
-def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int) -> None:
+def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
     identity = tmp_path / f"{state.client_id}.ssh"
     identity.touch()
