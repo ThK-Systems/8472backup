@@ -1,16 +1,97 @@
-"""Read and validate backup set configuration."""
+"""Read and validate client and backup set configuration."""
 
+import os
+import stat
 import tomllib
+from fcntl import LOCK_EX, flock
+from json import dumps
 from os import scandir
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import cast
 
 from p8472backup.common.log import Log
 
 
 def backup_set_files(directory: Path) -> dict[str, Path]:
-    """Find backup set TOMLs by name, ignoring the former client config."""
+    """Find backup set TOMLs by name."""
     with scandir(directory) as entries:
         return {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()}
+
+
+def ssh_config_for_server(directory: Path | None, fqdn: str | None, ip: str) -> Path | None:
+    """Resolve the effective SSH configuration file for a server."""
+    if directory is None:
+        return None
+    path = directory / "client.toml"
+    settings = _read_client_ssh(path)
+    selected = _ssh_config_for_server(settings, fqdn, ip)
+    return ssh_config_path(selected, directory) if selected is not None else None
+
+
+def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: Path | None) -> None:
+    """Record the selected SSH setup as a server override when it changes."""
+    path = (directory / "client.toml").resolve()
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        flock(directory_fd, LOCK_EX)
+        settings = _read_client_ssh(path)
+        current = _ssh_config_for_server(settings, fqdn, ip)
+        if (current is None and config is None) or (current is not None and config == ssh_config_path(current, directory, check=False)):
+            return
+        overrides = cast("dict[str, dict[str, str]]", settings.setdefault("servers", {}))
+        overrides[fqdn or ip] = {} if config is None else {"config": str(config)}
+        lines = ["[ssh]"]
+        if "config" in settings:
+            lines.append(f"config = {dumps(settings['config'], ensure_ascii=False)}")
+        for server, override in overrides.items():
+            lines.extend(("", f"[ssh.servers.{dumps(server, ensure_ascii=False)}]"))
+            if "config" in override:
+                lines.append(f"config = {dumps(override['config'], ensure_ascii=False)}")
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except FileNotFoundError:
+            mode = 0o600
+        with NamedTemporaryFile(dir=path.parent, prefix=".client-config-", delete_on_close=False) as output:
+            os.fchmod(output.fileno(), mode)
+            output.write(("\n".join(lines) + "\n").encode("utf-8"))
+            output.flush()
+            os.fsync(output.fileno())
+            os.replace(output.name, path)
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _read_client_ssh(path: Path) -> dict[str, object]:
+    try:
+        with path.open("rb") as stream:
+            config = tomllib.load(stream)
+    except FileNotFoundError:
+        return {}
+    if set(config) - {"ssh"}:
+        raise ValueError(f"{path} supports only the ssh table")
+    settings = config.get("ssh", {})
+    if not isinstance(settings, dict):
+        raise ValueError(f"{path}: ssh must be a table")
+    return settings
+
+
+def _ssh_config_for_server(settings: dict[str, object], fqdn: str | None, ip: str) -> str | None:
+    overrides = settings.get("servers", {})
+    if not isinstance(overrides, dict):
+        raise ValueError("ssh.servers must be a table")
+    server = fqdn if fqdn in overrides else ip
+    effective = cast("dict[str, str]", _section_for_server("ssh", settings, server))
+    return effective.get("config")
+
+
+def ssh_config_path(value: str, base: Path, *, check: bool = True) -> Path:
+    """Expand and resolve a user-supplied SSH configuration path."""
+    path = (base / Path(value).expanduser()).absolute()
+    if check and not path.is_file():
+        raise ValueError(f"SSH config file does not exist: {path}")
+    return path
 
 
 def select_backup_sets(directory: Path, selections: list[str] | None = None) -> tuple[str, ...]:
@@ -78,11 +159,14 @@ def _section_for_server(name: str, table: object, server: str | None) -> object:
 
 
 def _validate_section(name: str, table: object) -> None:
-    if name not in ("exclusions", "cleanup", "retention"):
+    if name not in ("exclusions", "cleanup", "retention", "ssh"):
         return
     if not isinstance(table, dict):
         raise ValueError(f"{name} must be a table")
-    if name == "exclusions":
+    if name == "ssh":
+        if table and (set(table) != {"config"} or not isinstance(config := table["config"], str) or not config.strip()):
+            raise ValueError("ssh.config must be a non-empty path")
+    elif name == "exclusions":
         for key in ("exclusions", "exclusions_files"):
             items = table.get(key, [])
             if not isinstance(items, list) or not all(isinstance(item, str) and item.strip() for item in items):

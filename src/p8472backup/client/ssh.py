@@ -31,41 +31,54 @@ def local_host_public_key() -> bytes:
     return normalize_public_key(data)
 
 
-async def prepare_ssh_connection(server: str, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
-    """Prepare a key and ask the operator to authorize it before connecting."""
+async def prepare_ssh_connection(
+    server: str,
+    state: ClientState,
+    *,
+    ssh_config: Path | None = None,
+    host_key_fingerprint: str | None = None,
+) -> list[str]:
+    """Prepare SSH authentication and ask the operator to authorize it."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
-    command = _ssh_command(host_alias, state.ip)
+    command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     pin_alias = f"8472backup-server-{state.client_id}"
     command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint, pin_alias=pin_alias)
-    key_type = "ed25519"
-    if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
-        signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
-        pqc = f"ssh-{_PQC_TYPE}".encode()
-        if signatures is not None and pqc in signatures[1].split(b","):
-            status, local_keys, _ = await _command_output("ssh", "-Q", "key")
-            if status == 0 and pqc in local_keys.splitlines():
-                key_type = _PQC_TYPE
-    comment = f"8472backup-{state.client_id}@{getfqdn()}"
-    identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment, key_type=key_type)
-    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {public_key.decode("utf-8")}\n', flush=True)
+    if ssh_config is None:
+        key_type = "ed25519"
+        if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
+            signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
+            pqc = f"ssh-{_PQC_TYPE}".encode()
+            if signatures is not None and pqc in signatures[1].split(b","):
+                status, local_keys, _ = await _command_output("ssh", "-Q", "key")
+                if status == 0 and pqc in local_keys.splitlines():
+                    key_type = _PQC_TYPE
+        comment = f"8472backup-{state.client_id}@{getfqdn()}"
+        identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment, key_type=key_type)
+        key = public_key.decode("utf-8")
+        command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
+    else:
+        key = "<public key for your SSH identity>"
+    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key}\n', flush=True)
     try:
         confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
         confirmed = False
     if not confirmed:
         raise ValueError("SSH key installation was not confirmed")
-    return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+    return [*command, "--", server, "8472backup-connector"]
 
 
-def registered_ssh_command(state: ClientState, *, server: str | None = None) -> list[str]:
+def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None) -> list[str]:
     """Use the registered identity and existing host trust for an SSH request."""
-    identity = ssh_directory() / CLIENT_SSH_IDENTITY
-    check_private_key(identity)
     server, host_alias, known_hosts = _server_host(state, server)
-    command = _ssh_command(host_alias, state.ip)
+    command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     if host_alias != server:
         command.extend(("-o", f'UserKnownHostsFile="{known_hosts}"'))
-    return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+    if ssh_config is None:
+        identity = known_hosts.parent / CLIENT_SSH_IDENTITY
+        check_private_key(identity)
+        command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
+    return [*command, "--", server, "8472backup-connector"]
 
 
 def _server_host(state: ClientState, server: str | None) -> tuple[str, str, Path]:
@@ -82,11 +95,14 @@ def _server_host(state: ClientState, server: str | None) -> tuple[str, str, Path
     return server, pin_alias if entries else server, known_hosts
 
 
-def _ssh_command(host_alias: str, ip: str) -> list[str]:
+def _ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None) -> list[str]:
     if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
         raise ValueError("Invalid SSH host key alias")
+    command = ["ssh"]
+    if ssh_config is not None:
+        command.extend(("-F", str(ssh_config)))
     return [
-        "ssh",
+        *command,
         "-T",
         "-o",
         "BatchMode=yes",

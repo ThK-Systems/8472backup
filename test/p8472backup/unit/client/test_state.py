@@ -29,7 +29,7 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
     args = ["init", "BACKUP.EXAMPLE.NET.", "--dev", f"--passphrase={user_input}"]
     path = dev_home / ".state" / "8472backup" / "backup.example.net.toml"
 
-    with patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error, patch.object(main, "_init_repository"):
+    with patch("builtins.input", return_value="Y"), patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error, patch.object(main, "_init_repository"):
         main.main(args)
         original = path.read_bytes()
         main.main(args)

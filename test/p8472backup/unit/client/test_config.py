@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client import main
-from p8472backup.client.config import load_backup_set, select_backup_sets
+from p8472backup.client.config import load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.state import BackupMode
 from p8472backup.common.log import Log
 
@@ -25,7 +25,6 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
 
     (user_config / "nested.toml").mkdir()
     (user_config / "nested.toml" / "set.toml").touch()
-    (user_config / "client.toml").write_text('[common]\nmode = "push"\n', encoding="utf-8")
     (legacy_config / "README").touch()
 
     for directory in directories:
@@ -33,6 +32,12 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
         (directory / "set.toml").unlink()
 
     assert main.find_config_dir() is None
+
+
+def test_find_config_dir_accepts_client_config_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "client.toml").write_text("[ssh]\n", encoding="utf-8")
+    assert main.find_config_dir() == tmp_path
 
 
 def test_find_config_dir_skips_missing_and_non_directory_locations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,6 +80,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
 
     state = object()
     with (
+        patch("builtins.input", return_value="Y"),
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
@@ -84,9 +90,40 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
     prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode)
-    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, host_key_fingerprint=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, ssh_config=None, host_key_fingerprint=None)
     info.assert_not_called()
     error.assert_not_called()
+
+
+def test_client_ssh_config_preserves_default_and_resolves_server_overrides(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(config_dir))
+    default = config_dir / "default ssh"
+    default.touch()
+    custom = config_dir / "custom ssh"
+    custom.touch()
+    saved = config_dir / "saved-client"
+    saved.write_text('[ssh]\nconfig = "~/default ssh"\n', encoding="utf-8")
+    config = config_dir / "client.toml"
+    config.symlink_to(saved)
+
+    save_server_ssh_config(config_dir, "backup.example.net", "192.0.2.42", custom)
+    save_server_ssh_config(config_dir, None, "192.0.2.43", None)
+
+    assert config.is_symlink()
+    assert ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42") == custom
+    assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.42") == default
+    assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.43") is None
+    custom.unlink()
+    with pytest.raises(ValueError, match="SSH config file does not exist"):
+        ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42")
+
+
+def test_backup_confirmation_accepts_only_exact_uppercase_y() -> None:
+    with patch("builtins.input", side_effect=("y", "Yes", "Y ", "Y")) as answer:
+        main._confirm_state_backup()
+
+    assert answer.call_count == 4
+    assert all(call.args == ("Have you backed up the client state? [Y] ",) for call in answer.call_args_list)
 
 
 @pytest.mark.parametrize(("selection", "message"), [("firstset,", "Empty backup set name"), ("client", "Unknown backup sets: client"), ("missing", "Unknown backup sets: missing")])

@@ -117,13 +117,19 @@ def _ed25519_key(public_bytes: bytes) -> bytes:
     return b"ssh-ed25519 " + b64encode(pack("!I", 11) + b"ssh-ed25519" + pack("!I", len(public_bytes)) + public_bytes)
 
 
-async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False) -> tuple[int, bytes, bytes]:
+async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False, ssh_config: Path | None = None) -> tuple[int, bytes, bytes]:
     args = ["init", "127.0.0.1"]
     if dev:
         args.append("--dev")
     if push:
         args.append("--push")
-    return await _run_client(env, *args, input_data=b"" if dev else b"yes\n")
+    if dev:
+        input_data = b"Y\n"
+    elif ssh_config is not None:
+        input_data = f"C\n{ssh_config}\nyes\nY\n".encode()
+    else:
+        input_data = b"G\nyes\nY\n"
+    return await _run_client(env, *args, input_data=input_data)
 
 
 async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"") -> tuple[int, bytes, bytes]:
@@ -187,7 +193,7 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
             status, stdout, stderr = await _run_init(init_environment, dev=True, push=push)
             assert (status, stderr) == (0, b"")
             assert stdout.startswith(f"Back up the contents of {state_root} regularly.".encode())
-            assert stdout.endswith(b"needed for recovery.\n\n")
+            assert stdout.endswith(b"needed for recovery.\n\nHave you backed up the client state? [Y] \n")
             original = _check_repository(state_root, storage, mode)
             assert (storage / ".server-state" / "recovery").is_dir()
             assert not (tmp_path / "home" / ".ssh" / "known_hosts").exists()
@@ -264,12 +270,24 @@ def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_en
         asyncio.run(check())
 
 
-@pytest.mark.parametrize(("matched", "mode"), [(True, BackupMode.PULL), (False, BackupMode.PULL), (True, BackupMode.PUSH)])
-def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, mode: BackupMode) -> None:
+def test_init_rejects_missing_custom_ssh_config(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    missing = tmp_path / "missing ssh config"
+    status, _, error = asyncio.run(_run_init(init_environment, dev=False, ssh_config=missing))
+    assert status == 1
+    assert error == f"ERROR Init failed: SSH config file does not exist: {missing}\n".encode()
+    assert not Path(init_environment["TEST_STATE_ROOT"]).exists()
+    assert not (Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml").exists()
+
+
+@pytest.mark.parametrize(("matched", "mode", "custom"), [(True, BackupMode.PULL, False), (False, BackupMode.PULL, False), (True, BackupMode.PUSH, False), (True, BackupMode.PUSH, True)])
+def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, mode: BackupMode, custom: bool) -> None:
     keygen = which("ssh-keygen")
     if keygen is None:
         pytest.skip("OpenSSH keygen is unavailable")
     (tmp_path / "ssh-keygen").symlink_to(keygen)
+    ssh_config = tmp_path / "custom ssh config" if custom else None
+    if ssh_config is not None:
+        ssh_config.write_text("Host 127.0.0.1\n    Port 2222\n", encoding="utf-8")
     ssh = tmp_path / "ssh"
     ssh.write_text(
         f"""#!{sys.executable}
@@ -281,6 +299,9 @@ from pathlib import Path
 if sys.argv[1:] == ["-Q", "key"]:
     print("ssh-ed25519")
     sys.exit(0)
+if {custom!r}:
+    assert sys.argv[1:3] == ["-F", {str(ssh_config)!r}]
+    assert "-i" not in sys.argv and "IdentityAgent=none" not in sys.argv
 if "PreferredAuthentications=none" in sys.argv:
     print("debug1: SSH2_MSG_SERVICE_ACCEPT received", file=sys.stderr)
     sys.exit(255)
@@ -306,8 +327,8 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else pull_key):
-            status, stdout, stderr = await _run_init(init_environment, dev=False, push=push)
-            assert stdout.startswith(b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ")
+            status, stdout, stderr = await _run_init(init_environment, dev=False, push=push, ssh_config=ssh_config)
+            assert b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector " in stdout
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             if push:
@@ -318,13 +339,21 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert (status, stderr) == (0, b"")
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
                 assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
-                assert stdout.endswith(b"Also back up the client SSH key at ~/.ssh/8472backup-client.\n\n")
+                assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"
-                assert identity.stat().st_mode & 0o777 == 0o600
-                public_key = identity.with_suffix(".pub").read_bytes().strip()
-                assert public_key in stdout
-                assert public_key.split()[2].startswith(f"8472backup-{state['client']['client_id']}@".encode())
+                if custom:
+                    assert not identity.exists()
+                    assert b"<public key for your SSH identity>" in stdout
+                    assert b"Also back up the client SSH key" not in stdout
+                    configured = Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml"
+                    assert tomllib.loads(configured.read_text(encoding="utf-8"))["ssh"]["servers"]["127.0.0.1"]["config"] == str(ssh_config)
+                else:
+                    assert b"Also back up the client SSH key at ~/.ssh/8472backup-client." in stdout
+                    assert identity.stat().st_mode & 0o777 == 0o600
+                    public_key = identity.with_suffix(".pub").read_bytes().strip()
+                    assert public_key in stdout
+                    assert public_key.split()[2].startswith(f"8472backup-{state['client']['client_id']}@".encode())
                 assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 if push:

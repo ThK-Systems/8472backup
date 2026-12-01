@@ -10,7 +10,7 @@ from pathlib import Path
 from secrets import randbits
 from shutil import which
 
-from p8472backup.client.config import backup_set_files, select_backup_sets
+from p8472backup.client.config import backup_set_files, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.error import InconsistentStateError
@@ -23,13 +23,13 @@ _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 
 
 def find_config_dir() -> Path | None:
-    """Return the first configuration directory containing a backup set TOML."""
+    """Return the first directory containing a client or backup set TOML."""
     for location in (getenv("8472BACKUP_CONFIG_DIR"), "~/.config/8472backup", "~/.8472backup", _SYSTEM_CONFIG_DIR):
         if not location:
             continue
         directory = Path(location).expanduser()
         try:
-            if backup_set_files(directory):
+            if backup_set_files(directory) or (directory / "client.toml").is_file():
                 return directory
         except FileNotFoundError, NotADirectoryError:
             continue
@@ -61,14 +61,19 @@ def main(argv: list[str] | None = None) -> None:
             if directory is None:
                 raise ValueError("No client configuration directory found")
             sets = select_backup_sets(directory, args.sets)
+            ssh_config = None if args.dev else _choose_ssh_config()
             state_path, state = prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode)
-            asyncio.run(_init_repository(args.server, state, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
+            if not args.dev:
+                save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
+            asyncio.run(_init_repository(args.server, state, dev=args.dev, ssh_config=ssh_config, host_key_fingerprint=args.host_key_fingerprint))
             backup_directory = state_path.parent if args.dev else state_path.parent.parent
             if not args.dev:
                 print()
             print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
-            if not args.dev:
+            if not args.dev and ssh_config is None:
                 print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
+            print()
+            _confirm_state_backup()
             print()
             return
         if args.command == "set-mode":
@@ -76,7 +81,8 @@ def main(argv: list[str] | None = None) -> None:
                 if state.mode == args.mode:
                     print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
                     return
-                asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server))
+                ssh_config = None if args.dev else ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
+                asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server, ssh_config=ssh_config))
                 write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
             return
         print(asyncio.run(_server_version()))
@@ -88,6 +94,26 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(130) from None
 
 
+def _choose_ssh_config() -> Path | None:
+    try:
+        while True:
+            choice = input("Use a managed key pair [G] or your own SSH config [C]? [G] ").strip().upper()
+            if choice in ("", "G"):
+                return None
+            if choice == "C":
+                return ssh_config_path(input("SSH config path: ").strip(), Path.cwd())
+    except EOFError:
+        raise ValueError("SSH setup was not confirmed") from None
+
+
+def _confirm_state_backup() -> None:
+    try:
+        while input("Have you backed up the client state? [Y] ") != "Y":
+            pass
+    except EOFError:
+        raise SystemExit(1) from None
+
+
 async def _server_version() -> str:
     version = (await _exchange(Action.VERSION, MAX_VERSION_BYTES)).decode("utf-8")
     if not version.isprintable():
@@ -95,7 +121,7 @@ async def _server_version() -> str:
     return version
 
 
-async def _init_repository(server: str, state: ClientState, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
+async def _init_repository(server: str, state: ClientState, *, dev: bool, ssh_config: Path | None = None, host_key_fingerprint: str | None = None) -> None:
     registration: dict[str, object] = {
         "client_id": str(state.client_id),
         "mode": state.mode,
@@ -107,7 +133,7 @@ async def _init_repository(server: str, state: ClientState, *, dev: bool, host_k
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 
-    command = None if dev else await prepare_ssh_connection(server, state, host_key_fingerprint=host_key_fingerprint)
+    command = None if dev else await prepare_ssh_connection(server, state, ssh_config=ssh_config, host_key_fingerprint=host_key_fingerprint)
     if not dev and state.mode == BackupMode.PULL:
         await _install_server_pull_key(state, command)
     await _exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
@@ -120,8 +146,8 @@ async def _install_server_pull_key(state: ClientState, command: list[str] | None
     install_pull_key(state.fqdn or state.ip, key)
 
 
-async def _set_server_mode(state: ClientState, mode: BackupMode, *, dev: bool, server: str | None) -> None:
-    command = None if dev else registered_ssh_command(state, server=server)
+async def _set_server_mode(state: ClientState, mode: BackupMode, *, dev: bool, server: str | None, ssh_config: Path | None = None) -> None:
+    command = None if dev else registered_ssh_command(state, server=server, ssh_config=ssh_config)
     request: dict[str, str] = {"mode": mode}
     if dev:
         request["client_id"] = str(state.client_id)
