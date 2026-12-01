@@ -108,7 +108,7 @@ def _validate_backup_set(path: Path) -> None:
 
 def _validate_retention_counts(counts: dict[str, object]) -> None:
     for unit, count in counts.items():
-        if unit not in ("days", "weeks", "months", "years"):
+        if unit not in ("hours", "days", "weeks", "months", "quarters", "years"):
             raise ValueError(f"Unknown retention unit: {unit}")
         if type(count) is not int or count < 0:
             raise ValueError(f"Retention {unit} must be a non-negative integer")

@@ -59,7 +59,7 @@ def config_dir(tmp_path: Path) -> Path:
 
 def test_load_init_config_selects_all_set_files(config_dir: Path) -> None:
     saved = config_dir / "second.toml.save"
-    saved.write_text(_SET_CONFIG + '[retention.servers."backup-a.example.net"]\nmonths = 12\n', encoding="utf-8")
+    saved.write_text(_SET_CONFIG + '[retention]\nhours = 8\n[retention.servers."backup-a.example.net"]\nmonths = 12\nquarters = 4\n', encoding="utf-8")
     (config_dir / "second.toml").symlink_to(saved)
 
     assert load_init_config(config_dir) == InitConfig(BackupMode.PUSH, ("firstset", "second"))
@@ -101,13 +101,13 @@ def test_load_init_config_rejects_invalid_client_mode(config_dir: Path, contents
 
 def test_load_init_config_reports_invalid_sets_and_keeps_valid_ones(config_dir: Path) -> None:
     (config_dir / "broken.toml").write_text("[common", encoding="utf-8")
-    (config_dir / "legacy.toml").write_text(_SET_CONFIG + "[prune]\ndays = 7\n", encoding="utf-8")
+    (config_dir / "invalid-retention.toml").write_text(_SET_CONFIG + "[retention]\nminutes = 30\n", encoding="utf-8")
     (config_dir / "conflicting.toml").write_text(_SET_CONFIG + 'mode = "pull"\n', encoding="utf-8")
 
     with patch.object(Log, "warning") as warning:
         assert load_init_config(config_dir).backup_sets == ("firstset",)
 
-    assert [call.args[1].name for call in warning.call_args_list] == ["broken.toml", "conflicting.toml", "legacy.toml"]
+    assert [call.args[1].name for call in warning.call_args_list] == ["broken.toml", "conflicting.toml", "invalid-retention.toml"]
 
 
 def test_load_init_config_requires_one_valid_set(config_dir: Path) -> None:
