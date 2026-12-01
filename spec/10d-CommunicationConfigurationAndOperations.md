@@ -8,7 +8,7 @@ requirements and agreed architectural direction; early design phase. No producti
 
 ### 13.1 Backup modes and scheduled pull
 
-The client records the backup mode under `[client].mode` in the state TOML for each server. The `init` command selects `pull` by default and `push` with `--push`. The setting applies uniformly to all backup sets on that server. Both modes use the same server-side authorization, snapshot commit, retention, minimum protection, and safe garbage-collection rules.
+The client records the backup mode as `mode` in the `[server]` table of the state TOML. The `init` command selects `pull` by default and `push` with `--push`. The setting applies uniformly to all backup sets on that server. Both modes use the same server-side authorization, snapshot commit, retention, minimum protection, and safe garbage-collection rules.
 
 At initial registration the client transmits the required operational configuration to the server, including identity/set associations, mode, and applicable scheduling and retention inputs. The complete backup description, including source paths and exclusions, stays client-side and is stored client-encrypted with each snapshot. The server validates the host mode and records it as part of registration. A host registered with `mode = "push"` is never added to pull scheduling and is not contacted for pull backups; an omitted mode defaults to `pull` and the server schedules it. Once registered in push mode, switching to pull requires the dedicated client command described below. Registration must not expose backup decryption keys or passphrases to the server. Exact serialization, validation and operational fields remain OPEN.
 

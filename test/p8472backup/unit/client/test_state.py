@@ -38,8 +38,8 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
         error.assert_not_called()
 
     saved = tomllib.loads(original.decode())
-    assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42"}
-    assert saved["client"]["mode"] == "pull"
+    assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42", "mode": "pull"}
+    assert "mode" not in saved["client"]
     assert S_IMODE(path.parent.stat().st_mode) == 0o700
     assert S_IMODE(path.stat().st_mode) == 0o600
     key = saved["client"]["default_key_id"]
@@ -55,21 +55,30 @@ def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
 
     assert path == dev_home / ".state" / "8472backup" / "192.0.2.42.toml"
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
-    assert saved["server"] == {"ip": "192.0.2.42"}
+    assert saved["server"] == {"ip": "192.0.2.42", "mode": "pull"}
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
 
 
-def test_dev_state_adds_mode_to_existing_identity(dev_home: Path) -> None:
+@pytest.mark.parametrize("legacy_mode", (None, state.BackupMode.PUSH))
+def test_dev_state_migrates_mode_to_server(dev_home: Path, legacy_mode: state.BackupMode | None) -> None:
     path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
     legacy = path.read_text(encoding="utf-8").replace('mode = "pull"\n', "")
+    if legacy_mode is not None:
+        legacy = legacy.replace("[client]\n", f'[client]\nmode = "{legacy_mode}"\n')
     path.write_text(legacy, encoding="utf-8")
+
+    if legacy_mode is not None:
+        with pytest.raises(ValueError, match="Requested backup mode pull does not match the existing state"):
+            state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+        assert path.read_text(encoding="utf-8") == legacy
 
     updated_path, updated_state = state.prepare_client_state("backup.example.net", ("firstset",), dev=True, mode=state.BackupMode.PUSH)
 
     assert updated_path == path
     assert updated_state.mode is state.BackupMode.PUSH
     expected = tomllib.loads(legacy)
-    expected["client"]["mode"] = "push"
+    expected["client"].pop("mode", None)
+    expected["server"]["mode"] = "push"
     assert tomllib.loads(path.read_text(encoding="utf-8")) == expected
     assert S_IMODE(path.stat().st_mode) == 0o600
 

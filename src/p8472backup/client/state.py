@@ -49,10 +49,10 @@ class ClientState:
         lines.extend(
             (
                 f"ip = {_quote(self.ip)}",
+                f'mode = "{self.mode}"',
                 "",
                 "[client]",
                 f'client_id = "{self.client_id}"',
-                f'mode = "{self.mode}"',
                 f'default_key_id = "{key_id}"',
                 "",
                 f'[key_domains."{key_id}"]',
@@ -83,13 +83,13 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         _check_state_directory(directory, os.fstat(directory_fd))
         flock(directory_fd, LOCK_EX)
         try:
-            state, needs_mode = _read_state(path, mode)
+            state, needs_migration = _read_state(path, mode)
         except FileNotFoundError:
             state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
             try:
                 _write_state(path, state, directory_fd)
             except FileExistsError:
-                state, needs_mode = _read_state(path, mode)
+                state, needs_migration = _read_state(path, mode)
             else:
                 return path, state
 
@@ -107,7 +107,7 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
             raise ValueError(f"Passphrase does not match the existing state: {path}")
         if state.mode != mode:
             raise ValueError(f"Requested backup mode {mode} does not match the existing state ({state.mode}): {path}")
-        if needs_mode:
+        if needs_migration:
             _write_state(path, state, directory_fd, replace_existing=True)
         return path, state
     finally:
@@ -172,8 +172,8 @@ def _read_state(path: Path, default_mode: BackupMode) -> tuple[ClientState, bool
             data = tomllib.load(stream)
             server = data["server"]
             client = data["client"]
-            needs_mode = "mode" not in client
-            raw_mode = client.get("mode", default_mode)
+            needs_migration = "mode" not in server or "mode" in client
+            raw_mode = server.get("mode", client.get("mode", default_mode))
             if not isinstance(raw_mode, str):
                 raise ValueError
             mode = BackupMode(raw_mode)
@@ -193,6 +193,6 @@ def _read_state(path: Path, default_mode: BackupMode) -> tuple[ClientState, bool
                 if UUID(entry["key_id"]) != default_key_id:
                     raise ValueError
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode), needs_mode
+            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode), needs_migration
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

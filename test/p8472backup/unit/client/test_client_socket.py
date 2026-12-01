@@ -141,7 +141,7 @@ def _check_repository(state_root: Path, storage: Path, mode: BackupMode) -> byte
     state = tomllib.loads(data.decode())
     repository = storage / state["client"]["client_id"]
     metadata = json.loads((repository / "repository.json").read_text(encoding="utf-8"))
-    assert state["client"]["mode"] == metadata["mode"] == mode
+    assert state["server"]["mode"] == metadata["mode"] == mode
     default_key = state["client"]["default_key_id"]
     assert (repository / "data" / "packs" / default_key).is_dir()
     assert (repository / "data" / "index" / default_key).is_file()
