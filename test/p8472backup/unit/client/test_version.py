@@ -1,12 +1,15 @@
 import asyncio
 import logging
 import os
+import re
 import sys
 from contextlib import suppress
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
+from p8472backup.client import main as client_main
 from p8472backup.server import main as server_main
 from p8472backup.server.unix_socket import open_unix_socket
 
@@ -47,11 +50,28 @@ def test_client_prints_server_version_through_connector(tmp_path: Path, connecto
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
-            for _ in range(2):
-                assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
+            assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
 
     asyncio.run(check())
-    assert caplog.record_tuples == [("p8472backup", logging.INFO, "Unix socket request protocol_version=1 action=VERSION request_id=1")] * 2
+    ((logger, level, message),) = caplog.record_tuples
+    assert (logger, level) == ("p8472backup", logging.INFO)
+    assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+", message)
+
+
+def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("PATH", connector_environment["PATH"])
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock"):
+            assert await client_main._server_version() == server_main.VERSION
+            assert await client_main._server_version() == server_main.VERSION
+
+    with patch.object(client_main, "randbits", side_effect=(42, 2**32 - 1)):
+        asyncio.run(check())
+
+    assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
 
 
 def test_client_reports_unavailable_server_once(connector_environment: dict[str, str]) -> None:

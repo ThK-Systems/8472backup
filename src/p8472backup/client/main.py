@@ -4,6 +4,7 @@ import argparse
 import asyncio
 from contextlib import suppress
 from dataclasses import replace
+from secrets import randbits
 from shutil import which
 
 from p8472backup.common.log import Log
@@ -37,7 +38,7 @@ async def _server_version() -> str:
         if reader is None or writer is None:
             raise RuntimeError("Connector pipes are unavailable")
 
-        request = FrameHeader(PROTOCOL_VERSION, Action.VERSION, NO_SUB_ACTION, request_id=1, payload_length=0)
+        request = FrameHeader(PROTOCOL_VERSION, Action.VERSION, NO_SUB_ACTION, request_id=randbits(32), payload_length=0)
         async with asyncio.timeout(10):
             try:
                 writer.write(request.to_bytes())
