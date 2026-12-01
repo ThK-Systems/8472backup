@@ -8,13 +8,13 @@ requirements and agreed architectural direction; early design phase. No producti
 
 ### 13.1 Backup modes and scheduled pull
 
-The backup mode is configured on the backup host (client) per host: `mode = "pull"` by default, or `mode = "push"` when explicitly selected. The setting applies uniformly to all of the host's backup sets; per-set mode selection or overrides are not supported. The precise client configuration file location, schema, and wire representation are OPEN. Both modes use the same server-side authorization, snapshot commit, retention, minimum protection, and safe garbage-collection rules.
+The client records the backup mode under `[client].mode` in the state TOML for each server. The `init` command selects `pull` by default and `push` with `--push`. The setting applies uniformly to all backup sets on that server. Both modes use the same server-side authorization, snapshot commit, retention, minimum protection, and safe garbage-collection rules.
 
 At initial registration the client transmits the required operational configuration to the server, including identity/set associations, mode, and applicable scheduling and retention inputs. The complete backup description, including source paths and exclusions, stays client-side and is stored client-encrypted with each snapshot. The server validates the host mode and records it as part of registration. A host registered with `mode = "push"` is never added to pull scheduling and is not contacted for pull backups; an omitted mode defaults to `pull` and the server schedules it. Once registered in push mode, switching to pull requires the dedicated client command described below. Registration must not expose backup decryption keys or passphrases to the server. Exact serialization, validation and operational fields remain OPEN.
 
-In pull mode the server schedules the host's backup sets. When a scheduled pull connects to the client, the client supplies its current validated host configuration. If it reports `mode = "push"`, the server removes that host from its pull scheduling list and records the push scheduling state persistently; it does not start the pull backup for that host. This changes scheduling only: the host remains registered and its repository, snapshots, retention, protection, and recovery access remain intact.
+In pull mode the server schedules the host's backup sets. When a scheduled pull connects to the client, the client supplies its current mode from the validated state for that server. If it reports `mode = "push"`, the server removes that host from its pull scheduling list and records the push scheduling state persistently; it does not start the pull backup for that host. This changes scheduling only: the host remains registered and its repository, snapshots, retention, protection, and recovery access remain intact.
 
-The server does not periodically pull or probe that host merely to discover a switch back. To return to pull, the operator changes the client configuration to `mode = "pull"` and proactively invokes a dedicated client command that informs the server over an authenticated connection. The server then adds the host back to its pull scheduling list. The exact command name and protocol are OPEN. Repeated requests should be safe, and failed requests must be reported so the operator can retry. Missing, invalid, or unreadable configuration must not silently be interpreted as a request to change mode. Mode is scheduling configuration, not an authorization boundary.
+The server does not periodically pull or probe that host merely to discover a switch back. To return to pull, the operator sets `mode = "pull"` in the client state for that server and invokes a dedicated client command that informs the server over an authenticated connection. The server then adds the host back to its pull scheduling list. The exact command name and protocol are OPEN. Repeated requests should be safe, and failed requests must be reported so the operator can retry. Missing, invalid, or unreadable state must not silently be interpreted as a request to change mode. Mode is scheduling configuration, not an authorization boundary.
 
 The local server service façade persists the requested mode for the whole client under the repository lock. When pull scheduling is connected, the façade will trigger reevaluation of that client's pull jobs after persistence and lock release. Admission checks the current mode before starting a new pull job.
 
@@ -129,12 +129,12 @@ These requirements define the concurrency architecture. Implementation details r
 The intended user workflow is:
 
 1. Install the Linux server. During installation, generate an Ed25519 SSH key pair for the user running the installation. Set the SSH key comment to `8472backup-<user>@<fqdn>`, using that account's username and the server's fully qualified domain name.
-2. Install the client and run client setup with the server address, the client mode, at least one valid backup-set configuration, and any encryption-passphrase input.
+2. Install the client and run `8472backup init <server>` with at least one valid backup-set configuration and any encryption-passphrase input. Pass `--push` to select push mode.
 3. Generate a client authentication key without a passphrase for unattended operations where needed.
 4. Display instructions for installing that public key on the server with the restricted command.
 5. For server-initiated pull, install the server's public SSH key on the client with the corresponding restricted command. Push-only operation does not itself require a server-to-client SSH connection; bootstrap details remain OPEN.
 6. Generate a stable host UUID and the selected encryption material.
-7. Persist the client's recoverable identity/key state under `/var/lib/8472backup/state/` on Linux.
+7. Persist the client's state, including identity, encryption material, and backup mode, in a TOML file named after the server's FQDN or IP address. Store the file under `/var/lib/8472backup/state/` on Linux or under `~/.state/8472backup/` with `--dev`.
 8. Authenticate to the server and request repository initialization with the client mode and the required operational fields for all valid sets. The client reports invalid set configurations individually. The server validates the submitted operational fields and registers all accepted sets together. Pull scheduling starts after successful registration for a client in pull mode. Omitted mode defaults to pull.
 9. Clearly tell the user to back up the recovery state separately.
 
@@ -162,7 +162,7 @@ Each backup set has its own local TOML file defining source selections, exclusio
 - The set identity groups runs whose configuration may differ. Each snapshot preserves its own captured configuration inside the client-encrypted snapshot description; later edits do not replace that historical configuration.
 - Pass the server the validated operational retention metadata needed to evaluate policy without decrypting the description.
 - An invalid description fails the run and cannot become an empty/default deletion policy.
-- The host-level backup mode defaults to `pull` and can be set to `push`; exact file placement remains OPEN.
+- The client's state for each server holds the backup mode shared by all sets on that server.
 
 The supported retention rules and their calendar semantics are defined in chapter 12. OPEN: file locations, the TOML schema, and the scheduling configuration location.
 

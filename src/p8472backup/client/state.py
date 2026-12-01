@@ -5,6 +5,8 @@ import re
 import stat
 import tomllib
 from dataclasses import dataclass, field
+from enum import StrEnum
+from fcntl import LOCK_EX, flock
 from ipaddress import ip_address
 from json import dumps
 from pathlib import Path
@@ -19,6 +21,13 @@ _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
 _STATE_DIRECTORY = Path("/var/lib/8472backup/state")
 
 
+class BackupMode(StrEnum):
+    """Define the supported client backup modes."""
+
+    PULL = "pull"
+    PUSH = "push"
+
+
 @dataclass(frozen=True)
 class ClientState:
     """Keep the identity, address and shared key domain of one server."""
@@ -29,6 +38,7 @@ class ClientState:
     default_key_id: UUID
     passphrase: str = field(repr=False)
     backup_sets: dict[str, UUID]
+    mode: BackupMode
 
     def to_toml(self) -> str:
         """Render the client state using the fixed TOML layout."""
@@ -42,6 +52,7 @@ class ClientState:
                 "",
                 "[client]",
                 f'client_id = "{self.client_id}"',
+                f'mode = "{self.mode}"',
                 f'default_key_id = "{key_id}"',
                 "",
                 f'[key_domains."{key_id}"]',
@@ -53,41 +64,52 @@ class ClientState:
         return "\n".join(lines) + "\n"
 
 
-def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool) -> tuple[Path, ClientState]:
+def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL) -> tuple[Path, ClientState]:
     """Create the client state once or reuse a matching existing file."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
     directory = Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-        raise PermissionError(f"State directory must be owned and writable only by the client user: {directory}")
     filename = fqdn if fqdn is not None and len(fqdn) <= 250 else ip
     path = directory / f"{filename}.toml"
 
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        state = _read_state(path)
-    except FileNotFoundError:
-        state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets})
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise PermissionError(f"State directory must be owned and writable only by the client user: {directory}")
+        flock(directory_fd, LOCK_EX)
         try:
-            _create_state(path, state)
-        except FileExistsError:
-            state = _read_state(path)
+            state, needs_mode = _read_state(path, mode)
+        except FileNotFoundError:
+            state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
+            try:
+                _write_state(path, state, directory_fd)
+            except FileExistsError:
+                state, needs_mode = _read_state(path, mode)
+            else:
+                return path, state
 
-    try:
-        ip_address(server)
-    except ValueError:
-        literal_ip = False
-    else:
-        literal_ip = True
-    if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
-        raise ValueError(f"Stored server identity does not match the requested server: {path}")
-    if state.backup_sets.keys() != set(backup_sets):
-        raise ValueError(f"Selected backup sets do not match the existing state: {path}")
-    if passphrase is not None and passphrase != state.passphrase:
-        raise ValueError(f"Passphrase does not match the existing state: {path}")
-    return path, state
+        try:
+            ip_address(server)
+        except ValueError:
+            literal_ip = False
+        else:
+            literal_ip = True
+        if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
+            raise ValueError(f"Stored server identity does not match the requested server: {path}")
+        if state.backup_sets.keys() != set(backup_sets):
+            raise ValueError(f"Selected backup sets do not match the existing state: {path}")
+        if passphrase is not None and passphrase != state.passphrase:
+            raise ValueError(f"Passphrase does not match the existing state: {path}")
+        if state.mode != mode:
+            raise ValueError(f"Requested backup mode {mode} does not match the existing state ({state.mode}): {path}")
+        if needs_mode:
+            _write_state(path, state, directory_fd, replace_existing=True)
+        return path, state
+    finally:
+        os.close(directory_fd)
 
 
 def _resolve_server(server: str) -> tuple[str | None, str]:
@@ -116,7 +138,7 @@ def _quote(value: str) -> str:
     return dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
 
 
-def _create_state(path: Path, state: ClientState) -> None:
+def _write_state(path: Path, state: ClientState, directory_fd: int, *, replace_existing: bool = False) -> None:
     try:
         content = state.to_toml().encode("utf-8")
     except UnicodeEncodeError:
@@ -126,15 +148,14 @@ def _create_state(path: Path, state: ClientState) -> None:
         output.write(content)
         output.flush()
         os.fsync(output.fileno())
-        os.link(output.name, path)
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        if replace_existing:
+            os.replace(output.name, path)
+        else:
+            os.link(output.name, path)
+    os.fsync(directory_fd)
 
 
-def _read_state(path: Path) -> ClientState:
+def _read_state(path: Path, default_mode: BackupMode) -> tuple[ClientState, bool]:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -144,6 +165,11 @@ def _read_state(path: Path) -> ClientState:
             data = tomllib.load(stream)
             server = data["server"]
             client = data["client"]
+            needs_mode = "mode" not in client
+            raw_mode = client.get("mode", default_mode)
+            if not isinstance(raw_mode, str):
+                raise ValueError
+            mode = BackupMode(raw_mode)
             key = client["default_key_id"]
             passphrase = data["key_domains"][key]["passphrase"]
             if not isinstance(passphrase, str) or not passphrase:
@@ -160,6 +186,6 @@ def _read_state(path: Path) -> ClientState:
                 if UUID(entry["key_id"]) != default_key_id:
                     raise ValueError
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets)
+            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode), needs_mode
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

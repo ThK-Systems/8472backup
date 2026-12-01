@@ -4,7 +4,7 @@ This backlog tracks implementation gaps and open design decisions for the client
 
 ## 1. Initial setup and recovery
 
-Prompt for the server address and client mode. Generate the client UUID, SSH credentials, and backup key material and establish SSH trust. Validate the per-set TOML files, report invalid sets individually, and send the required operational fields for all valid sets in one client-initiated repository creation request. Require at least one valid set. Support exporting recovery material and importing it on another machine. See the [setup spec](10d-CommunicationConfigurationAndOperations.md#14-initialization-registration-and-identity-recovery).
+Accept the server address and optional `--push` flag during setup. Generate the client UUID, SSH credentials, and backup key material and establish SSH trust. Validate the per-set TOML files, report invalid sets individually, and send the required operational fields for all valid sets in one client-initiated repository creation request. Require at least one valid set. Support exporting recovery material and importing it on another machine. See the [setup spec](10d-CommunicationConfigurationAndOperations.md#14-initialization-registration-and-identity-recovery).
 
 ## 2. Backup-set configuration
 

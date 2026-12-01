@@ -5,14 +5,14 @@ import asyncio
 from contextlib import suppress
 from dataclasses import replace
 from json import dumps
-from os import getenv, scandir
+from os import getenv
 from pathlib import Path
 from secrets import randbits
 from shutil import which
 
-from p8472backup.client.config import BackupMode, load_init_config
+from p8472backup.client.config import backup_set_files, select_backup_sets
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection
-from p8472backup.client.state import ClientState, prepare_client_state
+from p8472backup.client.state import BackupMode, ClientState, prepare_client_state
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_INIT_BYTES, MAX_INIT_ERROR_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
@@ -21,15 +21,14 @@ _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 
 
 def find_config_dir() -> Path | None:
-    """Return the first client configuration directory containing a TOML file."""
+    """Return the first configuration directory containing a backup set TOML."""
     for location in (getenv("8472BACKUP_CONFIG_DIR"), "~/.config/8472backup", "~/.8472backup", _SYSTEM_CONFIG_DIR):
         if not location:
             continue
         directory = Path(location).expanduser()
         try:
-            with scandir(directory) as entries:
-                if any(entry.name.endswith(".toml") and entry.is_file() for entry in entries):
-                    return directory
+            if backup_set_files(directory):
+                return directory
         except FileNotFoundError, NotADirectoryError:
             continue
     return None
@@ -43,6 +42,7 @@ def main(argv: list[str] | None = None) -> None:
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--host-key-fingerprint", metavar="SHA256:FINGERPRINT", help="Verify and enroll an unknown SSH host key")
@@ -54,9 +54,9 @@ def main(argv: list[str] | None = None) -> None:
             directory = find_config_dir()
             if directory is None:
                 raise ValueError("No client configuration directory found")
-            config = load_init_config(directory, args.sets)
-            state_path, state = prepare_client_state(args.server, config.backup_sets, args.passphrase, dev=args.dev)
-            asyncio.run(_init_repository(args.server, state_path, state, config.mode, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
+            sets = select_backup_sets(directory, args.sets)
+            state_path, state = prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode)
+            asyncio.run(_init_repository(args.server, state_path, state, dev=args.dev, host_key_fingerprint=args.host_key_fingerprint))
             return
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
@@ -74,20 +74,20 @@ async def _server_version() -> str:
     return version
 
 
-async def _init_repository(server: str, state_path: Path, state: ClientState, mode: BackupMode, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
+async def _init_repository(server: str, state_path: Path, state: ClientState, *, dev: bool, host_key_fingerprint: str | None = None) -> None:
     registration: dict[str, object] = {
         "client_id": str(state.client_id),
-        "mode": mode,
+        "mode": state.mode,
         "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
     }
-    if not dev and mode == BackupMode.PULL:
+    if not dev and state.mode == BackupMode.PULL:
         registration["client_host_key"] = local_host_public_key().decode("ascii")
     payload = dumps(registration).encode("utf-8")
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 
     command = None if dev else await prepare_ssh_connection(server, state_path, state, host_key_fingerprint=host_key_fingerprint)
-    if not dev and mode == BackupMode.PULL:
+    if not dev and state.mode == BackupMode.PULL:
         key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
         if not key:
             raise ValueError("Server pull public key is unavailable")

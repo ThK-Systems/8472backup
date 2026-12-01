@@ -22,7 +22,6 @@ def dev_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config_directory = dev_home / "config"
     config_directory.mkdir()
-    (config_directory / "client.toml").write_text('[common]\nmode = "pull"\n', encoding="utf-8")
     for name in ("firstset", "second.set"):
         (config_directory / f"{name}.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_directory))
@@ -40,6 +39,7 @@ def test_init_dev_creates_and_reuses_state(dev_home: Path, monkeypatch: pytest.M
 
     saved = tomllib.loads(original.decode())
     assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42"}
+    assert saved["client"]["mode"] == "pull"
     assert S_IMODE(path.stat().st_mode) == 0o600
     key = saved["client"]["default_key_id"]
     assert saved["key_domains"] == {key: {"passphrase": user_input}}
@@ -58,6 +58,21 @@ def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
 
 
+def test_dev_state_adds_mode_to_existing_identity(dev_home: Path) -> None:
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+    legacy = path.read_text(encoding="utf-8").replace('mode = "pull"\n', "")
+    path.write_text(legacy, encoding="utf-8")
+
+    updated_path, updated_state = state.prepare_client_state("backup.example.net", ("firstset",), dev=True, mode=state.BackupMode.PUSH)
+
+    assert updated_path == path
+    assert updated_state.mode is state.BackupMode.PUSH
+    expected = tomllib.loads(legacy)
+    expected["client"]["mode"] = "push"
+    assert tomllib.loads(path.read_text(encoding="utf-8")) == expected
+    assert S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_dev_state_reports_conflicts_without_overwriting(dev_home: Path) -> None:
     path, _ = state.prepare_client_state("backup.example.net", ("firstset",), "original", dev=True)
     original = path.read_bytes()
@@ -66,6 +81,8 @@ def test_dev_state_reports_conflicts_without_overwriting(dev_home: Path) -> None
         state.prepare_client_state("backup.example.net", ("second",), "original", dev=True)
     with pytest.raises(ValueError, match="Passphrase does not match"):
         state.prepare_client_state("backup.example.net", ("firstset",), "different", dev=True)
+    with pytest.raises(ValueError, match="Requested backup mode push does not match the existing state"):
+        state.prepare_client_state("backup.example.net", ("firstset",), dev=True, mode=state.BackupMode.PUSH)
 
     assert path.read_bytes() == original
 
@@ -76,3 +93,15 @@ def test_dev_state_does_not_replace_invalid_file(dev_home: Path) -> None:
     with pytest.raises(ValueError, match="Invalid client state"):
         state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
     assert path.read_text(encoding="utf-8") == "[server"
+
+
+@pytest.mark.parametrize("invalid", ['"backup"', "true"])
+def test_dev_state_does_not_replace_invalid_mode(dev_home: Path, invalid: str) -> None:
+    path, _ = state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+    original = path.read_text(encoding="utf-8").replace('mode = "pull"', f"mode = {invalid}")
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid client state"):
+        state.prepare_client_state("backup.example.net", ("firstset",), dev=True)
+
+    assert path.read_text(encoding="utf-8") == original

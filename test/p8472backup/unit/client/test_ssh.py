@@ -8,7 +8,7 @@ from uuid import UUID
 import pytest
 
 from p8472backup.client import ssh
-from p8472backup.client.state import ClientState
+from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.common.ssh_keys import normalize_public_key
 
 
@@ -77,8 +77,8 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 
 
 def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path) -> None:
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {})
-    state_path = tmp_path / "client.toml"
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
+    state_path = tmp_path / "backup.example.net.toml"
     identity = tmp_path / f"{state.client_id}.ssh"
     identity.touch(mode=0o600)
     with (

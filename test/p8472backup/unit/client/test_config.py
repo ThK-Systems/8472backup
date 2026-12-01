@@ -4,7 +4,8 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client import main
-from p8472backup.client.config import BackupMode, InitConfig, load_backup_set, load_init_config
+from p8472backup.client.config import load_backup_set, select_backup_sets
+from p8472backup.client.state import BackupMode
 from p8472backup.common.log import Log
 
 
@@ -24,6 +25,7 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
 
     (user_config / "nested.toml").mkdir()
     (user_config / "nested.toml" / "set.toml").touch()
+    (user_config / "client.toml").write_text('[common]\nmode = "push"\n', encoding="utf-8")
     (legacy_config / "README").touch()
 
     for directory in directories:
@@ -52,20 +54,21 @@ _SET_CONFIG = '[common]\npaths = ["/source"]\n'
 
 @pytest.fixture
 def config_dir(tmp_path: Path) -> Path:
-    (tmp_path / "client.toml").write_text('[common]\nmode = "push"\n', encoding="utf-8")
     (tmp_path / "firstset.toml").write_text(_SET_CONFIG, encoding="utf-8")
     return tmp_path
 
 
-def test_load_init_config_selects_all_set_files(config_dir: Path) -> None:
+def test_select_backup_sets_includes_symlinks_and_ignores_client_config(config_dir: Path) -> None:
+    (config_dir / "client.toml").write_text("[common", encoding="utf-8")
     saved = config_dir / "second.toml.save"
     saved.write_text(_SET_CONFIG + '[retention]\nhours = 8\n[retention.servers."backup-a.example.net"]\nmonths = 12\nquarters = 4\n', encoding="utf-8")
     (config_dir / "second.toml").symlink_to(saved)
 
-    assert load_init_config(config_dir) == InitConfig(BackupMode.PUSH, ("firstset", "second"))
+    assert select_backup_sets(config_dir) == ("firstset", "second")
 
 
-def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("mode_options", "mode"), [((), BackupMode.PULL), (("--push",), BackupMode.PUSH)])
+def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, mode_options: tuple[str, ...], mode: BackupMode) -> None:
     for name in ("second", "third", "unused"):
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_dir))
@@ -78,51 +81,36 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(main, "prepare_client_state", return_value=(config_dir, state)) as prepare_state,
         patch.object(main, "_init_repository") as initialize,
     ):
-        main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"])
+        main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True)
-    initialize.assert_awaited_once_with("backup.example.net", config_dir, state, BackupMode.PUSH, dev=True, host_key_fingerprint=None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode)
+    initialize.assert_awaited_once_with("backup.example.net", config_dir, state, dev=True, host_key_fingerprint=None)
     info.assert_not_called()
     error.assert_not_called()
 
 
 @pytest.mark.parametrize(("selection", "message"), [("firstset,", "Empty backup set name"), ("client", "Unknown backup sets: client"), ("missing", "Unknown backup sets: missing")])
-def test_load_init_config_rejects_bad_selection(config_dir: Path, selection: str, message: str) -> None:
+def test_select_backup_sets_rejects_bad_selection(config_dir: Path, selection: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
-        load_init_config(config_dir, [selection])
+        select_backup_sets(config_dir, [selection])
 
 
-@pytest.mark.parametrize(
-    "contents",
-    [
-        '[common]\nmode = "backup"\n',
-        "[common]\nmode = pull\n",
-        "[common]\nmode = true\n",
-    ],
-)
-def test_load_init_config_rejects_invalid_client_mode(config_dir: Path, contents: str) -> None:
-    (config_dir / "client.toml").write_text(contents, encoding="utf-8")
-
-    with pytest.raises(ValueError, match=r"client\.toml:"):
-        load_init_config(config_dir)
-
-
-def test_load_init_config_reports_invalid_sets_and_keeps_valid_ones(config_dir: Path) -> None:
+def test_select_backup_sets_reports_invalid_sets_and_keeps_valid_ones(config_dir: Path) -> None:
     (config_dir / "broken.toml").write_text("[common", encoding="utf-8")
     (config_dir / "invalid-retention.toml").write_text(_SET_CONFIG + "[retention]\nminutes = 30\n", encoding="utf-8")
     (config_dir / "conflicting.toml").write_text(_SET_CONFIG + 'mode = "pull"\n', encoding="utf-8")
 
     with patch.object(Log, "error") as error:
-        assert load_init_config(config_dir).backup_sets == ("firstset",)
+        assert select_backup_sets(config_dir) == ("firstset",)
 
     assert [call.args[1].name for call in error.call_args_list] == ["broken.toml", "conflicting.toml", "invalid-retention.toml"]
 
 
-def test_load_init_config_requires_one_valid_set(config_dir: Path) -> None:
+def test_select_backup_sets_requires_one_valid_set(config_dir: Path) -> None:
     (config_dir / "firstset.toml").write_text(_SET_CONFIG + "[retention]\nweeks = true\n", encoding="utf-8")
 
     with patch.object(Log, "error") as error, pytest.raises(ValueError, match="No valid backup sets"):
-        load_init_config(config_dir)
+        select_backup_sets(config_dir)
 
     assert str(error.call_args.args[2]) == "Retention weeks must be a non-negative integer"
 

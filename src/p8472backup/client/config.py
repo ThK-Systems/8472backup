@@ -1,45 +1,21 @@
-"""Read and validate client and backup set configuration."""
+"""Read and validate backup set configuration."""
 
 import tomllib
-from dataclasses import dataclass
-from enum import StrEnum
 from os import scandir
 from pathlib import Path
 
 from p8472backup.common.log import Log
 
 
-class BackupMode(StrEnum):
-    """Define the supported client backup modes."""
-
-    PULL = "pull"
-    PUSH = "push"
-
-
-@dataclass(frozen=True)
-class InitConfig:
-    """Hold the validated client mode and selected backup set names."""
-
-    mode: BackupMode
-    backup_sets: tuple[str, ...]
-
-
-def load_init_config(directory: Path, selections: list[str] | None = None) -> InitConfig:
-    """Read the client mode and keep selected sets that pass validation."""
-    client_file = directory / "client.toml"
-    try:
-        with client_file.open("rb") as stream:
-            common = _common_table(tomllib.load(stream))
-        value = common.get("mode", BackupMode.PULL)
-        if not isinstance(value, str) or value not in BackupMode:
-            raise ValueError("common.mode must be pull or push")
-        mode = BackupMode(value)
-    except (OSError, ValueError) as error:
-        raise ValueError(f"{client_file}: {error}") from error
-
+def backup_set_files(directory: Path) -> dict[str, Path]:
+    """Find backup set TOMLs by name, ignoring the former client config."""
     with scandir(directory) as entries:
-        files = {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()}
+        return {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()}
 
+
+def select_backup_sets(directory: Path, selections: list[str] | None = None) -> tuple[str, ...]:
+    """Return the names of selected backup sets that pass validation."""
+    files = backup_set_files(directory)
     if selections is None:
         names = sorted(files)
     else:
@@ -60,30 +36,25 @@ def load_init_config(directory: Path, selections: list[str] | None = None) -> In
             valid_sets.append(name)
     if not valid_sets:
         raise ValueError(f"No valid backup sets in {directory}")
-    return InitConfig(mode, tuple(valid_sets))
+    return tuple(valid_sets)
 
 
 def load_backup_set(path: Path, *, server: str | None = None) -> dict[str, object]:
     """Validate all sections and return the effective settings for the requested server."""
     with path.open("rb") as stream:
         config = tomllib.load(stream)
-    common = _common_table(config)
-    if "mode" in common or "mode" in config:
-        raise ValueError("Backup mode must be set in client.toml")
-    paths = common.get("paths")
-    if not isinstance(paths, list) or not paths or not all(isinstance(item, str) and item.strip() for item in paths):
-        raise ValueError("common.paths must contain at least one non-empty string")
-
-    return {name: table if name == "common" else _section_for_server(name, table, server) for name, table in config.items()}
-
-
-def _common_table(config: dict[str, object]) -> dict[str, object]:
     common = config.get("common", {})
     if not isinstance(common, dict):
         raise ValueError("common must be a table")
     if "servers" in common:
         raise ValueError("common does not support server overrides")
-    return common
+    if "mode" in common or "mode" in config:
+        raise ValueError("Backup mode is stored in client state")
+    paths = common.get("paths")
+    if not isinstance(paths, list) or not paths or not all(isinstance(item, str) and item.strip() for item in paths):
+        raise ValueError("common.paths must contain at least one non-empty string")
+
+    return {name: table if name == "common" else _section_for_server(name, table, server) for name, table in config.items()}
 
 
 def _section_for_server(name: str, table: object, server: str | None) -> object:
