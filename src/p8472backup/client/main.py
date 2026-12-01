@@ -9,6 +9,7 @@ from pathlib import Path
 from secrets import randbits
 from shutil import which
 
+from p8472backup.client.config import load_init_config
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
 
@@ -34,14 +35,26 @@ def find_config_dir() -> Path | None:
 def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = argparse.ArgumentParser(prog="8472backup")
-    parser.add_argument("command", choices=("version",))
-    parser.parse_args(argv)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("version", help="Show the server version")
+    init = commands.add_parser("init", help="Validate the configuration for repository initialization")
+    init.add_argument("server", help="Backup server name or IP address")
+    init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    args = parser.parse_args(argv)
 
     try:
         Log.configure(stdout_reserved=True)
+        if args.command == "init":
+            directory = find_config_dir()
+            if directory is None:
+                raise ValueError("No client configuration directory found")
+            config = load_init_config(directory, args.sets)
+            Log.info("Configuration validated for %s: mode=%s, sets=%s", args.server, config.mode, ", ".join(config.backup_sets))
+            raise ValueError("Repository initialization is not implemented yet")
         print(asyncio.run(_server_version()))
     except (OSError, ValueError, asyncio.IncompleteReadError) as error:
-        Log.error("Version request failed: %s", str(error) or type(error).__name__)
+        operation = "Init" if args.command == "init" else "Version request"
+        Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
         raise SystemExit(130) from None
