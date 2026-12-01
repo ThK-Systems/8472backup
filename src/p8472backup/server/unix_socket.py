@@ -12,6 +12,7 @@ from collections.abc import AsyncGenerator, Coroutine
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
+from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -118,18 +119,24 @@ async def _handle_connection(
     try:
         request = await header.FrameHeader.read_from(reader)
         authenticated_id: UUID | None = None
+        client_ip = None
         if request.action == header.Action.INIT and request.sub_action == header.InitSubAction.IDENTIFY:
-            if request.protocol_version != header.PROTOCOL_VERSION or request.request_id != 0 or request.payload_length != header.CLIENT_ID_BYTES:
+            address_length = request.payload_length - header.CLIENT_ID_BYTES
+            if request.protocol_version != header.PROTOCOL_VERSION or request.request_id != 0 or address_length not in (0, 4, 16):
                 raise ValueError("Invalid connector identity header")
             async with asyncio.timeout(10):
-                authenticated_id = UUID(bytes=await reader.readexactly(header.CLIENT_ID_BYTES))
+                identity = await reader.readexactly(request.payload_length)
+                authenticated_id = UUID(bytes=identity[: header.CLIENT_ID_BYTES])
+                if address_length:
+                    client_ip = ip_address(identity[header.CLIENT_ID_BYTES :])
                 request = await header.FrameHeader.read_from(reader)
 
         try:
             action_name = header.Action(request.action).name
         except ValueError:
             action_name = f"UNKNOWN({request.action})"
-        Log.info("Unix socket request protocol_version=%d action=%s request_id=%d", request.protocol_version, action_name, request.request_id)
+        peer = f" client_ip={client_ip}" if client_ip is not None else ""
+        Log.info("Unix socket request protocol_version=%d action=%s request_id=%d%s", request.protocol_version, action_name, request.request_id, peer)
         if request.protocol_version != header.PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 

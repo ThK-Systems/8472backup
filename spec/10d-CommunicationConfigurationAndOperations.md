@@ -69,6 +69,8 @@ The local `8472backup version` command starts `8472backup-connector` and sends a
 
 Action `3` is `SET_MODE` and uses sub-action `0`. The client sends a UTF-8 JSON object with `mode`. A pull request over SSH also carries `client_host_key`. The server uses the connector's authenticated client UUID. A local development request carries `client_id` and `mode`. The reply echoes the frame identifiers and carries an empty payload on success or a UTF-8 error message on failure.
 
+On the local Unix socket, an authenticated connector prefixes the request with action `2` (`INIT`), sub-action `1` (`IDENTIFY`), and request ID `0`. The payload starts with the 16-byte client UUID. When OpenSSH supplies `SSH_CONNECTION`, the connector appends its client IP as 4 packed bytes for IPv4 or 16 for IPv6. The server logs that address as `client_ip` with the request. Authorization uses the authenticated client UUID.
+
 - Version the protocol and negotiate supported capabilities.
 - Define explicit operations and permission checks in both directions.
 - Bound message lengths, allocation, object sizes, and concurrency.

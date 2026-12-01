@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sys
+from ipaddress import ip_address
 from pathlib import Path
 from uuid import UUID
 
@@ -31,12 +32,21 @@ def main(argv: list[str] | None = None) -> None:
 
 
 async def _relay(path: Path, stdin: int, stdout: int, client_id: UUID | None) -> None:
+    identity = b""
+    if client_id is not None:
+        identity = client_id.bytes
+        if (connection := os.getenv("SSH_CONNECTION")) is not None:
+            fields = connection.split()
+            if len(fields) != 4:
+                raise ValueError("Invalid SSH_CONNECTION")
+            identity += ip_address(fields[0]).packed
+
     blocking_modes = ((stdin, os.get_blocking(stdin)), (stdout, os.get_blocking(stdout)))
     reader, writer = await asyncio.open_unix_connection(str(path), limit=_BLOCK_SIZE)
     try:
-        if client_id is not None:
-            identity = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.INIT, header.InitSubAction.IDENTIFY, 0, header.CLIENT_ID_BYTES)
-            writer.write(identity.to_bytes() + client_id.bytes)
+        if identity:
+            preface = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.INIT, header.InitSubAction.IDENTIFY, 0, len(identity))
+            writer.write(preface.to_bytes() + identity)
             await writer.drain()
         for fd, _ in blocking_modes:
             os.set_blocking(fd, False)

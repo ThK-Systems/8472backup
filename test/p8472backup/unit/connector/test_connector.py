@@ -4,6 +4,7 @@ import os
 import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
@@ -11,6 +12,9 @@ import pytest
 
 from p8472backup.common.log import Log
 from p8472backup.connector import main
+from p8472backup.protocol.header import NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader
+from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.unix_socket import open_unix_socket
 
 
 _CONNECTOR_COMMAND = """
@@ -20,7 +24,7 @@ from sys import argv
 from p8472backup.connector import main
 
 main.DEFAULT_SOCKET_PATH = Path(argv[1])
-main.main([])
+main.main(argv[2:])
 """
 
 
@@ -43,13 +47,19 @@ def test_connector_dev_logs_leave_stdout_for_protocol_bytes(monkeypatch: pytest.
 
 
 @asynccontextmanager
-async def _connector(path: Path) -> AsyncGenerator[asyncio.subprocess.Process]:
+async def _connector(path: Path, *, client_id: UUID | None = None, ssh_connection: str | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
     env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
+    if ssh_connection is None:
+        env.pop("SSH_CONNECTION", None)
+    else:
+        env["SSH_CONNECTION"] = ssh_connection
+    identity = (str(client_id),) if client_id is not None else ()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
         _CONNECTOR_COMMAND,
         str(path),
+        *identity,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
@@ -62,6 +72,44 @@ async def _connector(path: Path) -> AsyncGenerator[asyncio.subprocess.Process]:
             with suppress(ProcessLookupError):
                 process.kill()
             await process.communicate(b"")
+
+
+@pytest.mark.parametrize(
+    ("client_id", "ssh_connection", "logged_ip"),
+    [
+        (UUID(int=1), "203.0.113.24 45678 192.0.2.1 22", "203.0.113.24"),
+        (UUID(int=1), "2001:0DB8::42 45678 ::1 22", "2001:db8::42"),
+        (UUID(int=1), None, None),
+        (None, "203.0.113.24 45678 192.0.2.1 22", None),
+    ],
+)
+def test_connector_logs_ssh_peer_with_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, client_id: UUID | None, ssh_connection: str | None, logged_ip: str | None) -> None:
+    path = tmp_path / "server.sock"
+    request = FrameHeader(PROTOCOL_VERSION, Action.VERSION, NO_SUB_ACTION, 42, 0)
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        async with open_unix_socket(path), _connector(path, client_id=client_id, ssh_connection=ssh_connection) as process:
+            stdout, stderr = await asyncio.wait_for(process.communicate(request.to_bytes()), timeout=5)
+            assert process.returncode == 0
+            version = ServerFacade.version().encode("utf-8")
+            assert stdout == replace(request, payload_length=len(version)).to_bytes() + version
+            assert stderr == b""
+
+    asyncio.run(check())
+    suffix = f" client_ip={logged_ip}" if logged_ip is not None else ""
+    assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id=42{suffix}"]
+
+
+def test_connector_rejects_malformed_ssh_connection(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with _connector(tmp_path / "missing.sock", client_id=UUID(int=1), ssh_connection="unexpected") as process:
+            stdout, stderr = await asyncio.wait_for(process.communicate(b""), timeout=5)
+            assert process.returncode == 1
+            assert stdout == b""
+            assert stderr == b"ERROR Connector stopped: Invalid SSH_CONNECTION\n"
+
+    asyncio.run(check())
 
 
 def test_connector_relays_binary_streams_and_preserves_input_eof(tmp_path: Path) -> None:
