@@ -1,7 +1,16 @@
-"""Validate the public SSH keys used for registration."""
+"""Validate SSH public keys and manage registered host keys."""
 
+import os
+import re
+import stat
 from base64 import b64decode
 from binascii import Error as Base64Error
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+from shutil import which
+from subprocess import TimeoutExpired, run
+
+from p8472backup.common.error import InconsistentStateError
 
 
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
@@ -22,3 +31,74 @@ def normalize_public_key(data: bytes) -> bytes:
     if not decoded.startswith(prefix) or len(decoded) <= len(prefix):
         raise ValueError("Invalid SSH public key")
     return b" ".join((algorithm, blob))
+
+
+def ssh_directory() -> Path:
+    """Return the SSH directory of the current service or client account."""
+    directory = Path.home() / ".ssh"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError(f"SSH directory must be owned and writable only by the current user: {directory}")
+    return directory
+
+
+def known_host_entries(path: Path, alias: str) -> list[bytes]:
+    """Find matching entries using OpenSSH's known_hosts matching rules."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return []
+    _check_known_hosts(path, info)
+    ssh_keygen = which("ssh-keygen")
+    if ssh_keygen is None:
+        raise FileNotFoundError("ssh-keygen was not found in PATH")
+    try:
+        result = run([ssh_keygen, "-F", alias, "-f", str(path)], capture_output=True, timeout=5, check=False)  # noqa: S603
+    except TimeoutExpired as error:
+        raise ValueError(f"Timed out reading SSH host keys from {path}") from error
+    if result.returncode not in (0, 1) or result.stderr:
+        raise ValueError(f"Unable to read SSH host keys from {path}")
+    return [line for line in result.stdout.splitlines() if not line.startswith(b"#")]
+
+
+def pin_known_host(path: Path, aliases: tuple[str, ...], key: bytes) -> None:
+    """Append a verified host key without overwriting existing SSH trust."""
+    key_fields = key.split()
+    if not aliases or any(not re.fullmatch(r"[a-zA-Z0-9._:%-]+", alias) for alias in aliases) or len(key_fields) != 2 or b"\n" in key or b"\r" in key:
+        raise ValueError("Invalid SSH host key entry")
+    hosts = ",".join(aliases).encode("ascii")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as output:
+        _check_known_hosts(path, os.fstat(output.fileno()))
+        flock(output.fileno(), LOCK_EX)
+        already_pinned = False
+        for alias in aliases:
+            for entry in known_host_entries(path, alias):
+                fields = entry.split()
+                if fields[0].startswith(b"@"):
+                    raise InconsistentStateError(f"SSH host key for {alias} differs from the pinned key")
+                if alias != aliases[-1] and fields[1] != key_fields[0]:
+                    continue
+                if b" ".join(fields[1:3]) != key:
+                    raise InconsistentStateError(f"SSH host key for {alias} differs from the pinned key")
+                if len(aliases) == 1 or fields[0] == hosts:
+                    already_pinned = True
+        if not already_pinned:
+            if output.seek(0, os.SEEK_END):
+                output.seek(-1, os.SEEK_END)
+                if output.read(1) != b"\n":
+                    output.write(b"\n")
+            output.write(hosts + b" " + key + b"\n")
+            output.flush()
+        os.fsync(output.fileno())
+    directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _check_known_hosts(path: Path, info: os.stat_result) -> None:
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError(f"Unsafe SSH known_hosts file: {path}")

@@ -10,7 +10,7 @@ import pytest
 
 from p8472backup.client import ssh
 from p8472backup.client.state import BackupMode, ClientState
-from p8472backup.common.ssh_keys import normalize_public_key
+from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key
 
 
 _COMMAND = ["ssh", "-o", "StrictHostKeyChecking=yes"]
@@ -64,13 +64,12 @@ def test_changed_host_key_is_not_enrolled(tmp_path: Path) -> None:
 def test_managed_host_key_rejects_wrong_permissions_before_ssh(tmp_path: Path) -> None:
     store = tmp_path / "client.known_hosts"
     store.write_bytes(b"backup.example.net " + _KEY + b"\n")
-    store.chmod(0o644)
+    store.chmod(0o664)
 
-    with patch.object(ssh, "_command_output") as run, pytest.raises(PermissionError, match=r"mode 0600: .*client\.known_hosts$"):
-        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store, None))
+    with pytest.raises(PermissionError, match=r"Unsafe SSH known_hosts file: .*client\.known_hosts$"):
+        known_host_entries(store, "backup.example.net")
 
-    run.assert_not_called()
-    assert S_IMODE(store.stat().st_mode) == 0o644
+    assert S_IMODE(store.stat().st_mode) == 0o664
 
 
 @pytest.mark.parametrize(
@@ -121,19 +120,21 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     identity = tmp_path / ".ssh" / f"{state.client_id}.ssh"
     identity.parent.mkdir(mode=0o700)
     identity.touch(mode=0o600)
-    store = tmp_path / f"{state.client_id}.known_hosts"
-    store.write_bytes(b"backup " + _KEY + b"\n")
-    store.chmod(0o600)
+    shared = identity.parent / "known_hosts"
+    pin_alias = f"8472backup-server-{state.client_id}"
+    shared.write_bytes(f"backup,{pin_alias} ".encode() + _KEY + b"\n")
+    shared.chmod(0o600)
 
     command = ssh.registered_ssh_command(state_path, state, server=state.ip)
 
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
-    assert "HostKeyAlias=backup" in command
+    assert f"HostKeyAlias={pin_alias}" in command
     assert "HostName=192.0.2.42" in command
     assert "StrictHostKeyChecking=yes" in command
-    assert f'UserKnownHostsFile="{store}"' in command
+    assert f'UserKnownHostsFile="{shared}"' in command
+    assert ssh.registered_ssh_command(state_path, state) == command
 
-    store.unlink()
+    shared.unlink()
     command = ssh.registered_ssh_command(state_path, state, server=state.ip)
     assert "HostKeyAlias=192.0.2.42" in command
     assert command[-2:] == ["192.0.2.42", "8472backup-connector"]

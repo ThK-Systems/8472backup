@@ -2,24 +2,22 @@
 
 import os
 import shutil
-import stat
 from collections.abc import Collection, Generator, Iterable, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import NoReturn
 from uuid import UUID
 
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
-from p8472backup.common.ssh_keys import normalize_public_key
+from p8472backup.common.ssh_keys import normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.server.metadata_recovery import MetadataRecovery, server_state_directory
+from p8472backup.server.metadata_recovery import MetadataRecovery
 from p8472backup.server.repository import BackupMode, BackupSet, Repository
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SNAPSHOT_REGISTRY_VERSION, SnapshotService
 from p8472backup.storage.file.index import LocationIndex
@@ -173,30 +171,8 @@ class RepositoryService:
     @staticmethod
     def _pin_client_host_key(repository: Repository, lock: RepositoryLock, key: bytes) -> None:
         lock.require_held_for(repository.path / _METADATA_NAME)
-        directory = server_state_directory() / "pull-known-hosts"
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        info = directory.lstat()
-        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise PermissionError(f"Unsafe pull known_hosts directory: {directory}")
-        path = directory / f"{repository.client_id}.known_hosts"
-        entry = str(repository.client_id).encode("ascii") + b" " + key + b"\n"
-        with NamedTemporaryFile(dir=directory, prefix=".host-key-", delete_on_close=False) as output:
-            os.fchmod(output.fileno(), 0o600)
-            output.write(entry)
-            output.flush()
-            os.fsync(output.fileno())
-            try:
-                os.link(output.name, path)
-            except FileExistsError:
-                fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with os.fdopen(fd, "rb") as current:
-                    info = os.fstat(current.fileno())
-                    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                        raise PermissionError(f"Unsafe pull known_hosts file: {path}")
-                    if current.read(len(entry) + 1) != entry:
-                        raise InconsistentStateError(f"Client SSH host key differs from the pinned key: {repository.client_id}") from None
-        sync_directory(directory)
-        sync_directory(directory.parent)
+        alias = str(repository.client_id)
+        pin_known_host(ssh_directory() / "known_hosts", (alias,), key)
         Log.info("Client SSH host key pinned client_id=%s", repository.client_id)
 
     def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None) -> None:

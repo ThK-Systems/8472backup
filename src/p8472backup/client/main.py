@@ -13,6 +13,7 @@ from shutil import which
 from p8472backup.client.config import backup_set_files, select_backup_sets
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
@@ -77,7 +78,7 @@ def main(argv: list[str] | None = None) -> None:
                 write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
             return
         print(asyncio.run(_server_version()))
-    except (OSError, ValueError, asyncio.IncompleteReadError) as error:
+    except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
         operation = {"init": "Init", "set-mode": "Set-mode"}.get(args.command, "Version request")
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error

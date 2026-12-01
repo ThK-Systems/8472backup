@@ -17,7 +17,6 @@ from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.server import trusted_time
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.server.metadata_recovery import server_state_directory
 from p8472backup.server.repository import BackupMode
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
@@ -29,14 +28,15 @@ _BACKUP_SET_ID = UUID(int=2)
 _KEY_ID = UUID(int=3)
 
 
-def test_init_pins_pull_host_key_without_replacing_existing_trust(tmp_path: Path) -> None:
+def test_init_pins_pull_host_key_without_replacing_existing_trust(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def key(data: bytes) -> bytes:
         return b"ssh-ed25519 " + b64encode(pack("!I", 11) + b"ssh-ed25519" + pack("!I", len(data)) + data)
 
     service = RepositoryService()
+    monkeypatch.setenv("HOME", str(tmp_path))
     registration = ((_BACKUP_SET_ID, _KEY_ID),)
     initial = key(bytes(32))
-    host_file = server_state_directory() / "pull-known-hosts" / f"{_CLIENT_ID}.known_hosts"
+    host_file = tmp_path / ".ssh" / "known_hosts"
     for folder in ("first", "retry", "changed", "unsafe"):
         (tmp_path / folder).mkdir()
     service.init_repository(tmp_path / "first" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=initial + b" client.example")
@@ -44,14 +44,16 @@ def test_init_pins_pull_host_key_without_replacing_existing_trust(tmp_path: Path
     assert host_file.read_bytes() == expected
     assert S_IMODE(host_file.stat().st_mode) == 0o600
 
+    existing = b"other.example.net " + initial + b"\n" + expected
+    host_file.write_bytes(existing)
     service.init_repository(tmp_path / "retry" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=initial)
     with pytest.raises(InconsistentStateError, match="differs from the pinned key"):
         service.init_repository(tmp_path / "changed" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=key(b"\x01" * 32))
     assert not (tmp_path / "changed" / str(_CLIENT_ID) / "repository.json").exists()
-    assert host_file.read_bytes() == expected
+    assert host_file.read_bytes() == existing
 
     host_file.chmod(0o622)
-    with pytest.raises(PermissionError, match="Unsafe pull known_hosts file"):
+    with pytest.raises(PermissionError, match="Unsafe SSH known_hosts file"):
         service.init_repository(tmp_path / "unsafe" / str(_CLIENT_ID), _CLIENT_ID, registration, client_host_key=initial)
 
 

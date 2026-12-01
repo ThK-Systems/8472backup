@@ -17,7 +17,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from uuid import UUID
 
 from p8472backup.client.state import ClientState
-from p8472backup.common.ssh_keys import normalize_public_key
+from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
@@ -36,10 +36,10 @@ def local_host_public_key() -> bytes:
 
 async def prepare_ssh_connection(server: str, state_path: Path, state: ClientState, *, host_key_fingerprint: str | None = None) -> list[str]:
     """Prepare a key and ask the operator to authorize it before connecting."""
-    host_alias = server.removesuffix(".")
+    server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
     command = _ssh_command(host_alias, state.ip)
-    known_hosts = state_path.with_name(f"{state.client_id}.known_hosts")
-    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint)
+    pin_alias = f"8472backup-server-{state.client_id}"
+    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint, pin_alias=pin_alias)
     identity = _client_identity(state_path, state.client_id)
     comment = f"backup8472@{getfqdn()}"
     if not identity.exists():
@@ -79,21 +79,25 @@ def registered_ssh_command(state_path: Path, state: ClientState, *, server: str 
     """Use the registered identity and existing host trust for an SSH request."""
     identity = _client_identity(state_path, state.client_id)
     _check_ssh_file(identity)
-    known_hosts = state_path.with_name(f"{state.client_id}.known_hosts")
-    try:
-        _check_ssh_file(known_hosts)
-    except FileNotFoundError:
-        server = (server or state.fqdn or state.ip).removesuffix(".")
-        command = _ssh_command(server, state.ip)
-    else:
-        # The managed host-key entry uses the SSH alias supplied during init.
-        with known_hosts.open("rb") as stream:
-            alias, separator, _ = stream.read(256).partition(b" ")
-        if not separator:
-            raise ValueError(f"Invalid managed SSH host key: {known_hosts}")
-        server = alias.decode("ascii")
-        command = [*_ssh_command(server, state.ip), "-o", f'UserKnownHostsFile="{known_hosts}"']
+    server, host_alias, known_hosts = _server_host(state, server)
+    command = _ssh_command(host_alias, state.ip)
+    if host_alias != server:
+        command.extend(("-o", f'UserKnownHostsFile="{known_hosts}"'))
     return [*command, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity), "--", server, "8472backup-connector"]
+
+
+def _server_host(state: ClientState, server: str | None) -> tuple[str, str, Path]:
+    known_hosts = ssh_directory() / "known_hosts"
+    pin_alias = f"8472backup-server-{state.client_id}"
+    server = (server or state.fqdn or state.ip).removesuffix(".")
+    entries = known_host_entries(known_hosts, pin_alias)
+    for entry in entries:
+        # A managed entry associates the regular SSH destination with its repository alias.
+        names = entry.split()[0].decode("ascii").split(",")
+        if len(names) == 2 and names[1] == pin_alias and re.fullmatch(r"[a-zA-Z0-9._:%-]+", names[0]):
+            server = names[0]
+            break
+    return server, pin_alias if entries else server, known_hosts
 
 
 def _ssh_command(host_alias: str, ip: str) -> list[str]:
@@ -130,7 +134,7 @@ def _check_ssh_file(path: Path) -> None:
 
 
 def _client_identity(state_path: Path, client_id: UUID) -> Path:
-    directory = _ssh_directory()
+    directory = ssh_directory()
     identity = directory / f"{client_id}.ssh"
     legacy = state_path.with_name(identity.name)
     if legacy == identity:
@@ -158,21 +162,25 @@ def _client_identity(state_path: Path, client_id: UUID) -> Path:
         os.close(directory_fd)
 
 
-async def _verify_host_key(command: list[str], server: str, alias: str, ip: str, known_hosts: Path, fingerprint: str | None) -> tuple[list[str], bytes]:
+async def _verify_host_key(
+    command: list[str],
+    server: str,
+    alias: str,
+    ip: str,
+    known_hosts: Path,
+    fingerprint: str | None,
+    *,
+    pin_alias: str | None = None,
+) -> tuple[list[str], bytes]:
     if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
         raise ValueError("Expected an OpenSSH SHA256 host key fingerprint")
     trust_option = ["-o", f'UserKnownHostsFile="{known_hosts}"']
-    try:
-        _check_ssh_file(known_hosts)
-    except FileNotFoundError:
-        managed = False
-    else:
-        managed = True
+    if alias == pin_alias:
         command = [*command, *trust_option]
 
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
-    if not managed and re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
+    if alias != pin_alias and re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
         if fingerprint is None:
             if not ip_address(ip).is_loopback:
                 raise ValueError("Unknown SSH host key; provide its verified fingerprint with --host-key-fingerprint")
@@ -189,17 +197,11 @@ async def _verify_host_key(command: list[str], server: str, alias: str, ip: str,
         for line in keys.splitlines():
             fields = line.split()
             if len(fields) == 3 and not fields[0].startswith(b"#") and _fingerprint(fields[2]) == fingerprint:
-                with NamedTemporaryFile(dir=known_hosts.parent, prefix=".host-key-", delete_on_close=False) as output:
-                    os.fchmod(output.fileno(), 0o600)
-                    output.write(alias.encode("ascii") + b" " + b" ".join(fields[1:]) + b"\n")
-                    output.flush()
-                    os.fsync(output.fileno())
-                    with suppress(FileExistsError):
-                        os.link(output.name, known_hosts)
+                aliases = (alias, pin_alias) if pin_alias is not None else (alias,)
+                await asyncio.to_thread(pin_known_host, known_hosts, aliases, b" ".join(fields[1:]))
                 break
         else:
             raise ValueError("The SSH server did not present a host key matching the trusted fingerprint")
-        _check_ssh_file(known_hosts)
         command = [*command, *trust_option]
         _, _, diagnostic = await _command_output(*command, *probe_args)
 
@@ -222,22 +224,13 @@ def _fingerprint(blob: bytes) -> str:
     return "SHA256:" + b64encode(sha256(key).digest()).rstrip(b"=").decode("ascii")
 
 
-def _ssh_directory() -> Path:
-    directory = Path.home() / ".ssh"
-    directory.mkdir(mode=0o700, exist_ok=True)
-    info = directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-        raise PermissionError(f"SSH directory must be owned and writable only by the client user: {directory}")
-    return directory
-
-
 def install_pull_key(server: str, public_key: bytes) -> None:
     """Authorize a server key for the restricted pull command."""
     if not re.fullmatch(r"[a-z0-9.:%_-]+", server):
         raise ValueError("Invalid server name for the pull command")
     key = normalize_public_key(public_key)
     entry = f'restrict,command="8472backup pull {server}" '.encode() + key
-    directory = _ssh_directory()
+    directory = ssh_directory()
     path = directory / "authorized_keys"
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     with os.fdopen(fd, "r+b") as stream:

@@ -102,6 +102,7 @@ def init_environment(tmp_path: Path, connector_environment: dict[str, str], monk
         (config / f"{name}.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
     host_key = tmp_path / "client-host.pub"
     host_key.write_bytes(_ed25519_key(b"\x42" * 32) + b"\n")
     return connector_environment | {
@@ -188,7 +189,7 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
             assert stdout.startswith(f"Back up the contents of {state_root} regularly.".encode())
             original = _check_repository(state_root, storage, mode)
             assert (storage / ".server-state" / "recovery").is_dir()
-            assert not (storage / ".server-state" / "pull-known-hosts").exists()
+            assert not (tmp_path / "home" / ".ssh" / "known_hosts").exists()
             assert await _run_init(init_environment, dev=True, push=push) == (1, b"", b"ERROR Init failed: Backup repository already exists.\n")
             assert _check_repository(state_root, storage, mode) == original
         finally:
@@ -320,27 +321,31 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 identity = tmp_path / "home" / ".ssh" / f"{state['client']['client_id']}.ssh"
                 assert identity.stat().st_mode & 0o777 == 0o600
                 assert not (state_root / identity.name).exists()
-                known_hosts = tmp_path / "recovery-state" / "pull-known-hosts"
+                known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 if push:
                     assert not known_hosts.exists()
                 else:
                     client = state["client"]["client_id"]
-                    assert (known_hosts / f"{client}.known_hosts").read_bytes() == client.encode("ascii") + b" " + Path(init_environment["TEST_CLIENT_HOST_KEY"]).read_bytes()
+                    assert known_hosts.read_bytes() == client.encode("ascii") + b" " + Path(init_environment["TEST_CLIENT_HOST_KEY"]).read_bytes()
             else:
                 assert (status, stderr) == (1, b"ERROR Init failed: Repository initialization failed\n")
                 assert b"Back up the contents of" not in stdout
                 assert not tuple(storage.iterdir())
-                assert not (tmp_path / "recovery-state" / "pull-known-hosts").exists()
+                assert not (tmp_path / "home" / ".ssh" / "known_hosts").exists()
 
         if matched and push:
             local_host_key = Path(init_environment["TEST_CLIENT_HOST_KEY"])
             local_host_key.write_bytes(_ed25519_key(b"\x42" * 32) + b"\n")
             original = _check_repository(state_root, storage, BackupMode.PUSH)
             client_id = tomllib.loads(original.decode())["client"]["client_id"]
-            expected_pin = tmp_path / "recovery-state" / "pull-known-hosts" / f"{client_id}.known_hosts"
+            known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
+            server_pin = f"127.0.0.1,8472backup-server-{client_id} ".encode() + key
+            known_hosts.write_bytes(server_pin + b"\n")
+            known_hosts.chmod(0o600)
             async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=key):
                 assert await _run_client(init_environment, "set-mode", "pull", "--server", "127.0.0.1") == (0, b"", b"")
-                assert expected_pin.read_bytes() == client_id.encode() + b" " + local_host_key.read_bytes()
+                client_pin = client_id.encode() + b" " + local_host_key.read_bytes().strip()
+                assert known_hosts.read_bytes().splitlines() == [server_pin, client_pin]
                 assert (tmp_path / "home" / ".ssh" / "authorized_keys").read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
                 _check_repository(state_root, storage, BackupMode.PULL)
                 assert await _run_client(init_environment, "set-mode", "push") == (0, b"", b"")
