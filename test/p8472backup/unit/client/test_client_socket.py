@@ -304,7 +304,8 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else key):
             status, stdout, stderr = await _run_init(init_environment, dev=False, push=push)
-            assert b'restrict,command="8472backup-connector ' in stdout
+            assert stdout.startswith(b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ")
+            assert b"\n\nHas the public key been installed? [y/N] " in stdout
             assert b"backup8472@" in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             if push:

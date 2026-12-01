@@ -63,7 +63,7 @@ async def prepare_ssh_connection(server: str, state_path: Path, state: ClientSta
     if status != 0:
         raise ValueError(f"Unable to read the public key for SSH identity: {identity}")
     key = normalize_public_key(public_key).decode("ascii")
-    print(f'Add to the server account\'s authorized_keys:\nrestrict,command="8472backup-connector {state.client_id}" {key} {comment}', flush=True)
+    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key} {comment}\n', flush=True)
     try:
         confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
     except EOFError:
