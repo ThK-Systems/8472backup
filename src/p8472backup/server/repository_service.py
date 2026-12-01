@@ -55,6 +55,19 @@ class RepositoryService:
                     Log.warning("Repository discovery failed client_id=%s reason=%s", client_id, type(error).__name__)
         return tuple(sorted(client_ids))
 
+    def list_pull_jobs(self, storage_root: Path) -> tuple[tuple[UUID, UUID], ...]:
+        """List client and backup-set IDs eligible for scheduled pull."""
+        jobs: list[tuple[UUID, UUID]] = []
+        for client_id in self.list_client_ids(storage_root):
+            try:
+                with self.locked_repository(storage_root, client_id, operation="pull_discovery") as (repository, _):
+                    if repository.mode == "pull" and not repository.deleted:
+                        jobs.extend((client_id, backup_set.backup_set_id) for backup_set in repository.backup_sets.values() if not backup_set.deleted)
+            except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+                # The repository context logs the failure once.
+                continue
+        return tuple(jobs)
+
     @classmethod
     def find_by_client_id(cls, storage_root: Path, client_id: UUID) -> Repository:
         """Load repository and published snapshot metadata for a verified client."""

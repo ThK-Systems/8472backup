@@ -8,7 +8,9 @@ Load server settings from TOML, including the state directory and memory budget,
 
 ## 2. Scheduling and resource limits
 
-Connect pull job discovery and execution to the scheduler, including mode changes, retired sets, and retries. Translate capacity exhaustion into a push wait response in the client protocol. See the [configuration roadmap](70-ConfigurationRoadmap.md).
+`RepositoryService.list_pull_jobs()` selects active backup sets in registered pull repositories using repository metadata under lock. A busy or invalid repository is logged and skipped for that scan.
+
+Connect discovery and execution to the scheduler. Recheck the repository mode and set state before execution and define retries for jobs deferred by contention. Translate capacity exhaustion into a push wait response in the client protocol. See the [configuration roadmap](70-ConfigurationRoadmap.md).
 
 ## 3. Client transport
 

@@ -1,3 +1,4 @@
+import logging
 from base64 import b64encode
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -15,9 +16,11 @@ from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.server import trusted_time
+from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.metadata_recovery import server_state_directory
 from p8472backup.server.repository import BackupMode
 from p8472backup.server.repository_service import RepositoryService
+from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_service import SnapshotService
 
 
@@ -155,3 +158,45 @@ def test_find_by_client_id_rejects_invalid_metadata(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Unsupported repository metadata format"):
         RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)
+
+
+def test_list_pull_jobs_uses_current_modes_and_active_sets(tmp_path: Path) -> None:
+    repositories = RepositoryService()
+    assert repositories.list_pull_jobs(tmp_path) == ()
+
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    push_client, retired_client, incomplete_client = (UUID(int=number) for number in (4, 5, 6))
+    second_set, retired_set = UUID(int=7), UUID(int=8)
+    facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID, second_set: _KEY_ID, retired_set: _KEY_ID})
+    facade.init_repository(push_client, {_BACKUP_SET_ID: _KEY_ID}, mode="push")
+    facade.init_repository(retired_client, {_BACKUP_SET_ID: _KEY_ID})
+    (tmp_path / str(incomplete_client)).mkdir()
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.return_value = (now, now)
+        facade.remove_backup_set(_CLIENT_ID, retired_set)
+        facade.remove_repository(retired_client)
+
+    assert repositories.list_pull_jobs(tmp_path) == ((_CLIENT_ID, _BACKUP_SET_ID), (_CLIENT_ID, second_set))
+
+    facade.set_mode(_CLIENT_ID, "push")
+    facade.set_mode(push_client, "pull")
+    assert repositories.list_pull_jobs(tmp_path) == ((push_client, _BACKUP_SET_ID),)
+
+
+def test_list_pull_jobs_continues_after_busy_and_damaged_repositories(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    busy = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID})
+    damaged = facade.init_repository(UUID(int=4), {_BACKUP_SET_ID: _KEY_ID})
+    healthy = facade.init_repository(UUID(int=5), {_BACKUP_SET_ID: _KEY_ID})
+    (damaged.path / "repository.json").write_bytes(b"{")
+    caplog.set_level(logging.WARNING, logger="p8472backup")
+
+    with RepositoryLock(busy.path), patch.object(SnapshotService, "list_snapshots", side_effect=AssertionError("Pull discovery only needs repository metadata")):
+        assert RepositoryService().list_pull_jobs(tmp_path) == ((healthy.client_id, _BACKUP_SET_ID),)
+
+    assert [message.split(" detail=", 1)[0] for message in caplog.messages] == [
+        f"Operation pull_discovery failed client_id={busy.client_id} reason=BlockingIOError",
+        f"Operation pull_discovery failed client_id={damaged.client_id} reason=JSONDecodeError",
+    ]
