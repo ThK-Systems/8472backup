@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 import sys
 from contextlib import suppress
@@ -40,14 +41,17 @@ async def _run_version(env: dict[str, str]) -> tuple[int, bytes, bytes]:
             await process.communicate()
 
 
-def test_client_prints_server_version_through_connector(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_client_prints_server_version_through_connector(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
+    caplog.set_level(logging.INFO, logger="p8472backup")
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
-            assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
+            for _ in range(2):
+                assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
 
     asyncio.run(check())
+    assert caplog.record_tuples == [("p8472backup", logging.INFO, "Unix socket request protocol_version=1 action=1 request_id=1")] * 2
 
 
 def test_client_reports_unavailable_server_once(connector_environment: dict[str, str]) -> None:

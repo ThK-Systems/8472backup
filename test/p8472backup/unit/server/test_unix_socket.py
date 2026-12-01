@@ -42,6 +42,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, message: str) -> None:
     path = tmp_path / "server.sock"
+    caplog.set_level(logging.INFO, logger="p8472backup")
 
     async def check() -> None:
         async with open_unix_socket(path):
@@ -55,7 +56,10 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
                 await writer.wait_closed()
 
     asyncio.run(check())
-    assert caplog.record_tuples == [("p8472backup", logging.WARNING, f"Unix socket request failed: {message}")]
+    assert caplog.record_tuples == [
+        ("p8472backup", logging.INFO, f"Unix socket request protocol_version={protocol_version} action={action} request_id=42"),
+        ("p8472backup", logging.WARNING, f"Unix socket request failed: {message}"),
+    ]
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:
