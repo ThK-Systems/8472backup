@@ -126,9 +126,9 @@ async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False, ssh_c
     if dev:
         input_data = b"Y\n"
     elif ssh_config is not None:
-        input_data = f"C\n{ssh_config}\nyes\nY\n".encode()
+        input_data = f"c\n{ssh_config}\nYES\nY\n".encode()
     else:
-        input_data = b"G\nyes\nY\n"
+        input_data = b"m\nYES\ny\n"
     return await _run_client(env, *args, input_data=input_data)
 
 
@@ -328,6 +328,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else pull_key):
             status, stdout, stderr = await _run_init(init_environment, dev=False, push=push, ssh_config=ssh_config)
+            assert stdout.startswith(b"Use a managed key pair [M] or your own SSH config [C]? [M] ")
             assert b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector " in stdout
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"

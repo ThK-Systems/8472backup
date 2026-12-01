@@ -118,8 +118,9 @@ def test_client_ssh_config_preserves_default_and_resolves_server_overrides(confi
         ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42")
 
 
-def test_backup_confirmation_accepts_only_exact_uppercase_y() -> None:
-    with patch("builtins.input", side_effect=("y", "Yes", "Y ", "Y")) as answer:
+@pytest.mark.parametrize("confirmation", ("Y", "y"))
+def test_backup_confirmation_accepts_only_one_letter_y(confirmation: str) -> None:
+    with patch("builtins.input", side_effect=("n", "Yes", "Y ", confirmation)) as answer:
         main._confirm_state_backup()
 
     assert answer.call_count == 4

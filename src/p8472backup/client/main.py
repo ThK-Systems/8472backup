@@ -97,8 +97,8 @@ def main(argv: list[str] | None = None) -> None:
 def _choose_ssh_config() -> Path | None:
     try:
         while True:
-            choice = input("Use a managed key pair [G] or your own SSH config [C]? [G] ").strip().upper()
-            if choice in ("", "G"):
+            choice = input("Use a managed key pair [M] or your own SSH config [C]? [M] ").strip().upper()
+            if choice in ("", "M"):
                 return None
             if choice == "C":
                 return ssh_config_path(input("SSH config path: ").strip(), Path.cwd())
@@ -108,7 +108,7 @@ def _choose_ssh_config() -> Path | None:
 
 def _confirm_state_backup() -> None:
     try:
-        while input("Have you backed up the client state? [Y] ") != "Y":
+        while input("Have you backed up the client state? [Y] ").upper() != "Y":
             pass
     except EOFError:
         raise SystemExit(1) from None
