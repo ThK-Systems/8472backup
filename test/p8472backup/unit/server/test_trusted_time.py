@@ -459,7 +459,7 @@ def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkey
     assert failure.value.code == 1
     message = f"Development server started version={main.VERSION} socket={socket_path} storage_root={tmp_path}" if dev else f"Server started version={main.VERSION} socket={socket_path}"
     identity = tmp_path / ".ssh" / "8472backup-server"
-    creation = f"Server SSH key pair created private_key={identity} public_key={identity.with_suffix('.pub')} comment=8472backup@{socket.getfqdn()}"
+    creation = f"Server SSH key pair created private_key={identity} public_key={identity.with_suffix('.pub')} comment=8472backup-server@{socket.getfqdn()}"
     assert caplog.record_tuples == [
         *([] if dev else [("p8472backup", logging.INFO, creation)]),
         ("p8472backup", logging.INFO, message),

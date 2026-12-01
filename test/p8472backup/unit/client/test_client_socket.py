@@ -298,22 +298,22 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
     storage.mkdir()
     facade = ServerFacade(storage, server_fqdn="backup.example.net")
     key = _ed25519_key(bytes(range(32)))
+    pull_key = key + b" 8472backup-server@backup.example.net"
     state_root = Path(init_environment["TEST_STATE_ROOT"])
     push = mode is BackupMode.PUSH
     if push:
         Path(init_environment["TEST_CLIENT_HOST_KEY"]).unlink()
 
     async def check() -> None:
-        async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else key):
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else pull_key):
             status, stdout, stderr = await _run_init(init_environment, dev=False, push=push)
             assert stdout.startswith(b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ")
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
-            assert b"8472backup@" in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             if push:
                 assert not authorized_keys.exists()
             else:
-                assert authorized_keys.read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
+                assert authorized_keys.read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + pull_key + b"\n"
             if matched:
                 assert (status, stderr) == (0, b"")
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
@@ -322,7 +322,9 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"
                 assert identity.stat().st_mode & 0o777 == 0o600
-                assert identity.with_suffix(".pub").read_bytes().strip() in stdout
+                public_key = identity.with_suffix(".pub").read_bytes().strip()
+                assert public_key in stdout
+                assert public_key.split()[2].startswith(f"8472backup-{state['client']['client_id']}@".encode())
                 assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 if push:
@@ -345,11 +347,11 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
             server_pin = f"127.0.0.1,8472backup-server-{client_id} ".encode() + key
             known_hosts.write_bytes(server_pin + b"\n")
             known_hosts.chmod(0o600)
-            async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=key):
+            async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=pull_key):
                 assert await _run_client(init_environment, "set-mode", "pull", "--server", "127.0.0.1") == (0, b"", b"")
                 client_pin = client_id.encode() + b" " + local_host_key.read_bytes().strip()
                 assert known_hosts.read_bytes().splitlines() == [server_pin, client_pin]
-                assert (tmp_path / "home" / ".ssh" / "authorized_keys").read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + key + b"\n"
+                assert (tmp_path / "home" / ".ssh" / "authorized_keys").read_bytes() == b'restrict,command="8472backup pull 127.0.0.1" ' + pull_key + b"\n"
                 _check_repository(state_root, storage, BackupMode.PULL)
                 assert await _run_client(init_environment, "set-mode", "push") == (0, b"", b"")
                 assert _check_repository(state_root, storage, BackupMode.PUSH) == original

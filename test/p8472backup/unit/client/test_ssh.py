@@ -1,6 +1,7 @@
 import asyncio
 from base64 import b64encode
 from pathlib import Path
+from socket import getfqdn
 from stat import S_IMODE
 from struct import pack
 from unittest.mock import patch
@@ -94,7 +95,7 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
-    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{state.client_id}@{getfqdn()}")
     with (
         patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run,
         patch("builtins.input", return_value="yes"),
@@ -153,21 +154,48 @@ def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, 
 
 def test_key_pair_reuses_private_key_and_checks_public_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
+    comment = f"8472backup-{UUID(int=1)}@client.example.net"
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=comment)
     public = identity.with_suffix(".pub")
     saved_identity = identity.read_bytes()
     public.unlink()
 
-    assert ensure_ssh_key_pair(CLIENT_SSH_IDENTITY) == (identity, public_key)
+    assert ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=comment) == (identity, public_key)
     assert public.read_bytes() == public_key + b"\n"
     assert identity.read_bytes() == saved_identity
 
-    _, server_key = ensure_ssh_key_pair(SERVER_SSH_IDENTITY)
+    new_comment = f"8472backup-{UUID(int=2)}@client.example.net"
+    _, updated = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=new_comment)
+    assert updated == normalize_public_key(public_key) + b" " + new_comment.encode()
+    assert public.read_bytes() == updated + b"\n"
+    assert identity.read_bytes() == saved_identity
+
+    _, server_key = ensure_ssh_key_pair(SERVER_SSH_IDENTITY, comment="8472backup-server@backup.example.net")
     public.write_bytes(server_key + b"\n")
     with pytest.raises(InconsistentStateError, match="does not match the private key"):
-        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY)
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=comment)
     assert identity.read_bytes() == saved_identity
     assert public.read_bytes() == server_key + b"\n"
+
+
+def test_install_pull_key_updates_comment_in_existing_authorization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ssh.install_pull_key("backup.example.net", _KEY)
+    authorized = tmp_path / ".ssh" / "authorized_keys"
+    old = b"# Existing references\n" + authorized.read_bytes()
+    authorized.write_bytes(old)
+    authorized.chmod(0o640)
+
+    key_with_comment = _KEY + b" 8472backup-server@backup.example.net"
+    ssh.install_pull_key("backup.example.net", key_with_comment)
+    ssh.install_pull_key("backup.example.net", key_with_comment)
+    ssh.install_pull_key("backup.example.net", _KEY)
+
+    assert authorized.read_bytes() == old.replace(_KEY, key_with_comment)
+    assert S_IMODE(authorized.stat().st_mode) == 0o640
+    with pytest.raises(ValueError, match="different entry"):
+        ssh.install_pull_key("other.example.net", key_with_comment)
+    assert authorized.read_bytes() == old.replace(_KEY, key_with_comment)
 
 
 @pytest.mark.parametrize("data", (b"ssh-ed25519 $$$$", b"ssh-ed25519 YWJj", _KEY + b"\n" + _KEY))

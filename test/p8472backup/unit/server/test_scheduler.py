@@ -54,8 +54,9 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
     public_key = identity.with_suffix(".pub")
     public = public_key.read_bytes().split()
     assert public[0] == b"ssh-ed25519"
-    assert public[2] == f"8472backup@{getfqdn()}".encode()
-    assert [message for message in caplog.messages if message.startswith("Server SSH key pair created")] == [f"Server SSH key pair created private_key={identity} public_key={public_key} comment=8472backup@{getfqdn()}"]
+    comment = f"8472backup-server@{getfqdn()}"
+    assert public[2] == comment.encode()
+    assert [message for message in caplog.messages if message.startswith("Server SSH key pair created")] == [f"Server SSH key pair created private_key={identity} public_key={public_key} comment={comment}"]
 
 
 @pytest.mark.parametrize("value", (-1, 101))

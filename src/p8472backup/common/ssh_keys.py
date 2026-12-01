@@ -8,7 +8,6 @@ from binascii import Error as Base64Error
 from fcntl import LOCK_EX, flock
 from pathlib import Path
 from shutil import which
-from socket import getfqdn
 from subprocess import DEVNULL, CompletedProcess, TimeoutExpired, run
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
@@ -56,12 +55,11 @@ def check_private_key(path: Path) -> None:
         raise PermissionError(f"SSH file must be a regular file owned by the current user with mode 0600: {path}")
 
 
-def ensure_ssh_key_pair(name: str, *, key_type: str = "ed25519") -> tuple[Path, bytes]:
+def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = "ed25519") -> tuple[Path, bytes]:
     """Create or reuse an SSH identity and publish its matching public key."""
     directory = ssh_directory()
     private = directory / name
     public = private.with_suffix(".pub")
-    comment = f"8472backup@{getfqdn()}"
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         flock(directory_fd, LOCK_EX)
@@ -85,29 +83,42 @@ def ensure_ssh_key_pair(name: str, *, key_type: str = "ed25519") -> tuple[Path, 
             raise ValueError(f"Unable to read the public key for SSH identity: {private}")
         key = normalize_public_key(result.stdout)
         entry = key + b" " + comment.encode("utf-8")
+        saved = None
+        mode = 0o600
         try:
             fd = os.open(public, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
-            # A retry can recover the public file from a durably written private key.
-            with NamedTemporaryFile(dir=directory, prefix=".ssh-key-", delete_on_close=False) as output:
-                output.write(entry + b"\n")
-                output.flush()
-                os.fsync(output.fileno())
-                os.link(output.name, public)
-            os.fsync(directory_fd)
+            pass
         else:
             with os.fdopen(fd, "rb") as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
                     raise PermissionError(f"Unsafe SSH public key file: {public}")
+                mode = stat.S_IMODE(info.st_mode)
                 saved = stream.read(MAX_PUBLIC_KEY_BYTES + 1)
             if len(saved) > MAX_PUBLIC_KEY_BYTES or normalize_public_key(saved) != key:
                 raise InconsistentStateError(f"SSH public key does not match the private key: {public}")
+        if saved != entry + b"\n":
+            write_ssh_file(public, entry + b"\n", directory_fd, mode=mode, replace_existing=saved is not None)
         if created and name == SERVER_SSH_IDENTITY:
             Log.info("Server SSH key pair created private_key=%s public_key=%s comment=%s", private, public, comment)
         return private, entry
     finally:
         os.close(directory_fd)
+
+
+def write_ssh_file(path: Path, content: bytes, directory_fd: int, *, mode: int, replace_existing: bool) -> None:
+    """Write an SSH file atomically under its directory lock."""
+    with NamedTemporaryFile(dir=path.parent, prefix=".8472backup-ssh-", delete_on_close=False) as output:
+        os.fchmod(output.fileno(), mode)
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+        if replace_existing:
+            os.replace(output.name, path)
+        else:
+            os.link(output.name, path)
+    os.fsync(directory_fd)
 
 
 def _ssh_keygen(*args: str) -> CompletedProcess[bytes]:

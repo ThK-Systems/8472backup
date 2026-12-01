@@ -130,11 +130,11 @@ These requirements define the concurrency architecture. Implementation details r
 
 The intended user workflow is:
 
-1. Install the Linux server. On its first regular startup, the server creates its Ed25519 SSH key pair if needed and reuses it on later starts. The files are `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. New keys use the comment `8472backup@<fqdn>`.
+1. Install the Linux server. On its first regular startup, the server creates its Ed25519 SSH key pair if needed and reuses it on later starts. The files are `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. The public file uses the comment `8472backup-server@<fqdn>`.
 2. Install the client and run `8472backup init <server>` with at least one valid backup-set configuration and any encryption-passphrase input. Pass `--push` to select push mode.
-3. Generate or reuse the client account's SSH key pair under `~/.ssh/8472backup-client` and `~/.ssh/8472backup-client.pub`. Generate keys without a passphrase for unattended operations and use the comment `8472backup@<fqdn>`. Require mode `0600` for the private key.
+3. Generate or reuse the client account's SSH key pair under `~/.ssh/8472backup-client` and `~/.ssh/8472backup-client.pub`. Generate keys without a passphrase for unattended operations. The public file uses the comment `8472backup-<client-id>@<fqdn>` for the current registration. Require mode `0600` for the private key.
 4. Display instructions for installing that public key on the server with the restricted command.
-5. For server-initiated pull, install the server's public SSH key on the client with the corresponding restricted command. Push-only operation does not itself require a server-to-client SSH connection; bootstrap details remain OPEN.
+5. For server-initiated pull, install the server's public SSH key and its comment in the client's `authorized_keys` with the corresponding restricted command. Push-only operation does not itself require a server-to-client SSH connection; bootstrap details remain OPEN.
 6. Generate a stable host UUID and the selected encryption material.
 7. Persist the client's state, including identity, encryption material, and backup mode, in a TOML file named after the server's FQDN or IP address. Store the file under `/var/lib/8472backup/state/` on Linux or under `~/.state/8472backup/` with `--dev`. Require mode `0700` for the project state directories and mode `0600` for the state TOML and private SSH identity.
 8. Authenticate to the server and request repository initialization with the client mode and the required operational fields for all valid sets. The client reports invalid set configurations individually. The server validates the submitted operational fields and registers all accepted sets together. Pull scheduling starts after successful registration for a client in pull mode. Omitted mode defaults to pull.

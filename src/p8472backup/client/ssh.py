@@ -11,9 +11,10 @@ from fcntl import LOCK_EX, flock
 from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
+from socket import getfqdn
 
 from p8472backup.client.state import ClientState
-from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_directory
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_directory, write_ssh_file
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
@@ -44,7 +45,8 @@ async def prepare_ssh_connection(server: str, state: ClientState, *, host_key_fi
             status, local_keys, _ = await _command_output("ssh", "-Q", "key")
             if status == 0 and pqc in local_keys.splitlines():
                 key_type = _PQC_TYPE
-    identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, key_type=key_type)
+    comment = f"8472backup-{state.client_id}@{getfqdn()}"
+    identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment, key_type=key_type)
     print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {public_key.decode("utf-8")}\n', flush=True)
     try:
         confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
@@ -174,27 +176,49 @@ def install_pull_key(server: str, public_key: bytes) -> None:
     if not re.fullmatch(r"[a-z0-9.:%_-]+", server):
         raise ValueError("Invalid server name for the pull command")
     key = normalize_public_key(public_key)
-    entry = f'restrict,command="8472backup pull {server}" '.encode() + key
+    fields = public_key.strip().split(maxsplit=2)
+    authorization = f'restrict,command="8472backup pull {server}" '.encode() + key
+    entry = authorization + b" " + fields[2] if len(fields) == 3 else authorization
     directory = ssh_directory()
     path = directory / "authorized_keys"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
-    with os.fdopen(fd, "r+b") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-            raise PermissionError(f"Invalid permissions or owner for {path}")
-        flock(stream.fileno(), LOCK_EX)
-        existing = stream.read()
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flock(directory_fd, LOCK_EX)
+        existing = b""
+        mode = 0o600
+        replace_existing = False
+        try:
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                    raise PermissionError(f"Invalid permissions or owner for {path}")
+                existing = stream.read()
+                mode = stat.S_IMODE(info.st_mode)
+                replace_existing = True
         blob = key.split()[1]
-        matching = [line for line in existing.splitlines() if not line.lstrip().startswith(b"#") and blob in line.split()]
+        lines = existing.splitlines(keepends=True)
+        matching = [index for index, line in enumerate(lines) if not line.lstrip().startswith(b"#") and blob in line.split()]
         if matching:
-            if matching == [entry]:
+            if len(matching) != 1:
+                raise ValueError(f"The pull key already has a different entry in {path}")
+            index = matching[0]
+            current = lines[index].rstrip(b"\r\n")
+            if current != authorization and not current.startswith(authorization + b" "):
+                raise ValueError(f"The pull key already has a different entry in {path}")
+            if entry == authorization or entry == current:
                 return
-            raise ValueError(f"The pull key already has a different entry in {path}")
-        if existing and not existing.endswith(b"\n"):
-            stream.write(b"\n")
-        stream.write(entry + b"\n")
-        stream.flush()
-        os.fsync(stream.fileno())
+            lines[index] = entry + lines[index][len(current) :]
+            content = b"".join(lines)
+        else:
+            separator = b"\n" if existing and not existing.endswith(b"\n") else b""
+            content = existing + separator + entry + b"\n"
+        write_ssh_file(path, content, directory_fd, mode=mode, replace_existing=replace_existing)
+    finally:
+        os.close(directory_fd)
 
 
 async def _command_output(*command: str) -> tuple[int, bytes, bytes]:
