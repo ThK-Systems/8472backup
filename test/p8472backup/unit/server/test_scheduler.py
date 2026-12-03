@@ -335,13 +335,17 @@ def test_scheduled_deletion_resumes_after_detaching_a_retired_repository(tmp_pat
 
     # Model a process stopping during recursive removal, after deleting its metadata.
     (detached / "repository.json").unlink()
-    new = facade.init_repository(client_id, backup_sets)
+    with pytest.raises(FileExistsError, match="awaiting final deletion"):
+        facade.init_repository(client_id, backup_sets)
+    other = facade.init_repository(UUID(int=4), backup_sets)
     alias = tmp_path / f".deleting-{UUID(int=7)}"
-    alias.symlink_to(new.path, target_is_directory=True)
+    alias.symlink_to(other.path, target_is_directory=True)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(Scheduler(storage_root=tmp_path).run())
 
     assert not detached.exists()
+    new = facade.init_repository(client_id, backup_sets)
     assert (new.path / "repository.json").is_file()
+    assert (other.path / "repository.json").is_file()
     assert alias.is_symlink()
     assert caplog.messages.count(f"Repository deleted client_id={client_id}") == 1

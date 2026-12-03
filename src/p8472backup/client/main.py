@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
+    commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
     args = parser.parse_args(argv)
 
     try:
@@ -72,6 +73,8 @@ def main(argv: list[str] | None = None) -> None:
                 _run_add_set(args)
             case "remove-set":
                 _run_remove_set(args)
+            case "remove-repo":
+                _run_remove_repo(args)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
@@ -190,6 +193,15 @@ def _run_remove_set(args: argparse.Namespace) -> None:
         elif name not in state.deleted_backup_sets:
             updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
             write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+
+
+def _run_remove_repo(args: argparse.Namespace) -> None:
+    """Retire the repository and record the server's confirmation locally."""
+    with locked_client_state(args.server, dev=False) as (state_path, state, directory_fd):
+        command = _ssh_command_for_state(state)
+        asyncio.run(_exchange(Action.REMOVE_REPO, 0, command=command))
+        if not state.repository_deleted:
+            write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
 
 
 def _run_version(args: argparse.Namespace) -> None:

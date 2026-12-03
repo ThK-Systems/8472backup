@@ -221,6 +221,26 @@ async def _handle_connection(
                         data = await reader.readexactly(request.payload_length)
                     operation_handler = _remove_set if removing else _add_set
                     response_sub_action, payload = await asyncio.to_thread(operation_handler, facade, data, authenticated_id)
+            case header.Action.REMOVE_REPO:
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
+                    raise ValueError("Invalid remove-repo request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if dev or authenticated_id is None:
+                    Log.warning("Repository removal denied request_id=%d", request.request_id)
+                    payload = b"Removing the repository is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Repository removal requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    try:
+                        await asyncio.to_thread(facade.remove_repository, authenticated_id)
+                    except FileNotFoundError:
+                        payload = b"Backup repository not found on the server"
+                    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+                        payload = b"Repository removal failed"
+                    else:
+                        response_sub_action = header.NO_SUB_ACTION
+                        payload = b""
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)

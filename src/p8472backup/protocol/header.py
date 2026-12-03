@@ -29,6 +29,7 @@ class Action(IntEnum):
     SET_MODE = 3
     ADD_SET = 4
     REMOVE_SET = 5
+    REMOVE_REPO = 6
 
 
 class InitSubAction(IntEnum):

@@ -140,7 +140,10 @@ class RepositoryService:
         if not names.keys() <= sets.keys():
             raise ValueError("Backup set names must refer to registered sets")
         repository = Repository(path, client_id, sets, mode=mode)
+        detached = path.with_name(f"{_DELETION_PREFIX}{client_id}")
         with reserve_operation():
+            if os.path.lexists(detached):
+                raise FileExistsError("Backup repository is awaiting final deletion.")
             try:
                 path.mkdir(mode=0o700)
             except FileExistsError as error:
@@ -153,6 +156,10 @@ class RepositoryService:
                 if resume:
                     return self._confirm_registration(repository, client_host_key)
                 raise FileExistsError("Backup repository already exists.") from error
+            # Maintenance may have detached the previous repository just before mkdir.
+            if os.path.lexists(detached):
+                path.rmdir()
+                raise FileExistsError("Backup repository is awaiting final deletion.")
             with RepositoryLock(repository.path) as lock:
                 if client_host_key is not None:
                     self._pin_client_host_key(repository, lock, client_host_key)

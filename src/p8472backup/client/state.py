@@ -42,6 +42,7 @@ class ClientState:
     backup_sets: dict[str, UUID]
     mode: BackupMode
     deleted_backup_sets: frozenset[str] = frozenset()
+    repository_deleted: bool = False
 
     def to_toml(self) -> str:
         """Render the client state using the fixed TOML layout."""
@@ -57,11 +58,11 @@ class ClientState:
                 "[client]",
                 f'client_id = "{self.client_id}"',
                 f'default_key_id = "{key_id}"',
-                "",
-                f'[key_domains."{key_id}"]',
-                f"passphrase = {_quote(self.passphrase)}",
             )
         )
+        if self.repository_deleted:
+            lines.append("repository_deleted = true")
+        lines.extend(("", f'[key_domains."{key_id}"]', f"passphrase = {_quote(self.passphrase)}"))
         for name, set_id in self.backup_sets.items():
             lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{key_id}"'))
             if name in self.deleted_backup_sets:
@@ -241,6 +242,9 @@ def _read_state(path: Path) -> ClientState:
             data = tomllib.load(stream)
             server = data["server"]
             client = data["client"]
+            repository_deleted = client.get("repository_deleted", False)
+            if not isinstance(repository_deleted, bool):
+                raise ValueError
             raw_mode = server.get("mode", client.get("mode"))
             if not isinstance(raw_mode, str):
                 raise ValueError
@@ -267,6 +271,6 @@ def _read_state(path: Path) -> ClientState:
                 if deleted:
                     deleted_backup_sets.add(name)
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode, frozenset(deleted_backup_sets))
+            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode, frozenset(deleted_backup_sets), repository_deleted)
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

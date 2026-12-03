@@ -447,6 +447,53 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
         asyncio.run(check())
 
 
+def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = tomllib.loads(original.decode())
+    client_id = UUID(state["client"]["client_id"])
+    first = UUID(state["backup_sets"]["first"]["id"])
+    key_id = UUID(state["client"]["default_key_id"])
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    socket_path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+            assert state_path.read_bytes() == original
+
+        async with open_unix_socket(socket_path, facade=facade):
+            assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: Backup repository not found on the server\n")
+            assert state_path.read_bytes() == original
+
+            repo = facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
+            with RepositoryLock(repo.path):
+                assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: Repository removal failed\n")
+            assert state_path.read_bytes() == original
+
+            assert await _run_client(version_environment, "remove-repo", "--server", "192.0.2.42") == (0, b"", b"")
+            metadata = json.loads((repo.path / "repository.json").read_bytes())
+            assert metadata["deleted"] is True
+            assert metadata["backup_sets"][str(first)]["deleted"] is True
+            state["client"]["repository_deleted"] = True
+            assert tomllib.loads(state_path.read_text(encoding="utf-8")) == state
+            assert state_path.stat().st_mode & 0o777 == 0o600
+
+            marked = state_path.stat()
+            assert await _run_client(version_environment, "remove-repo") == (0, b"", b"")
+            assert state_path.stat().st_ino == marked.st_ino
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        instant = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.now.return_value = instant
+        clock.bounds.return_value = instant, instant
+        asyncio.run(check())
+    assert caplog.messages.count(f"Repository retired client_id={client_id}") == 1
+
+
 def test_dev_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, init_environment: dict[str, str]) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()

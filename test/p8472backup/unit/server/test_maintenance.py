@@ -461,6 +461,8 @@ def test_final_deletion_refuses_a_redirected_scope(repository: tuple[ServerFacad
 def test_final_repository_deletion_reports_a_failed_removal_and_can_resume(repository: tuple[ServerFacade, Repository, Mock], caplog: pytest.LogCaptureFixture) -> None:
     facade, repo, _ = repository
     facade.remove_repository(_CLIENT)
+    with pytest.raises(FileExistsError, match="already exists"):
+        facade.init_repository(_CLIENT, {_SET: _KEY}, resume=True)
     detached = repo.path.with_name(f".deleting-{_CLIENT}")
     remove = shutil.rmtree
 
@@ -477,9 +479,32 @@ def test_final_repository_deletion_reports_a_failed_removal_and_can_resume(repos
     assert not repo.path.exists()
     assert detached.is_dir()
     assert caplog.messages.count(f"Final repository deletion failed client_id={_CLIENT} reason=PermissionError") == 1
+    with pytest.raises(FileExistsError, match="awaiting final deletion"):
+        facade.init_repository(_CLIENT, {_SET: _KEY}, resume=True)
+    assert not repo.path.exists()
 
     RepositoryService().finish_deletion(repo.path.parent, _CLIENT)
     assert not detached.exists()
+    assert facade.init_repository(_CLIENT, {_SET: _KEY}).client_id == _CLIENT
+
+
+def test_registration_rejects_a_repository_detached_during_mkdir(repository: tuple[ServerFacade, Repository, Mock], monkeypatch: pytest.MonkeyPatch) -> None:
+    facade, repo, _ = repository
+    facade.remove_repository(_CLIENT)
+    service = RepositoryService()
+    mkdir = Path.mkdir
+
+    def mkdir_after_detach(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        if path == repo.path:
+            with service.locked_repository(repo.path.parent, _CLIENT) as (retired, lock):
+                assert service.delete(retired, lock, protection_duration=timedelta(days=7))
+        mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir_after_detach)
+    with pytest.raises(FileExistsError, match="awaiting final deletion"):
+        facade.init_repository(_CLIENT, {_SET: _KEY}, resume=True)
+    assert not repo.path.exists()
+    assert (repo.path.with_name(f".deleting-{_CLIENT}") / "repository.json").is_file()
 
 
 def test_final_repository_deletion_refuses_a_detached_path_alias(repository: tuple[ServerFacade, Repository, Mock], caplog: pytest.LogCaptureFixture) -> None:
