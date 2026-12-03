@@ -59,6 +59,15 @@ class Repository:
             raise ValueError(f"Backup set is not registered in this repository: {backup_set_id}")
         return backup_set
 
+    def get_backup_set_by_name(self, name: str) -> BackupSet:
+        """Return the unique registered set with this exact name."""
+        matches = [entry for entry in self.backup_sets.values() if entry.name == name]
+        if not matches:
+            raise FileNotFoundError(f"No backup set named {name!r}")
+        if len(matches) != 1:
+            raise FileExistsError(f"Multiple backup sets named {name!r}")
+        return matches[0]
+
     def get_active_backup_set(self, backup_set_id: UUID) -> BackupSet:
         """Resolve a set that can accept backup or prune operations."""
         if self.deleted:

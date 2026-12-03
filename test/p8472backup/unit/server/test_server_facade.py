@@ -470,6 +470,9 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
             listing = service.list(_CLIENT_ID)
             clock.bounds.assert_called_once_with()
             filtered = service.list(_CLIENT_ID, backup_set_id=_SECOND_SET)
+            assert service.list(_CLIENT_ID, backup_set_name="everything") == filtered
+            with pytest.raises(ValueError, match="Select a backup set by ID or by name"):
+                service.list(_CLIENT_ID, backup_set_id=_SECOND_SET, backup_set_name="everything")
 
     assert tuple(group.backup_set_id for group in filtered.backup_sets) == (_SECOND_SET,)
     assert snapshots.get_snapshot(repository, _FIRST_SET, latest.snapshot_id).comment == "Before upgrade"
@@ -489,3 +492,11 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
         f"## Backup set  {_THIRD_SET}",
         f"{'SNAPSHOT ID':36}  {date_header}",
     ]
+
+
+def test_list_rejects_an_ambiguous_backup_set_name(tmp_path: Path) -> None:
+    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
+    service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID}, backup_set_names={_FIRST_SET: "daily", _SECOND_SET: "daily"})
+
+    with pytest.raises(FileExistsError, match="Multiple backup sets named 'daily'"):
+        service.list(_CLIENT_ID, backup_set_name="daily")

@@ -9,6 +9,7 @@ from base64 import b64encode
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from pathlib import Path
 from shutil import which
 from struct import pack
@@ -17,16 +18,18 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
 from p8472backup.client import connection, main as client_main, repository_operations
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
+from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, FrameHeader
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
-from p8472backup.server.trusted_time import TrustedTime
+from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import open_unix_socket
 
 
@@ -95,6 +98,49 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
     for logger, level, message in caplog.record_tuples:
         assert (logger, level) == ("p8472backup", logging.INFO)
         assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+ client_ip=192\.0\.2\.5", message)
+
+
+def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = tomllib.loads(original.decode())
+    client_id = UUID(state["client"]["client_id"])
+    first = UUID(state["backup_sets"]["first"]["id"])
+    key_id = UUID(state["client"]["default_key_id"])
+    photos = uuid4()
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    repo = facade.init_repository(client_id, {first: key_id, photos: key_id}, mode="push", backup_set_names={first: "first", photos: "photos"})
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            listing = f"{facade.list(client_id)}\n".encode()
+            assert f"## Backup set  photos ({photos})\n".encode() in listing
+            assert await _run_client(version_environment, "list") == (0, listing, b"")
+            filtered = f"{facade.list(client_id, backup_set_id=photos)}\n".encode()
+            assert f"## Backup set  first ({first})".encode() not in filtered
+            assert await _run_client(version_environment, "list", "--server", "192.0.2.42", "--set", "photos") == (0, filtered, b"")
+            assert await _run_client(version_environment, "list", "--set", "Photos") == (1, b"", b"ERROR List failed: Backup repository or set not found on the server\n")
+
+            with RepositoryLock(repo.path):
+                assert await _run_client(version_environment, "list") == (1, b"", b"ERROR List failed: Snapshot listing failed\n")
+            with patch.object(header, "MAX_LIST_BYTES", 1):
+                assert await _run_client(version_environment, "list") == (1, b"", b"ERROR List failed: Snapshot listing exceeds the maximum response size\n")
+            clock.bounds.side_effect = TrustedTimeError("Trusted time reference expired")
+            assert await _run_client(version_environment, "list") == (1, b"", b"ERROR List failed: Trusted server time is unavailable\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        instant = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.now.return_value = instant
+        clock.bounds.return_value = instant, instant
+        snapshot = facade.backup(client_id, first, iter(((Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),)), prune="", comment="First backup")
+        assert str(snapshot.snapshot_id) in str(facade.list(client_id))
+        asyncio.run(check())
+
+    assert state_path.read_bytes() == original
+    assert any(re.fullmatch(r"Unix socket request protocol_version=1 action=LIST request_id=\d+ client_ip=192\.0\.2\.5", message) for message in caplog.messages)
 
 
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

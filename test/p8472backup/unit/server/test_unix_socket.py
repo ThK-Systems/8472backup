@@ -45,6 +45,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(1, 3, 0, 0, "SET_MODE", "Invalid set-mode request header", id="set-mode-payload"),
         pytest.param(1, 5, 0, 0, "REMOVE_SET", "Invalid remove-set request header", id="remove-set-payload"),
         pytest.param(1, 6, 0, 1, "REMOVE_REPO", "Invalid remove-repo request header", id="remove-repo-payload"),
+        pytest.param(1, 7, 0, 4097, "LIST", "Invalid list request header", id="list-payload"),
     ),
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
@@ -119,6 +120,9 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, au
         (Action.REMOVE_SET, True, b'{"name":"first","client_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid remove-set request"),
         (Action.REMOVE_SET, True, b'{"name":""}', ERROR_SUB_ACTION, b"Invalid remove-set request"),
         (Action.REMOVE_REPO, False, b"", ERROR_SUB_ACTION, b"Removing the repository is not authorized on this connection"),
+        (Action.LIST, False, b"{}", ERROR_SUB_ACTION, b"Listing snapshots is not authorized on this connection"),
+        (Action.LIST, True, b'{"client_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid list request"),
+        (Action.LIST, True, b"[]", ERROR_SUB_ACTION, b"Invalid list request"),
     ],
 )
 def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Path, action: Action, authenticated: bool, payload: bytes, response_sub_action: int, error: bytes) -> None:
@@ -147,6 +151,7 @@ def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Pa
     facade.add_backup_set.assert_not_called()
     facade.remove_backup_set.assert_not_called()
     facade.remove_repository.assert_not_called()
+    facade.list.assert_not_called()
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

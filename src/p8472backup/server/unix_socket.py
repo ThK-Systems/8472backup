@@ -241,6 +241,20 @@ async def _handle_connection(
                     else:
                         response_sub_action = header.NO_SUB_ACTION
                         payload = b""
+            case header.Action.LIST:
+                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+                    raise ValueError("Invalid list request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if dev or authenticated_id is None:
+                    Log.warning("Snapshot listing denied request_id=%d", request.request_id)
+                    payload = b"Listing snapshots is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Snapshot listing requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    async with asyncio.timeout(10):
+                        data = await reader.readexactly(request.payload_length)
+                    response_sub_action, payload = await asyncio.to_thread(_list_snapshots, facade, data, authenticated_id)
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
@@ -389,3 +403,38 @@ def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | N
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
         return header.ERROR_SUB_ACTION, b"Backup set removal failed"
     return header.NO_SUB_ACTION, set_id.bytes
+
+
+def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
+    """Resolve the requested set and render its repository snapshot listing."""
+    from p8472backup.server.json_file import is_json_object
+    from p8472backup.server.trusted_time import TrustedTimeError
+
+    try:
+        request: object = json.loads(payload.decode("utf-8"))
+        if not is_json_object(request):
+            raise ValueError("Invalid list request fields")
+        name = None
+        if request:
+            selection = request.get("name")
+            if set(request) != {"name"} or not isinstance(selection, str) or not selection.strip() or not selection.isprintable():
+                raise ValueError("Invalid backup set name")
+            name = selection
+    except (ValueError, RecursionError) as error:
+        Log.warning("List request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
+        return header.ERROR_SUB_ACTION, b"Invalid list request"
+
+    try:
+        listing = str(facade.list(authenticated_id, backup_set_name=name)).encode("utf-8")
+    except FileNotFoundError:
+        return header.ERROR_SUB_ACTION, b"Backup repository or set not found on the server"
+    except FileExistsError:
+        return header.ERROR_SUB_ACTION, b"Multiple backup sets match the name"
+    except TrustedTimeError as error:
+        Log.warning("Snapshot listing failed client_id=%s reason=%s", authenticated_id, error)
+        return header.ERROR_SUB_ACTION, b"Trusted server time is unavailable"
+    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+        return header.ERROR_SUB_ACTION, b"Snapshot listing failed"
+    if len(listing) > header.MAX_LIST_BYTES:
+        return header.ERROR_SUB_ACTION, b"Snapshot listing exceeds the maximum response size"
+    return header.NO_SUB_ACTION, listing

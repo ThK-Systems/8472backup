@@ -56,15 +56,10 @@ class ServerFacade:
         service = RepositoryService()
         set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
         with service.locked_repository(self._storage_root, client_id, operation="remove_backup_set", backup_set_id=set_id) as (repository, lock):
-            if set_id is not None:
-                backup_set = repository.get_backup_set(set_id)
+            if isinstance(backup_set_id, str):
+                backup_set = repository.get_backup_set_by_name(backup_set_id)
             else:
-                matches = [entry for entry in repository.backup_sets.values() if entry.name == backup_set_id]
-                if not matches:
-                    raise FileNotFoundError(f"No backup set named {backup_set_id!r}")
-                if len(matches) != 1:
-                    raise FileExistsError(f"Multiple backup sets named {backup_set_id!r}")
-                backup_set = matches[0]
+                backup_set = repository.get_backup_set(backup_set_id)
             service.remove_backup_set(repository, backup_set, lock, protection_duration=self._protection_duration)
             return backup_set.backup_set_id
 
@@ -149,9 +144,13 @@ class ServerFacade:
             rule = repository_service.read_prune_rule(repository, backup_set, lock)
             return SnapshotService().prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration)
 
-    def list(self, client_id: UUID, *, backup_set_id: UUID | None = None) -> SnapshotListing:
+    def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None) -> SnapshotListing:
         """List published snapshots for the verified client."""
+        if backup_set_id is not None and backup_set_name is not None:
+            raise ValueError("Select a backup set by ID or by name")
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="list", backup_set_id=backup_set_id) as (repository, lock):
+            if backup_set_name is not None:
+                backup_set_id = repository.get_backup_set_by_name(backup_set_name).backup_set_id
             groups = SnapshotService().list_snapshot_entries(repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration)
             return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups)
 

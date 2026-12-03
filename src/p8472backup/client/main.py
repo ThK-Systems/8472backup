@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 
+from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, locked_client_state
@@ -34,6 +35,8 @@ def main(argv: list[str] | None = None) -> None:
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
+    list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
+    list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     args = parser.parse_args(argv)
 
     try:
@@ -58,6 +61,8 @@ def main(argv: list[str] | None = None) -> None:
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":
                 operations.remove_repo(server=args.server)
+            case "list":
+                BackupOperations.list(server=args.server, name=args.set_name)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
