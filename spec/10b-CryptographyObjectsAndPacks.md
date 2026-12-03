@@ -23,7 +23,7 @@ These roles MUST NOT be collapsed into one raw key used interchangeably. Indepen
 
 ### 7.2 Authenticated encryption
 
-Cryptographic primitives MUST come from established implementations; do not invent or implement cryptographic primitives ourselves. Use AES-256 through an established AEAD implementation rather than assembling encryption and authentication primitives ourselves. GCM versus OCB remains OPEN for later review, including the packaged Python libraries, platform availability, license compatibility, usage limits, and performance.
+Cryptographic primitives MUST come from established implementations; do not invent or implement cryptographic primitives ourselves. The client uses AES-256-GCM through `AESGCM` from `cryptography`.
 
 An encrypted object MUST bind its ciphertext to the intended object identity, object role, format, and repository/key scope through an explicit authenticated context. Additional authenticated data (AAD) is suitable for fields that need authentication without encryption.
 
@@ -53,7 +53,9 @@ Requirements:
 - Restore MUST work using durable recovery secrets and stored public session information; it MUST NOT require retaining a separate secret for every historical session.
 - Do not claim forward secrecy: compromise of the durable derivation secret can expose historical data encrypted under keys derived from it.
 
-OPEN: KDF, identifier length, key hierarchy, nonce layout, session lifetime, usage limits, and envelope overhead. Do not copy a cryptographic construction merely because Borg uses it; review it for our libraries and threat model.
+The client uses HKDF-SHA-256 with a random 24-byte session identifier as salt and a context that includes the client and key-domain UUIDs. The 12-byte big-endian nonce counter starts at zero for each session. The client authenticates the two UUIDs and the serialized common object header as AAD. A session is limited to 2^24 objects and 2^32 blocks, counting the plaintext, AAD, length block, and tag mask. Opening a session after reaching either limit requires a fresh session identifier.
+
+The durable key hierarchy and the stored envelope layout and overhead remain OPEN.
 
 ### 7.4 Stable identifiers remain independent of sessions
 
@@ -81,7 +83,7 @@ Parameters, salt generation, resource bounds, migration, and unattended unlockin
 
 Evaluate quantum resistance for each cryptographic role, using established primitives available under the Debian Trixie dependency policy. Distinguish symmetric encryption, keyed identifiers, and derivation from high-entropy secrets from asymmetric key exchange and signatures. Assess key-search, forgery, and collision requirements separately; an algorithm name or digest length alone is not a complete security claim.
 
-HKDF-SHA256 is a candidate for deriving session keys from high-entropy secret material; the final KDF/hash selection remains OPEN. Argon2id remains mandatory for the master passphrase. Evaluate the system OpenSSH's hybrid post-quantum key exchange for both push and pull; supported algorithms, enforcement/fallback policy, and authentication-signature coverage remain OPEN.
+The client uses HKDF-SHA-256 to derive session keys from high-entropy secret material. Argon2id remains mandatory for the master passphrase. Evaluate the system OpenSSH's hybrid post-quantum key exchange for both push and pull; supported algorithms, enforcement/fallback policy, and authentication-signature coverage remain OPEN.
 ## 8. Object processing, deduplication, and physical storage
 
 A chunk is a logical piece of file content. Each file-content chunk corresponds to one data object; metadata and snapshot roots are objects as well. An object is the general independently identified, immutable unit referenced by snapshots and stored in packs. For a data object, chunk ID and object ID denote the same logical identifier, not two separate identifiers. Compression and encryption produce its stored representation without changing that identity. A pack groups object records physically. Use `chunk` when discussing file-content boundaries and `object` when discussing storage and references that also apply to metadata.
@@ -203,7 +205,7 @@ The client encrypts and authenticates the 13-byte subheader, chunk data, and pad
 
 The client rejects unknown compression identifiers and checks that decoding produces exactly `chunk_size` bytes. A compressed chunk contains one complete frame. A Zstandard frame includes its content size for a nonempty chunk and omits it for an empty chunk to work around a decoder limitation in Debian Trixie. The common header's size limit applies to the entire stored body, including cryptographic overhead.
 
-The provisional code constants for encryption are 1 (AES-256-GCM) and 2 (AES-256-OCB). The AEAD choice and envelope encoding remain open.
+The provisional code constants for encryption are 1 (AES-256-GCM) and 2 (AES-256-OCB). The stored envelope encoding remains open.
 
 #### Type 2 metadata object
 

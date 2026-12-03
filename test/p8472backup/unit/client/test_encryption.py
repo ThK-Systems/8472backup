@@ -1,0 +1,80 @@
+from dataclasses import replace
+from uuid import UUID
+
+import pytest
+from cryptography.exceptions import InvalidTag
+
+from p8472backup.archive.objects import TYPE_DATA, Object
+from p8472backup.client import encryption
+from p8472backup.client.encryption import WriteSession, decrypt_object
+
+
+_ENCRYPTION_KEY = bytes(range(32))
+_CLIENT_ID = UUID(int=1)
+_KEY_ID = UUID(int=2)
+_PLAINTEXT = b"test object data"
+_HEADER = Object(TYPE_DATA, b"d" * 32, len(_PLAINTEXT) + 16)
+
+
+def test_encrypts_multiple_objects_and_restores_them_by_session_id() -> None:
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    (first_nonce, first), (second_nonce, second) = (session.encrypt(_HEADER, _PLAINTEXT) for _ in range(2))
+
+    assert len(session.session_id) == 24
+    assert first_nonce == bytes(12)
+    assert second_nonce == (1).to_bytes(12, "big")
+    assert first != second
+    assert len(first) == len(second) == _HEADER.length
+    for nonce, ciphertext in ((first_nonce, first), (second_nonce, second)):
+        assert decrypt_object(_ENCRYPTION_KEY, _HEADER, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=session.session_id, nonce=nonce) == _PLAINTEXT
+
+
+def test_new_session_uses_a_new_key() -> None:
+    first = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    second = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    nonce, ciphertext = first.encrypt(_HEADER, _PLAINTEXT)
+
+    assert first.session_id != second.session_id
+    with pytest.raises(InvalidTag):
+        decrypt_object(_ENCRYPTION_KEY, _HEADER, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=second.session_id, nonce=nonce)
+
+
+@pytest.mark.parametrize("header", (replace(_HEADER, object_id=b"x" * 32), replace(_HEADER, length=_HEADER.length + 1)))
+def test_rejects_modified_object_header(header: Object) -> None:
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    nonce, ciphertext = session.encrypt(_HEADER, _PLAINTEXT)
+
+    with pytest.raises(InvalidTag):
+        decrypt_object(_ENCRYPTION_KEY, header, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=session.session_id, nonce=nonce)
+
+
+@pytest.mark.parametrize(("client_id", "key_id"), ((UUID(int=3), _KEY_ID), (_CLIENT_ID, UUID(int=3))))
+def test_rejects_object_in_a_different_client_or_key_domain(client_id: UUID, key_id: UUID) -> None:
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    nonce, ciphertext = session.encrypt(_HEADER, _PLAINTEXT)
+
+    with pytest.raises(InvalidTag):
+        decrypt_object(_ENCRYPTION_KEY, _HEADER, ciphertext, client_id=client_id, key_id=key_id, session_id=session.session_id, nonce=nonce)
+
+
+@pytest.mark.parametrize(("limit_name", "limit"), (("_MAX_SESSION_OBJECTS", 1), ("_MAX_SESSION_BLOCKS", 8)))
+def test_rejects_encryption_after_session_budget_is_used(monkeypatch: pytest.MonkeyPatch, limit_name: str, limit: int) -> None:
+    monkeypatch.setattr(encryption, limit_name, limit)
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    session.encrypt(_HEADER, _PLAINTEXT)
+
+    with pytest.raises(OverflowError, match="session usage limit"):
+        session.encrypt(_HEADER, _PLAINTEXT)
+
+
+@pytest.mark.parametrize(
+    ("key", "session_id", "nonce", "message"),
+    (
+        (b"", bytes(24), bytes(12), "Encryption key must contain 32 bytes"),
+        (_ENCRYPTION_KEY, b"", bytes(12), "Session ID must contain 24 bytes"),
+        (_ENCRYPTION_KEY, bytes(24), b"", "Nonce must contain 12 bytes"),
+    ),
+)
+def test_rejects_invalid_encryption_inputs(key: bytes, session_id: bytes, nonce: bytes, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        decrypt_object(key, _HEADER, b"", client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=session_id, nonce=nonce)

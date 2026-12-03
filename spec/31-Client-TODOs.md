@@ -38,7 +38,7 @@ Use the existing LZ4 and Zstandard support. Decide the default algorithm, compre
 
 ## 8. Encryption and key management
 
-Use Argon2id to derive a protection key from the client's master passphrase for stored key material. Define the AES-256 AEAD construction, session-key derivation, nonce handling, and the encrypted object envelope needed for restore. Define how scheduled backups unlock the local key material. See the [cryptography spec](10b-CryptographyObjectsAndPacks.md#7-cryptography-and-recovery-key-material).
+Use Argon2id to derive a protection key from the client's master passphrase for stored key material. Define the encrypted object envelope needed for restore and connect it to the AES-256-GCM implementation and session-key derivation. Define how scheduled backups unlock the local key material. See the [cryptography spec](10b-CryptographyObjectsAndPacks.md#7-cryptography-and-recovery-key-material).
 
 ## 9. Directory tree and metadata format
 

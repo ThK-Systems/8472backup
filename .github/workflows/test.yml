@@ -26,7 +26,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e . pytest pytest-cov
+          pip install -e . pytest pytest-cov cryptography
 
       - name: Run Unit Tests with Coverage
         run: |
