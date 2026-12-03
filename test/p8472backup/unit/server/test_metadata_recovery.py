@@ -11,6 +11,7 @@ import pytest
 
 from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError
+from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.repository import Repository
 from p8472backup.server.repository_service import RepositoryService
@@ -46,6 +47,19 @@ def backed_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ServerFa
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
     repo = facade.init_repository(_CLIENT, {_SET: _KEY})
     return facade, repo, _backup(facade), clock
+
+
+def test_init_does_not_publish_when_the_protected_key_copy_fails(tmp_path: Path) -> None:
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected_key = ProtectedKey(bytes(16), bytes(12), bytes(48))
+
+    with patch.object(metadata_recovery.MetadataRecovery, "_copy_file", side_effect=OSError("Recovery copy failed")), pytest.raises(OSError, match="Recovery copy failed"):
+        facade.init_repository(_CLIENT, {_SET: _KEY}, protected_keys={_KEY: protected_key})
+
+    repository = tmp_path / str(_CLIENT)
+    assert (repository / "keys" / f"{_KEY}.json").is_file()
+    assert not (repository / ".metadata-recovery").exists()
+    assert not (repository / "repository.json").exists()
 
 
 @pytest.mark.parametrize("damage", ("missing-register", "stale-register", "expired-metadata", "damaged-catalogue", "missing-directory"))

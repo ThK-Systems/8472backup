@@ -9,6 +9,7 @@ from base64 import b64encode
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from hmac import digest
 from io import BytesIO
 from pathlib import Path
@@ -454,13 +455,21 @@ def test_init_retries_after_losing_repository_confirmation(tmp_path: Path, init_
             original_key = key_file.read_bytes()
             assert key_file.parent.stat().st_mode & 0o777 == 0o700
             assert key_file.stat().st_mode & 0o777 == 0o600
+            repo = storage / client_id
+            recovery_id = json.loads((repo / ".metadata-recovery").read_bytes())["id"]
+            recovery_key = metadata_recovery.server_state_directory() / "recovery" / client_id / recovery_id / key_file.relative_to(repo)
+            assert recovery_key.read_bytes() == original_key
+            assert json.loads(recovery_key.with_suffix(".sha256").read_bytes()) == {"sha256": sha256(original_key).hexdigest()}
+            assert recovery_key.parent.stat().st_mode & 0o777 == 0o700
+            assert recovery_key.stat().st_mode & 0o777 == 0o600
 
             assert (await _run_init(init_environment, dev=True))[0] == 0
             assert not pending.exists()
             assert _check_repository(state_root, storage, BackupMode.PULL) == original
             assert metadata.read_bytes() == original_metadata
             assert key_file.read_bytes() == original_key
-            protected_key = ProtectedKey.from_record(json.loads(original_key))
+            assert recovery_key.read_bytes() == original_key
+            protected_key = ProtectedKey.from_record(json.loads(recovery_key.read_bytes()))
             passphrase = state["key_domains"][key_id]["passphrase"]
             assert len(unprotect_key(protected_key, passphrase, client_id=UUID(client_id), key_id=UUID(key_id))) == KEY_SIZE
 

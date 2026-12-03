@@ -182,7 +182,8 @@ class RepositoryService:
 
                 register: dict[str, object] = {"version": SNAPSHOT_REGISTRY_VERSION, "snapshots": {}}
                 write_json(repository.path / SNAPSHOT_REGISTRY_NAME, lock, register)
-                MetadataRecovery.initialize(repository.path, client_id, lock, register)
+                protected_key_files = (repository.protected_key_file(key_id) for key_id in keys)
+                MetadataRecovery.initialize(repository.path, client_id, lock, register, protected_key_files=protected_key_files)
                 self._write_metadata(repository, lock)
         Log.info("Repository initialized client_id=%s mode=%s backup_sets=%d protected_keys=%d", client_id, mode, len(sets), len(keys))
         return repository

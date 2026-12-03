@@ -1,4 +1,4 @@
-"""Maintain a durable copy of authoritative snapshot metadata."""
+"""Maintain durable copies of snapshot metadata and protected keys."""
 
 from __future__ import annotations
 
@@ -73,7 +73,7 @@ class MetadataRecovery:
         return cls(repository, client_id, UUID(identity), lock)
 
     @classmethod
-    def initialize(cls, repository: Path, client_id: UUID, lock: RepositoryLock, register: dict[str, object], snapshots: Iterable[Path] = ()) -> MetadataRecovery:
+    def initialize(cls, repository: Path, client_id: UUID, lock: RepositoryLock, register: dict[str, object], snapshots: Iterable[Path] = (), *, protected_key_files: Iterable[Path] = ()) -> MetadataRecovery:
         """Install a copy before enabling recovery for a new or verified repository."""
         identity = uuid4()
         recovery = cls(repository, client_id, identity, lock)
@@ -83,6 +83,12 @@ class MetadataRecovery:
             sync_directory(parent.parent)
         for path in snapshots:
             recovery.save_snapshot(path)
+        for primary in protected_key_files:
+            if lock.require_held_for(primary) != primary:
+                raise InconsistentStateError("Unexpected protected key path")
+            stored = recovery._path(directory / primary.relative_to(repository))
+            stored.parent.mkdir(mode=0o700, exist_ok=True)
+            recovery._copy_with_digest(primary, stored)
         write_json_file(directory / _CONFIRMED_FILE, _RegisterGeneration(0, register).record())
         write_json(repository / _IDENTITY_FILE, lock, {"client_id": str(client_id), "id": str(identity)})
         return recovery
@@ -194,6 +200,10 @@ class MetadataRecovery:
             directory.mkdir(mode=0o700, exist_ok=True)
             sync_directory(directory.parent)
         self._copy_file(self._lock.require_held_for(primary.with_suffix(".catalog")), self._path(stored.with_suffix(".catalog")))
+        self._copy_with_digest(primary, stored)
+
+    def _copy_with_digest(self, primary: Path, stored: Path) -> None:
+        """Store a recovery file and the SHA-256 digest of its original bytes."""
         self._copy_file(primary, stored)
         write_json_file(self._path(stored.with_suffix(".sha256")), {"sha256": self._digest(primary)})
 

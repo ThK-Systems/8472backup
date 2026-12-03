@@ -81,7 +81,7 @@ The client uses `Argon2id` from `cryptography` to derive a 32-byte protection ke
 
 During `init`, the client generates a random 32-byte key for the key domain and protects it with AES-256-GCM using the Argon2id output and a random 12-byte nonce. The authenticated context consists of the bytes `b"8472backup AES-256-GCM key protection v1\0"` followed by the client UUID and key-domain UUID, each in its 16-byte binary form. The client authenticates and decrypts the key in memory.
 
-The server stores the protected key as UTF-8 JSON in `keys/<key-id>.json` within the client repository. The record contains the integer `version` (currently `1`) and Base64 strings `salt`, `nonce`, and `ciphertext`. The ciphertext includes the 16-byte GCM tag. Repository backups must include these records. The client uses its saved UUID and passphrase together with the repository record to recover the key. Transport for loading the record during backup and restore remains OPEN.
+The server stores the protected key as UTF-8 JSON in `keys/<key-id>.json` within the client repository. The record contains the integer `version` (currently `1`) and Base64 strings `salt`, `nonce`, and `ciphertext`. The ciphertext includes the 16-byte GCM tag. During `init`, the server also writes a copy of the encrypted record in the repository's [server-side recovery directory](10c-SnapshotsCommitAndRetention.md#local-repository-initialization). The client uses its saved UUID and passphrase together with the repository record to recover the key. Transport for loading the record during backup and restore remains OPEN.
 
 Migration and unattended unlocking remain OPEN. A passphrase change is not equivalent to revoking already disclosed backup keys.
 
