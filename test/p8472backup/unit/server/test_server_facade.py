@@ -161,6 +161,26 @@ def test_add_backup_set_with_shared_and_new_key_domains(tmp_path: Path) -> None:
         service.add_backup_set(_CLIENT_ID, _SECOND_SET, _OTHER_KEY_ID)
 
 
+@pytest.mark.parametrize("resume", (False, True))
+def test_add_backup_set_rejects_name_of_retired_set(tmp_path: Path, resume: bool) -> None:
+    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
+    repository = service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID}, backup_set_names={_FIRST_SET: "daily"})
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.return_value = (now, now)
+        service.remove_backup_set(_CLIENT_ID, _FIRST_SET)
+
+    metadata_path = repository.path / "repository.json"
+    retired_metadata = metadata_path.read_bytes()
+    assert json.loads(retired_metadata)["backup_sets"][str(_FIRST_SET)]["deleted"] is True
+
+    with pytest.raises(FileExistsError, match="Backup set name belongs to a deleted set"):
+        service.add_backup_set(_CLIENT_ID, _SECOND_SET, _KEY_ID, name="daily", resume=resume)
+
+    assert metadata_path.read_bytes() == retired_metadata
+    assert not (repository.snapshots_root / str(_SECOND_SET)).exists()
+
+
 def test_add_backup_set_checks_client_identity(tmp_path: Path) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
     service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID})

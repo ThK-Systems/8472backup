@@ -8,6 +8,7 @@ import tomllib
 from base64 import b64encode
 from contextlib import suppress
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from shutil import which
 from struct import pack
@@ -19,8 +20,9 @@ import pytest
 from p8472backup.client import main as client_main
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, FrameHeader
-from p8472backup.server import main as server_main, metadata_recovery, unix_socket
+from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.server.unix_socket import open_unix_socket
@@ -376,6 +378,73 @@ def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_
 
     asyncio.run(check())
     assert any("action=ADD_SET" in message and "client_ip=192.0.2.5" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("known_locally", (True, False))
+def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_environment: dict[str, str], known_locally: bool) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = tomllib.loads(original.decode())
+    client_id = UUID(state["client"]["client_id"])
+    first = UUID(state["backup_sets"]["first"]["id"])
+    key_id = UUID(state["client"]["default_key_id"])
+    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
+    name = "first" if known_locally else "second"
+    set_id = first
+    config = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / f"{name}.toml"
+    config_bytes = config.read_bytes()
+    if not known_locally:
+        set_id = uuid4()
+        facade.add_backup_set(client_id, set_id, key_id, name=name)
+        config.unlink()
+    metadata = storage / str(client_id) / "repository.json"
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            if known_locally:
+                with RepositoryLock(metadata.parent):
+                    assert await _run_client(version_environment, "remove-set", name) == (1, b"", b"ERROR Remove-set failed: Backup set removal failed\n")
+                assert state_path.read_bytes() == original
+
+            result = await _run_client(version_environment, "remove-set", name, "--server", "192.0.2.42")
+            assert json.loads(metadata.read_bytes())["backup_sets"][str(set_id)]["deleted"] is True
+            deleted_error = f"ERROR Add-set failed: Backup set {name!r} was deleted. Choose a different name.\n".encode()
+            if known_locally:
+                assert result == (0, b"", b"")
+                state["backup_sets"][name]["deleted"] = True
+                assert tomllib.loads(state_path.read_text(encoding="utf-8")) == state
+                assert state_path.stat().st_mode & 0o777 == 0o600
+                assert config.read_bytes() == config_bytes
+                assert await _run_client(version_environment, "add-set", name) == (1, b"", deleted_error)
+            else:
+                warning = f"WARNING Backup set {name!r} was marked as deleted on the server. It is missing from the local client state.\n".encode()
+                assert result == (0, b"", warning)
+                assert state_path.read_bytes() == original
+                assert not config.exists()
+                config.write_bytes(config_bytes)
+                assert await _run_client(version_environment, "add-set", name) == (1, b"", b"ERROR Add-set failed: Backup set name conflicts with the existing registration\n")
+
+            RepositoryService().maintain_repository(storage, client_id, protection_duration=timedelta(days=7), compact_threshold_percent=25)
+            assert str(set_id) not in json.loads(metadata.read_bytes())["backup_sets"]
+            state_after_removal = state_path.read_bytes()
+            assert await _run_client(version_environment, "remove-set", name) == (1, b"", b"ERROR Remove-set failed: Backup set not found on the server\n")
+            assert state_path.read_bytes() == state_after_removal
+            if known_locally:
+                assert await _run_client(version_environment, "add-set", name) == (1, b"", deleted_error)
+            else:
+                assert await _run_client(version_environment, "add-set", name) == (0, b"", b"")
+                saved = tomllib.loads(state_path.read_text(encoding="utf-8"))
+                assert saved["backup_sets"][name]["id"] != str(set_id)
+                assert saved["key_domains"] == state["key_domains"]
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        instant = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.now.return_value = instant
+        clock.bounds.return_value = instant, instant
+        asyncio.run(check())
 
 
 def test_dev_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, init_environment: dict[str, str]) -> None:

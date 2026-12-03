@@ -17,7 +17,7 @@ from p8472backup.client.state import BackupMode, ClientState, locked_client_stat
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
-from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ADD_SET_BYTES, MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, FrameHeader, InitSubAction
+from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, FrameHeader, InitSubAction
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
@@ -57,6 +57,8 @@ def main(argv: list[str] | None = None) -> None:
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
     add_set = commands.add_parser("add-set", parents=[server_options, dev_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
+    remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
+    remove_set.add_argument("name", help="Registered backup-set name")
     args = parser.parse_args(argv)
 
     try:
@@ -68,10 +70,12 @@ def main(argv: list[str] | None = None) -> None:
                 _run_set_mode(args)
             case "add-set":
                 _run_add_set(args)
+            case "remove-set":
+                _run_remove_set(args)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
-        operation = {"init": "Init", "set-mode": "Set-mode", "add-set": "Add-set"}.get(args.command, "Version request")
+        operation = "Version request" if args.command == "version" else args.command.capitalize()
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
@@ -79,6 +83,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 def _run_init(args: argparse.Namespace) -> None:
+    """Create client state and publish it after repository registration."""
     directory = find_config_dir()
     if directory is None:
         raise ValueError("No client configuration directory found")
@@ -131,6 +136,7 @@ def _run_init(args: argparse.Namespace) -> None:
 
 
 def _run_set_mode(args: argparse.Namespace) -> None:
+    """Update the local backup mode after the server accepts the change."""
     with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
         if state.mode == args.mode:
             print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
@@ -141,8 +147,11 @@ def _run_set_mode(args: argparse.Namespace) -> None:
 
 
 def _run_add_set(args: argparse.Namespace) -> None:
+    """Register a configured backup set and record its confirmed UUID."""
     name = args.name
     with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
+        if name in state.deleted_backup_sets:
+            raise ValueError(f"Backup set {name!r} was deleted. Choose a different name.")
         directory = find_config_dir()
         if directory is None:
             raise ValueError("No client configuration directory found")
@@ -160,26 +169,38 @@ def _run_add_set(args: argparse.Namespace) -> None:
         else:
             command = _ssh_command_for_state(state, directory=directory)
 
-        payload = dumps(request).encode("utf-8")
-        if len(payload) > MAX_ADD_SET_BYTES:
-            raise ValueError("Add-set request exceeds the maximum size")
-        response = asyncio.run(_exchange(Action.ADD_SET, UUID_BYTES, payload=payload, command=command))
-        if len(response) != UUID_BYTES:
-            raise ValueError("Invalid add-set response")
-        set_id = UUID(bytes=response)
+        set_id = asyncio.run(_exchange_set(Action.ADD_SET, request, command))
         if set_id in state.backup_sets.values():
             raise InconsistentStateError("The server returned a backup set ID already in the client state")
         updated_state = replace(state, backup_sets={**state.backup_sets, name: set_id})
         write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
 
 
+def _run_remove_set(args: argparse.Namespace) -> None:
+    """Retire a server-side set and mark its matching local entry as deleted."""
+    name: str = args.name
+    with locked_client_state(args.server, dev=False) as (state_path, state, directory_fd):
+        command = _ssh_command_for_state(state)
+        removed_id = asyncio.run(_exchange_set(Action.REMOVE_SET, {"name": name}, command))
+        local_id = state.backup_sets.get(name)
+        if local_id is None:
+            Log.warning("Backup set %r was marked as deleted on the server. It is missing from the local client state.", name)
+        elif local_id != removed_id:
+            Log.warning("Backup set %r was marked as deleted on the server. Its UUID differs from the local client state.", name)
+        elif name not in state.deleted_backup_sets:
+            updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
+            write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+
+
 def _run_version(args: argparse.Namespace) -> None:
+    """Print the version retrieved over SSH from the selected server."""
     with locked_client_state(args.server, dev=False) as (_, state, _):
         command = _ssh_command_for_state(state)
     print(asyncio.run(_server_version(command)))
 
 
 def _ssh_command_for_state(state: ClientState, *, directory: Path | None = None, server: str | None = None) -> list[str]:
+    """Build the SSH command using the selected server's configuration."""
     if directory is None:
         directory = find_config_dir()
     ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
@@ -187,6 +208,7 @@ def _ssh_command_for_state(state: ClientState, *, directory: Path | None = None,
 
 
 def _choose_ssh_config() -> Path | None:
+    """Prompt for managed SSH or a custom SSH config path."""
     try:
         while True:
             choice = input("Use a managed key pair [M] or your own SSH config [C]? [M] ").strip().upper()
@@ -199,6 +221,7 @@ def _choose_ssh_config() -> Path | None:
 
 
 def _confirm_state_backup() -> None:
+    """Require confirmation that the client state has been backed up."""
     try:
         while input("Have you backed up the client state? [Y] ").upper() != "Y":
             pass
@@ -207,6 +230,7 @@ def _confirm_state_backup() -> None:
 
 
 async def _server_version(command: list[str]) -> str:
+    """Read the server version and validate it as printable text."""
     version = (await _exchange(Action.VERSION, MAX_VERSION_BYTES, command=command)).decode("utf-8")
     if not version.isprintable():
         raise ValueError("Invalid version response text")
@@ -214,6 +238,7 @@ async def _server_version(command: list[str]) -> str:
 
 
 async def _init_repository(server: str, state: ClientState, *, dev: bool, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
+    """Register the client and its initial sets after any required SSH setup."""
     registration: dict[str, object] = {
         "client_id": str(state.client_id),
         "mode": state.mode,
@@ -237,6 +262,7 @@ async def _init_repository(server: str, state: ClientState, *, dev: bool, skip_s
 
 
 async def _install_server_pull_key(state: ClientState, command: list[str] | None) -> None:
+    """Fetch the server's pull key and authorize it on the client."""
     key = await _exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
     if not key:
         raise ValueError("Server pull public key is unavailable")
@@ -244,6 +270,7 @@ async def _install_server_pull_key(state: ClientState, command: list[str] | None
 
 
 async def _set_server_mode(state: ClientState, mode: BackupMode, command: list[str] | None) -> None:
+    """Request a server-side mode change and prepare pull SSH if needed."""
     request: dict[str, str] = {"mode": mode}
     if command is None:
         request["client_id"] = str(state.client_id)
@@ -258,7 +285,20 @@ async def _set_server_mode(state: ClientState, mode: BackupMode, command: list[s
         raise ValueError(error)
 
 
+async def _exchange_set(action: Action, request: dict[str, str], command: list[str] | None) -> UUID:
+    """Send a bounded JSON request to add or remove a set and return its UUID."""
+    operation = action.name.lower().replace("_", "-")
+    payload = dumps(request).encode("utf-8")
+    if len(payload) > MAX_SET_REQUEST_BYTES:
+        raise ValueError(f"{operation.capitalize()} request exceeds the maximum size")
+    response = await _exchange(action, UUID_BYTES, payload=payload, command=command)
+    if len(response) != UUID_BYTES:
+        raise ValueError(f"Invalid {operation} response")
+    return UUID(bytes=response)
+
+
 async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str] | None = None) -> bytes:
+    """Send one framed request via the connector and validate its response."""
     if command is None:
         connector = which("8472backup-connector")
         if connector is None:

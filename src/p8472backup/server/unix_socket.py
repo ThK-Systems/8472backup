@@ -203,20 +203,24 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     payload = await asyncio.to_thread(_set_mode, facade, data, authenticated_id)
-            case header.Action.ADD_SET:
-                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_ADD_SET_BYTES:
-                    raise ValueError("Invalid add-set request header")
+            case header.Action.ADD_SET | header.Action.REMOVE_SET:
+                removing = request.action == header.Action.REMOVE_SET
+                operation = "remove-set" if removing else "add-set"
+                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+                    raise ValueError(f"Invalid {operation} request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if not repository_access:
-                    Log.warning("Backup set registration denied request_id=%d", request.request_id)
-                    payload = b"Adding a backup set is not authorized on this connection"
+                if not repository_access or (removing and dev):
+                    Log.warning("Backup set operation denied action=%s request_id=%d", action_name, request.request_id)
+                    verb = "Removing" if removing else "Adding"
+                    payload = f"{verb} a backup set is not authorized on this connection".encode("ascii")
                 elif facade is None:
-                    Log.warning("Backup set registration requires P8472BACKUP_STORAGE_ROOT")
+                    Log.warning("Backup set operation requires P8472BACKUP_STORAGE_ROOT action=%s", action_name)
                     payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
-                    response_sub_action, payload = await asyncio.to_thread(_add_set, facade, data, authenticated_id)
+                    operation_handler = _remove_set if removing else _add_set
+                    response_sub_action, payload = await asyncio.to_thread(operation_handler, facade, data, authenticated_id)
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
@@ -339,4 +343,29 @@ def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None
         return header.ERROR_SUB_ACTION, b"Backup set name conflicts with the existing registration"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
         return header.ERROR_SUB_ACTION, b"Backup set registration failed"
+    return header.NO_SUB_ACTION, set_id.bytes
+
+
+def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> tuple[int, bytes]:
+    from p8472backup.server.json_file import is_json_object
+
+    try:
+        request: object = json.loads(payload.decode("utf-8"))
+        if authenticated_id is None or not is_json_object(request) or set(request) != {"name"}:
+            raise ValueError("Invalid remove-set request fields")
+        name = request["name"]
+        if not isinstance(name, str) or not name.strip() or not name.isprintable():
+            raise ValueError("Invalid backup set name")
+    except (ValueError, RecursionError) as error:
+        Log.warning("Remove-set request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
+        return header.ERROR_SUB_ACTION, b"Invalid remove-set request"
+
+    try:
+        set_id = facade.remove_backup_set(authenticated_id, name)
+    except FileNotFoundError:
+        return header.ERROR_SUB_ACTION, b"Backup set not found on the server"
+    except FileExistsError:
+        return header.ERROR_SUB_ACTION, b"Multiple backup sets match the name"
+    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+        return header.ERROR_SUB_ACTION, b"Backup set removal failed"
     return header.NO_SUB_ACTION, set_id.bytes

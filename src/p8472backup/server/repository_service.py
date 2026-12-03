@@ -199,9 +199,11 @@ class RepositoryService:
         lock.require_held_for(repository.path / _METADATA_NAME)
         if repository.deleted:
             raise ValueError(f"Repository is deleted: {repository.client_id}")
-        if resume and name is not None:
-            matches = [backup_set for backup_set in repository.backup_sets.values() if backup_set.name == name and not backup_set.deleted]
-            if matches:
+        if name is not None:
+            matches = [backup_set for backup_set in repository.backup_sets.values() if backup_set.name == name]
+            if any(backup_set.deleted for backup_set in matches):
+                raise FileExistsError("Backup set name belongs to a deleted set.")
+            if resume and matches:
                 if len(matches) != 1 or matches[0].key_id != key_id:
                     raise FileExistsError("Backup set name conflicts with the existing registration.")
                 registered_id = matches[0].backup_set_id

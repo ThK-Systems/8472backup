@@ -51,12 +51,22 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="add_backup_set", backup_set_id=backup_set_id) as (repository, lock):
             return service.add_backup_set(repository, backup_set_id, key_id, lock, name=name, resume=resume)
 
-    def remove_backup_set(self, client_id: UUID, backup_set_id: UUID) -> None:
-        """Retire a registered set for a verified client."""
+    def remove_backup_set(self, client_id: UUID, backup_set_id: UUID | str) -> UUID:
+        """Retire a registered set by UUID or exact name."""
         service = RepositoryService()
-        with service.locked_repository(self._storage_root, client_id, operation="remove_backup_set", backup_set_id=backup_set_id) as (repository, lock):
-            backup_set = repository.get_backup_set(backup_set_id)
+        set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
+        with service.locked_repository(self._storage_root, client_id, operation="remove_backup_set", backup_set_id=set_id) as (repository, lock):
+            if set_id is not None:
+                backup_set = repository.get_backup_set(set_id)
+            else:
+                matches = [entry for entry in repository.backup_sets.values() if entry.name == backup_set_id]
+                if not matches:
+                    raise FileNotFoundError(f"No backup set named {backup_set_id!r}")
+                if len(matches) != 1:
+                    raise FileExistsError(f"Multiple backup sets named {backup_set_id!r}")
+                backup_set = matches[0]
             service.remove_backup_set(repository, backup_set, lock, protection_duration=self._protection_duration)
+            return backup_set.backup_set_id
 
     def remove_repository(self, client_id: UUID) -> None:
         """Retire the verified client's repository."""

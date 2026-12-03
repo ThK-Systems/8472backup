@@ -41,6 +41,7 @@ class ClientState:
     passphrase: str = field(repr=False)
     backup_sets: dict[str, UUID]
     mode: BackupMode
+    deleted_backup_sets: frozenset[str] = frozenset()
 
     def to_toml(self) -> str:
         """Render the client state using the fixed TOML layout."""
@@ -63,6 +64,8 @@ class ClientState:
         )
         for name, set_id in self.backup_sets.items():
             lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{key_id}"'))
+            if name in self.deleted_backup_sets:
+                lines.append("deleted = true")
         return "\n".join(lines) + "\n"
 
 
@@ -254,10 +257,16 @@ def _read_state(path: Path) -> ClientState:
                 raise ValueError
             default_key_id = UUID(key)
             backup_sets: dict[str, UUID] = {}
+            deleted_backup_sets: set[str] = set()
             for name, entry in data["backup_sets"].items():
                 if UUID(entry["key_id"]) != default_key_id:
                     raise ValueError
+                deleted = entry.get("deleted", False)
+                if not isinstance(deleted, bool):
+                    raise ValueError
+                if deleted:
+                    deleted_backup_sets.add(name)
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode)
+            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode, frozenset(deleted_backup_sets))
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None
