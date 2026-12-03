@@ -90,8 +90,8 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
     ):
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode)
-    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, ssh_config=None, host_key_fingerprint=None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode, client_id=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, init_ssh=False, ssh_config=None, host_key_fingerprint=None)
     info.assert_not_called()
     error.assert_not_called()
 

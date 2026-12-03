@@ -68,23 +68,26 @@ async def prepare_ssh_connection(
     return [*command, "--", server, "8472backup-connector"]
 
 
-def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None) -> list[str]:
+def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None, preconfigured: bool = False) -> list[str]:
     """Use the registered identity and existing host trust for an SSH request."""
-    server, host_alias, known_hosts = _server_host(state, server)
+    server, host_alias, known_hosts = _server_host(state, server, preconfigured=preconfigured)
     command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     if host_alias != server:
         command.extend(("-o", f'UserKnownHostsFile="{known_hosts}"'))
-    if ssh_config is None:
+    if ssh_config is None and not preconfigured:
         identity = known_hosts.parent / CLIENT_SSH_IDENTITY
         check_private_key(identity)
         command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
     return [*command, "--", server, "8472backup-connector"]
 
 
-def _server_host(state: ClientState, server: str | None) -> tuple[str, str, Path]:
+def _server_host(state: ClientState, server: str | None, *, preconfigured: bool = False) -> tuple[str, str, Path]:
+    server = (server or state.fqdn or state.ip).removesuffix(".")
+    if preconfigured:
+        return server, server, Path.home() / ".ssh" / "known_hosts"
+
     known_hosts = ssh_directory() / "known_hosts"
     pin_alias = f"8472backup-server-{state.client_id}"
-    server = (server or state.fqdn or state.ip).removesuffix(".")
     entries = known_host_entries(known_hosts, pin_alias)
     for entry in entries:
         # A managed entry associates the regular SSH destination with its repository alias.

@@ -67,7 +67,7 @@ class ClientState:
 
 
 @contextmanager
-def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL) -> Iterator[tuple[Path, ClientState]]:
+def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None) -> Iterator[tuple[Path, ClientState]]:
     """Keep the pending state under lock until the caller finishes registration."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
@@ -102,11 +102,13 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         try:
             state = _read_state(pending)
         except FileNotFoundError:
-            state = ClientState(fqdn, ip, uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
+            state = ClientState(fqdn, ip, client_id or uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
             write_client_state(pending, state, directory_fd)
         else:
             if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
                 raise ValueError(f"Stored server identity does not match the requested server: {pending}")
+            if client_id is not None and state.client_id != client_id:
+                raise ValueError(f"Configured client ID does not match the pending state: {pending}")
             if state.backup_sets.keys() != set(backup_sets):
                 raise ValueError(f"Selected backup sets do not match the pending state: {pending}")
             if passphrase is not None and passphrase != state.passphrase:

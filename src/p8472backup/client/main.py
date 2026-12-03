@@ -9,6 +9,7 @@ from os import getenv
 from pathlib import Path
 from secrets import randbits
 from shutil import which
+from uuid import UUID
 
 from p8472backup.client.config import backup_set_files, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
@@ -45,9 +46,12 @@ def main(argv: list[str] | None = None) -> None:
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
-    init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
-    init.add_argument("--host-key-fingerprint", metavar="SHA256:FINGERPRINT", help="Verify and enroll an unknown SSH host key")
+    connection = init.add_mutually_exclusive_group()
+    connection.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
+    connection.add_argument("--init-ssh", action="store_true", help="Set up SSH (default: use prepared SSH and P8472BACKUP_CLIENT_ID)")
+    init.add_argument("--host-key-fingerprint", metavar="SHA256:FINGERPRINT", help="Verify and enroll an unknown SSH host key with --init-ssh")
+    init.add_argument("--skip-confirmation", action="store_true", help="Omit the state backup notice and confirmation")
     set_mode = commands.add_parser("set-mode", help="Change the backup mode for a registered server")
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
     set_mode.add_argument("--server", help="Select an existing server by its saved name or IP address")
@@ -57,20 +61,54 @@ def main(argv: list[str] | None = None) -> None:
     try:
         Log.configure(stdout_reserved=True)
         if args.command == "init":
+            if args.host_key_fingerprint is not None and not args.init_ssh:
+                init.error("--host-key-fingerprint requires --init-ssh")
             directory = find_config_dir()
             if directory is None:
                 raise ValueError("No client configuration directory found")
             sets = select_backup_sets(directory, args.sets)
-            with prepare_client_state(args.server, sets, args.passphrase, dev=args.dev, mode=args.mode) as (state_path, state):
-                ssh_config = None if args.dev else _choose_ssh_config()
-                if not args.dev:
+
+            client_id = None
+            if not args.dev and not args.init_ssh:
+                client_id_text = getenv("P8472BACKUP_CLIENT_ID")
+                if not client_id_text:
+                    raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
+                client_id = UUID(client_id_text)
+
+            with prepare_client_state(
+                args.server,
+                sets,
+                args.passphrase,
+                dev=args.dev,
+                mode=args.mode,
+                client_id=client_id,
+            ) as (state_path, state):
+                if args.dev:
+                    ssh_config = None
+                elif args.init_ssh:
+                    ssh_config = _choose_ssh_config()
                     save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
-                asyncio.run(_init_repository(args.server, state, dev=args.dev, ssh_config=ssh_config, host_key_fingerprint=args.host_key_fingerprint))
+                else:
+                    ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+
+                asyncio.run(
+                    _init_repository(
+                        args.server,
+                        state,
+                        dev=args.dev,
+                        init_ssh=args.init_ssh,
+                        ssh_config=ssh_config,
+                        host_key_fingerprint=args.host_key_fingerprint,
+                    )
+                )
+
+            if args.skip_confirmation:
+                return
             backup_directory = state_path.parent if args.dev else state_path.parent.parent
             if not args.dev:
                 print()
             print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
-            if not args.dev and ssh_config is None:
+            if args.init_ssh and ssh_config is None:
                 print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
             print()
             _confirm_state_backup()
@@ -121,7 +159,7 @@ async def _server_version() -> str:
     return version
 
 
-async def _init_repository(server: str, state: ClientState, *, dev: bool, ssh_config: Path | None = None, host_key_fingerprint: str | None = None) -> None:
+async def _init_repository(server: str, state: ClientState, *, dev: bool, init_ssh: bool, ssh_config: Path | None = None, host_key_fingerprint: str | None = None) -> None:
     registration: dict[str, object] = {
         "client_id": str(state.client_id),
         "mode": state.mode,
@@ -133,9 +171,14 @@ async def _init_repository(server: str, state: ClientState, *, dev: bool, ssh_co
     if len(payload) > MAX_INIT_BYTES:
         raise ValueError("Init request exceeds the maximum size")
 
-    command = None if dev else await prepare_ssh_connection(server, state, ssh_config=ssh_config, host_key_fingerprint=host_key_fingerprint)
-    if not dev and state.mode == BackupMode.PULL:
-        await _install_server_pull_key(state, command)
+    command = None
+    if not dev:
+        if init_ssh:
+            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config, host_key_fingerprint=host_key_fingerprint)
+            if state.mode == BackupMode.PULL:
+                await _install_server_pull_key(state, command)
+        else:
+            command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
     await _exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
 
 

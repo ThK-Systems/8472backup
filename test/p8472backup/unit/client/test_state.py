@@ -1,4 +1,5 @@
 import tomllib
+from json import loads
 from pathlib import Path
 from socket import AF_INET, SOCK_STREAM
 from stat import S_IMODE
@@ -9,6 +10,7 @@ import pytest
 
 from p8472backup.client import main, state
 from p8472backup.common.log import Log
+from p8472backup.protocol.header import Action, InitSubAction
 
 
 @pytest.fixture
@@ -52,6 +54,39 @@ def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, mo
     assert all(backup_set["key_id"] == key for backup_set in saved["backup_sets"].values())
     ids = {saved["client"]["client_id"], key, *(backup_set["id"] for backup_set in saved["backup_sets"].values())}
     assert len(ids) == 4 and all(UUID(value).version == 4 for value in ids)
+
+
+def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    config_directory = dev_home / "config"
+    config_directory.mkdir()
+    (config_directory / "firstset.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
+    state_directory = dev_home / "8472backup" / "state"
+    client_id = str(UUID(int=1))
+    monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_directory))
+    monkeypatch.setenv("P8472BACKUP_CLIENT_ID", client_id)
+    monkeypatch.setattr(state, "_STATE_DIRECTORY", state_directory)
+
+    with (
+        patch.object(Log, "configure"),
+        patch.object(main, "_exchange") as exchange,
+        patch.object(main, "local_host_public_key", return_value=b"ssh-ed25519 key"),
+        patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
+    ):
+        main.main(["init", "backup.example.net", "--skip-confirmation"])
+
+    exchange.assert_awaited_once()
+    request = exchange.await_args
+    assert request is not None
+    assert request.args[0] == Action.INIT
+    assert request.kwargs["sub_action"] == InitSubAction.REGISTER
+    assert loads(request.kwargs["payload"])["client_id"] == client_id
+    assert request.kwargs["command"][-3:] == ["--", "backup.example.net", "8472backup-connector"]
+    assert not (dev_home / ".ssh").exists()
+    assert not (config_directory / "client.toml").exists()
+    saved = tomllib.loads((state_directory / "backup.example.net.toml").read_text(encoding="utf-8"))
+    assert saved["client"]["client_id"] == client_id
+    assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
+    assert capsys.readouterr().out == ""
 
 
 def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
@@ -127,6 +162,8 @@ def test_dev_state_reports_conflicts_without_overwriting(pending_state: Path) ->
         pytest.fail("Invalid state was accepted")
     with pytest.raises(ValueError, match="Passphrase does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "different", dev=True):
         pytest.fail("Invalid state was accepted")
+    with pytest.raises(ValueError, match="Configured client ID does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "original", dev=True, client_id=UUID(int=1)):
+        pytest.fail("A different client ID was accepted")
     with pytest.raises(ValueError, match="Requested backup mode push does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), dev=True, mode=state.BackupMode.PUSH):
         pytest.fail("Invalid state was accepted")
 
