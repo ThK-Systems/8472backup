@@ -77,7 +77,9 @@ Argon2id MUST be used to derive the protection key from the client's master pass
 
 Keep durable backup secrets independent of the user's passphrase where practical, so a passphrase change can rewrap key material without re-encrypting all backup contents. Exact wrapping and recovery procedures remain OPEN.
 
-Parameters, salt generation, resource bounds, migration, and unattended unlocking must be specified and validated. A passphrase change is not equivalent to revoking already disclosed backup keys.
+The client uses `Argon2id` from `cryptography` to derive a 32-byte protection key from the UTF-8 passphrase, with 128 MiB of memory, three passes, four lanes, and a 16-byte salt. Generate a fresh random salt when protecting a key and reuse that salt to unlock it. The Argon2id API is available in the Debian Forky package.
+
+Migration and unattended unlocking remain OPEN. A passphrase change is not equivalent to revoking already disclosed backup keys.
 
 ### 7.6 Quantum-security review
 

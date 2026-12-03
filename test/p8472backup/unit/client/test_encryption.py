@@ -6,7 +6,7 @@ from cryptography.exceptions import InvalidTag
 
 from p8472backup.archive.objects import TYPE_DATA, Object
 from p8472backup.client import encryption
-from p8472backup.client.encryption import WriteSession, decrypt_object
+from p8472backup.client.encryption import WriteSession, decrypt_object, derive_protection_key
 
 
 _ENCRYPTION_KEY = bytes(range(32))
@@ -14,6 +14,26 @@ _CLIENT_ID = UUID(int=1)
 _KEY_ID = UUID(int=2)
 _PLAINTEXT = b"test object data"
 _HEADER = Object(TYPE_DATA, b"d" * 32, len(_PLAINTEXT) + 16)
+
+
+def test_derives_protection_key_with_expected_argon2id_parameters() -> None:
+    # Reference output from the OpenSSL CLI with 128 MiB, three passes, and four lanes.
+    expected = bytes.fromhex("2b17a05c694eb7acff3dfbabe707b80c8b3fd67803eaca257888c03c3b1b6882")
+
+    assert derive_protection_key("Café backup", bytes(range(16))) == expected
+
+
+@pytest.mark.parametrize(
+    ("passphrase", "salt", "message"),
+    (
+        ("", bytes(16), "Passphrase must not be empty"),
+        ("backup passphrase", bytes(15), "Protection salt must contain 16 bytes"),
+        ("backup passphrase", bytes(17), "Protection salt must contain 16 bytes"),
+    ),
+)
+def test_rejects_invalid_protection_key_inputs(passphrase: str, salt: bytes, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        derive_protection_key(passphrase, salt)
 
 
 def test_encrypts_multiple_objects_and_restores_them_by_session_id() -> None:

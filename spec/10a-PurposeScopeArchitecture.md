@@ -97,7 +97,7 @@ Transport authentication is separate from encryption keys and stable UUIDs. SSH 
 | --- | --- | --- |
 | Backup encryption | AES-256-GCM via `cryptography`; only clients hold data decryption keys | Stored envelope format and durable key storage |
 | Key lifecycle | HKDF-SHA-256 session keys, separate stable identity key material | Durable key hierarchy and session rotation in the backup pipeline |
-| Passphrase protection | Argon2id required for the client's master passphrase | Library, parameters, key wrapping, unattended unlocking |
+| Passphrase protection | Argon2id via `cryptography` with 128 MiB, three passes, and four lanes | Key wrapping, unattended unlocking |
 | Deduplication identifiers | Development uses HMAC-SHA-256 over plaintext; fixed 32-byte binary IDs; no user-configurable algorithm | Pre-release algorithm review, key derivation, domain separation, authenticated context, format; migration deferred |
 | Snapshots | Independent snapshot roots, server snapshot JSON, binary object catalogues, and publication through a server-owned register | Exact JSON schemas, registry integrity and recovery, development-format transition |
 | Physical storage | Packs of independently encrypted objects from the first snapshot increment, following Borg 2's logical/physical separation | Layout, sizes, recovery, concurrency |

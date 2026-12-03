@@ -1,4 +1,4 @@
-"""Encrypt and authenticate object bodies with a per-session AES key."""
+"""Derive protection keys and encrypt object bodies with per-session AES keys."""
 
 from secrets import token_bytes
 from threading import Lock
@@ -6,18 +6,30 @@ from uuid import UUID
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from p8472backup.archive.objects import Object
 
 
 _KEY_SIZE = 32
+_PROTECTION_SALT_SIZE = 16
 _SESSION_ID_SIZE = 24
 _NONCE_SIZE = 12
 _AES_BLOCK_SIZE = 16
 _MAX_SESSION_OBJECTS = 2**24
 _MAX_SESSION_BLOCKS = 2**32
 _SESSION_CONTEXT = b"8472backup AES-256-GCM write session v1\0"
+
+
+def derive_protection_key(passphrase: str, salt: bytes) -> bytes:
+    """Derive a key to protect stored key material using Argon2id."""
+    if not passphrase:
+        raise ValueError("Passphrase must not be empty")
+    if len(salt) != _PROTECTION_SALT_SIZE:
+        raise ValueError("Protection salt must contain 16 bytes")
+    kdf = Argon2id(salt=salt, length=_KEY_SIZE, iterations=3, lanes=4, memory_cost=128 * 1024)
+    return kdf.derive(passphrase.encode("utf-8"))
 
 
 def _session_cipher(encryption_key: bytes, session_id: bytes, scope: bytes) -> AESGCM:
