@@ -113,7 +113,7 @@ Adopt initial data-chunk defaults of 512 KiB minimum, approximately 2 MiB target
 
 Chunker-specific parameters, metadata chunk sizes, and container/pack layout remain OPEN. Delta chains between successive chunk versions are not required for version 1.0.
 
-Implement chunking in portable Python without an additional native dependency, SIMD path, or platform-specific scan kernel. Chunker selection and parameters remain OPEN and must be reviewed for correctness and cross-platform consistency; Borg compatibility or throughput is not a requirement. Optimize only for a demonstrated operational bottleneck.
+Read files in Python and find chunk boundaries with a Cython implementation of [FastCDC](https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia), using one portable scan across architectures. The Gear table, masks, and cut convention must produce identical boundaries for identical input regardless of architecture or input read size. Cython is a build dependency.
 
 ### 8.3 Physical packs and location indexes
 

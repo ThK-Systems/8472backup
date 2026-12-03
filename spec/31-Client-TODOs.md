@@ -26,7 +26,7 @@ Walk source paths, apply exclusions, and collect filesystem metadata. Define how
 
 ## 5. Content-defined chunking
 
-Select a chunker available in Debian Trixie and apply it to each source file. Use the agreed initial sizes of 512 KiB minimum, approximately 2 MiB target, and 8 MiB maximum. Handle empty files, small files, and final chunks according to the [chunking spec](10b-CryptographyObjectsAndPacks.md#82-small-files-and-chunking).
+Apply the client FastCDC chunker to each source file. Use the agreed initial sizes of 512 KiB minimum, approximately 2 MiB target, and 8 MiB maximum. Handle empty files, small files, and final chunks according to the [chunking spec](10b-CryptographyObjectsAndPacks.md#82-small-files-and-chunking).
 
 ## 6. Object IDs and deduplication
 

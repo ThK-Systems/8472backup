@@ -77,8 +77,12 @@ python_functions = ["test_*"]
 pythonpath = ["src"]
 
 [build-system]
-requires = ["setuptools>=82.0.1", "setuptools-scm>=10.3.4"]
+requires = ["setuptools>=82.0.1", "setuptools-scm>=10.3.4", "Cython>=3.2"]
 build-backend = "setuptools.build_meta"
+
+[[tool.setuptools.ext-modules]]
+name = "p8472backup.client.chunker._fastcdc"
+sources = ["src/p8472backup/client/chunker/_fastcdc.pyx"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

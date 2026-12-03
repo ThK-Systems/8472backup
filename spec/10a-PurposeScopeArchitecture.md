@@ -42,7 +42,7 @@ After setup, scheduled backup, protection enforcement, retention, and eligible s
 - Minimum interpreter: Python 3.14. This minimum is agreed; implementations must also respect the APIs available in the Debian Trixie dependency versions.
 - Later clients: other operating systems where the required Python modules and operating-system facilities are available. Identical feature availability across platforms is not required.
 - Platform-specific paths, file metadata, process operations, and mounting SHOULD have clear boundaries without speculative abstraction frameworks.
-- Do not introduce project-owned C, C++, Cython, Rust, or Go code, platform-specific SIMD paths, or CPU-specific scan kernels. Keep performance-critical project logic in portable Python unless the project owner explicitly approves a change to this rule.
+- The client FastCDC boundary scan is implemented in Cython. Other performance-critical project logic stays in portable Python. Further project-owned native code, platform-specific SIMD paths, and CPU-specific scan kernels require explicit approval from the project owner.
 - Full non-Linux support is outside version 1.0.
 
 Prioritize correctness, security, maintainability, portability, and operational simplicity over peak backup speed. Performance optimization requires a demonstrated operational need; matching Borg throughput is not a project goal. Use measurements to identify material bottlenecks and verify acceptable operation, not to justify native dependencies by speed alone.
