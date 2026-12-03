@@ -28,7 +28,7 @@ from p8472backup.server.retention.policy import retained_snapshots
 from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot, reserve_catalogue_entry
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
 from p8472backup.server.snapshot_reader import SnapshotReader
-from p8472backup.server.snapshot_writer import BackupRecords, SnapshotWriter
+from p8472backup.server.snapshot_writer import BackupInputClosedError, BackupRecords, SnapshotWriter
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
@@ -116,6 +116,10 @@ class SnapshotService:
 
         try:
             yield snapshot_id
+        except BackupInputClosedError:
+            marker.unlink()
+            sync_directory(directory)
+            raise
         except BaseException as error:
             if auto_cleanup or isinstance(error, (MemoryBusyError, MemoryLimitError)):
                 try:

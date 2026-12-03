@@ -15,6 +15,10 @@ from p8472backup.storage.file.packs import Pack
 type BackupRecords = Iterator[tuple[Object, BinaryIO]] | Callable[[SnapshotWriter], Iterator[tuple[Object, BinaryIO]]]
 
 
+class BackupInputClosedError(EOFError):
+    """The backup connection ended during announcement, before any records arrived."""
+
+
 class SnapshotWriter:
     """Track one snapshot using the caller's open index and repository lock."""
 

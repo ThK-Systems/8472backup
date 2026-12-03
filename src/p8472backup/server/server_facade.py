@@ -75,13 +75,15 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="set_mode") as (repository, lock):
             service.set_mode(repository, mode, lock, client_host_key=client_host_key)
 
-    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
+    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False, mode: BackupMode | None = None) -> Snapshot:
         """Commit records and prune, passing the open writer to a callable source."""
         repository_service = RepositoryService()
         snapshots = SnapshotService()
         snapshot_id: UUID | None = None
         try:
             with repository_service.locked_repository(self._storage_root, client_id, kind="backup") as (repository, lock):
+                if mode is not None and repository.mode != mode:
+                    raise ValueError(f"Repository is not in {mode} mode")
                 backup_set = repository.get_active_backup_set(backup_set_id)
                 snapshots.validate_comment(comment)
                 # Reject invalid rules before reserving a run marker.

@@ -9,6 +9,7 @@ from base64 import b64encode
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from hmac import digest
 from io import BytesIO
 from pathlib import Path
 from shutil import which
@@ -18,13 +19,14 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import TYPE_DATA, TYPE_SNAPSHOT, Object
 from p8472backup.client import connection, main as client_main, repository_operations
+from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
-from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, FrameHeader
+from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
@@ -48,6 +50,69 @@ main.main()
     )
     connector.chmod(0o700)
     return os.environ | {"PATH": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
+
+
+def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    id_key = b"test object identifier key only!"
+    present, missing = b"already stored", b"new data"
+    seed = (
+        (Object(TYPE_DATA, digest(id_key, present, "sha256"), len(present)), BytesIO(present)),
+        (Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),
+    )
+    initial = facade.backup(client_id, set_id, iter(seed), prune="")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "known").write_bytes(present)
+    (source / "new").write_bytes(missing)
+    (source / "duplicate").write_bytes(missing)
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            batches = [ids async for ids in BackupOperations.announce_objects(set_file, set_id, id_key, prune="2d", command=command)]
+        assert len(batches) == 2
+        assert [object_id for batch in batches for object_id in batch] == [digest(id_key, missing, "sha256")]
+
+    monkeypatch.setattr("p8472backup.client.backup_operations.MAX_ANNOUNCED_OBJECTS", 2)
+    with patch.object(connection, "randbits", side_effect=(11, 12, 13)), patch.object(unix_socket, "_reply", wraps=unix_socket._reply) as reply:
+        asyncio.run(check())
+    assert [call.args[1].request_id for call in reply.call_args_list] == [11, 12, 13]
+    assert [call.args[2] for call in reply.call_args_list] == [BackupSubAction.START, BackupSubAction.ANNOUNCE_OBJECTS, BackupSubAction.ANNOUNCE_OBJECTS]
+    service = RepositoryService()
+    assert service.find_by_client_id(tmp_path, client_id).snapshots == {initial}
+    assert not list((repository.snapshots_root / str(set_id)).glob(".in-progress-*"))
+    with service.locked_repository(tmp_path, client_id) as (current, lock):
+        assert service.read_prune_rule(current, current.get_active_backup_set(set_id), lock) == "2d"
+
+
+def test_backup_rejects_an_invalid_batch_after_start(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id = uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: uuid4()}, mode="push")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            async with ClientConnection.open(command) as connector:
+                start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": False}).encode("utf-8")
+                await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+                with pytest.raises(ValueError, match="Invalid object ID batch length"):
+                    await connector.request(Action.BACKUP, 0, payload=b"x", sub_action=BackupSubAction.ANNOUNCE_OBJECTS)
+                await connector.finish(Action.BACKUP)
+
+    asyncio.run(check())
 
 
 @pytest.fixture

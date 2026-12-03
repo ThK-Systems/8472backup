@@ -32,6 +32,7 @@ class Action(IntEnum):
     REMOVE_SET = 5
     REMOVE_REPO = 6
     LIST = 7
+    BACKUP = 8
 
 
 class InitSubAction(IntEnum):
@@ -41,6 +42,13 @@ class InitSubAction(IntEnum):
     IDENTIFY = 1
     PULL_KEY = 2
     ERROR = ERROR_SUB_ACTION
+
+
+class BackupSubAction(IntEnum):
+    """Define the requests exchanged within one backup connection."""
+
+    START = 1
+    ANNOUNCE_OBJECTS = 2
 
 
 @dataclass(frozen=True)

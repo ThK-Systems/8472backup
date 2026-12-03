@@ -8,22 +8,25 @@ import json
 import os
 import socket
 import stat
-from collections.abc import AsyncGenerator, Coroutine
+from collections.abc import AsyncGenerator, Coroutine, Iterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from ipaddress import ip_address
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
+from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, read_object_ids
 
 
 if TYPE_CHECKING:
+    from p8472backup.archive.objects import Object
     from p8472backup.server.server_facade import ServerFacade
+    from p8472backup.server.snapshot_writer import SnapshotWriter
 
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
@@ -255,10 +258,12 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     response_sub_action, payload = await asyncio.to_thread(_list_snapshots, facade, data, authenticated_id)
+            case header.Action.BACKUP:
+                await _announce_backup(reader, writer, request, facade, None if dev else authenticated_id)
+                return
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
-        writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
-        await writer.drain()
+        await _reply(writer, request, response_sub_action, payload)
     except asyncio.IncompleteReadError as error:
         if error.partial:
             Log.warning("Incomplete Unix socket request")
@@ -269,6 +274,79 @@ async def _handle_connection(
         connections.discard(writer)
         with suppress(ConnectionError):
             await writer.wait_closed()
+
+
+async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_action: int, payload: bytes) -> None:
+    """Send the response with the request's correlation ID."""
+    writer.write(replace(request, sub_action=sub_action, payload_length=len(payload)).to_bytes() + payload)
+    await writer.drain()
+
+
+async def _announce_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
+    """Pass an authenticated push start to the existing backup operation."""
+    from p8472backup.server.json_file import is_json_object
+    from p8472backup.server.snapshot_writer import BackupInputClosedError
+
+    try:
+        if client_id is None or facade is None:
+            raise ValueError("Backup is not authorized on this connection")
+        if request.sub_action != header.BackupSubAction.START or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+            raise ValueError("Expected a backup start request")
+        async with asyncio.timeout(10):
+            options = json.loads(await reader.readexactly(request.payload_length))
+        if not is_json_object(options) or not isinstance(set_id := options.get("backup_set_id"), str) or not isinstance(prune := options.get("prune"), str) or not isinstance(auto_cleanup := options.get("auto_cleanup"), bool):
+            raise ValueError("Invalid backup start options")
+        loop = asyncio.get_running_loop()
+
+        def records(snapshot: SnapshotWriter) -> Iterator[tuple[Object, BinaryIO]]:
+            # The repository operation waits while the event loop handles the connection.
+            exchange = asyncio.run_coroutine_threadsafe(_exchange_announcements(reader, writer, request, snapshot), loop)
+            try:
+                exchange.result()
+            except (OSError, asyncio.IncompleteReadError) as error:
+                Log.warning("Backup announcement disconnected client_id=%s reason=%s", client_id, type(error).__name__)
+                raise BackupInputClosedError() from error
+            raise BackupInputClosedError()
+
+        await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, auto_cleanup=auto_cleanup, mode="push")
+    except BackupInputClosedError:
+        return
+    except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
+        await _backup_error(writer, request, error)
+
+
+async def _exchange_announcements(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, start: header.FrameHeader, snapshot: SnapshotWriter) -> None:
+    """Acknowledge START, then answer successive ID batches using the open snapshot writer."""
+    await _reply(writer, start, start.sub_action, b"")
+    while True:
+        async with asyncio.timeout(60):
+            try:
+                request = await header.FrameHeader.read_from(reader)
+            except asyncio.IncompleteReadError as error:
+                if not error.partial:
+                    return
+                raise
+        try:
+            if request.protocol_version != header.PROTOCOL_VERSION or request.action != header.Action.BACKUP or request.sub_action != header.BackupSubAction.ANNOUNCE_OBJECTS:
+                raise ValueError("Expected a backup object announcement")
+            if not 0 < request.payload_length <= MAX_ANNOUNCEMENT_BYTES:
+                raise ValueError("Invalid object ID batch length")
+            async with asyncio.timeout(10):
+                object_ids = read_object_ids(await reader.readexactly(request.payload_length))
+                missing = snapshot.announce_objects(object_ids)
+                await _reply(writer, request, request.sub_action, b"".join(missing))
+        except (ValueError, InconsistentStateError, MemoryLimitError) as error:
+            await _backup_error(writer, request, error)
+            return
+
+
+async def _backup_error(writer: asyncio.StreamWriter, request: header.FrameHeader, error: Exception) -> None:
+    """Log a backup error and send a bounded response to the matching request."""
+    Log.warning("Backup announcement failed request_id=%d reason=%s", request.request_id, type(error).__name__)
+    payload = str(error).encode("utf-8") if isinstance(error, ValueError) else b"Backup announcement failed"
+    if not payload or len(payload) > header.MAX_ERROR_BYTES:
+        payload = b"Backup announcement failed"
+    await _reply(writer, request, header.ERROR_SUB_ACTION, payload)
 
 
 def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
