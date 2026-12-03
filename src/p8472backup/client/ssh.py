@@ -75,8 +75,9 @@ def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh
         command.extend(("-o", f'UserKnownHostsFile="{known_hosts}"'))
     if ssh_config is None and not preconfigured:
         identity = known_hosts.parent / CLIENT_SSH_IDENTITY
-        check_private_key(identity)
-        command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
+        if identity.exists(follow_symlinks=False):
+            check_private_key(identity)
+            command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
     return [*command, "--", server, "8472backup-connector"]
 
 

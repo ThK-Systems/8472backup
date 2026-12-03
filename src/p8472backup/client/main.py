@@ -41,7 +41,9 @@ def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = argparse.ArgumentParser(prog="8472backup")
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("version", help="Show the server version")
+    server_options = argparse.ArgumentParser(add_help=False)
+    server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
+    commands.add_parser("version", parents=[server_options], help="Show the server version")
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
@@ -50,9 +52,8 @@ def main(argv: list[str] | None = None) -> None:
     init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
     init.add_argument("--skip-confirmation", action="store_true", help="Omit the state backup notice and confirmation")
-    set_mode = commands.add_parser("set-mode", help="Change the backup mode for a registered server")
+    set_mode = commands.add_parser("set-mode", parents=[server_options], help="Change the backup mode for a registered server")
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
-    set_mode.add_argument("--server", help="Select an existing server by its saved name or IP address")
     set_mode.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     args = parser.parse_args(argv)
 
@@ -64,7 +65,7 @@ def main(argv: list[str] | None = None) -> None:
             case "set-mode":
                 _run_set_mode(args)
             case "version":
-                _run_version()
+                _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
         operation = {"init": "Init", "set-mode": "Set-mode"}.get(args.command, "Version request")
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
@@ -135,8 +136,11 @@ def _run_set_mode(args: argparse.Namespace) -> None:
         write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
 
 
-def _run_version() -> None:
-    print(asyncio.run(_server_version()))
+def _run_version(args: argparse.Namespace) -> None:
+    with locked_client_state(args.server, dev=False) as (_, state, _):
+        ssh_config = ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
+        command = registered_ssh_command(state, ssh_config=ssh_config)
+    print(asyncio.run(_server_version(command)))
 
 
 def _choose_ssh_config() -> Path | None:
@@ -159,8 +163,8 @@ def _confirm_state_backup() -> None:
         raise SystemExit(1) from None
 
 
-async def _server_version() -> str:
-    version = (await _exchange(Action.VERSION, MAX_VERSION_BYTES)).decode("utf-8")
+async def _server_version(command: list[str]) -> str:
+    version = (await _exchange(Action.VERSION, MAX_VERSION_BYTES, command=command)).decode("utf-8")
     if not version.isprintable():
         raise ValueError("Invalid version response text")
     return version

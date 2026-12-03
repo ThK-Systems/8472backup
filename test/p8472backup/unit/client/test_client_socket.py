@@ -41,42 +41,66 @@ main.main()
     return os.environ | {"PATH": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
 
 
-async def _run_version(env: dict[str, str]) -> tuple[int, bytes, bytes]:
-    process = await asyncio.create_subprocess_exec(sys.executable, "-m", "p8472backup.client.main", "version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
-        assert process.returncode is not None
-        return process.returncode, stdout, stderr
-    finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-            await process.communicate()
+@pytest.fixture
+def version_environment(tmp_path: Path, init_environment: dict[str, str]) -> dict[str, str]:
+    state_root = Path(init_environment["TEST_STATE_ROOT"])
+    state_root.parent.mkdir(mode=0o700)
+    state_root.mkdir(mode=0o700)
+    state = ClientState("backup.example.net", "192.0.2.42", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH)
+    state_path = state_root / "backup.example.net.toml"
+    state_path.write_text(state.to_toml(), encoding="utf-8")
+    state_path.chmod(0o600)
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        f"""#!{sys.executable}
+import os
+import sys
+
+assert "StrictHostKeyChecking=yes" in sys.argv
+assert "HostName=192.0.2.42" in sys.argv
+assert sys.argv[-3:] == ["--", "backup.example.net", "8472backup-connector"]
+os.environ["SSH_CONNECTION"] = "192.0.2.5 12345 192.0.2.42 22"
+os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {str(state.client_id)!r}])
+""",
+        encoding="utf-8",
+    )
+    ssh.chmod(0o700)
+    return init_environment
 
 
-def test_client_prints_server_version_through_connector(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
     caplog.set_level(logging.INFO, logger="p8472backup")
+    state_root = Path(version_environment["TEST_STATE_ROOT"])
+    result = (0, b"0.1-test (git 1234567)\n", b"")
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
-            assert await _run_version(connector_environment) == (0, b"0.1-test (git 1234567)\n", b"")
+            assert await _run_client(version_environment, "version") == result
+            other_state = ClientState("other.example.net", "192.0.2.43", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH)
+            other_path = state_root / "other.example.net.toml"
+            other_path.write_text(other_state.to_toml(), encoding="utf-8")
+            other_path.chmod(0o600)
+            assert await _run_client(version_environment, "version") == (1, b"", b"ERROR Version request failed: Multiple client state files found; specify --server\n")
+            assert await _run_client(version_environment, "version", "--server", "192.0.2.42") == result
 
     asyncio.run(check())
-    ((logger, level, message),) = caplog.record_tuples
-    assert (logger, level) == ("p8472backup", logging.INFO)
-    assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+", message)
+    assert len(caplog.record_tuples) == 2
+    for logger, level, message in caplog.record_tuples:
+        assert (logger, level) == ("p8472backup", logging.INFO)
+        assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+ client_ip=192\.0\.2\.5", message)
 
 
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setenv("PATH", connector_environment["PATH"])
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     caplog.set_level(logging.INFO, logger="p8472backup")
+    command = [str(tmp_path / "8472backup-connector")]
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
-            assert await client_main._server_version() == server_main.VERSION
-            assert await client_main._server_version() == server_main.VERSION
+            assert await client_main._server_version(command) == server_main.VERSION
+            assert await client_main._server_version(command) == server_main.VERSION
 
     with patch.object(client_main, "randbits", side_effect=(42, 2**32 - 1)):
         asyncio.run(check())
@@ -84,8 +108,8 @@ def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment
     assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
 
 
-def test_client_reports_unavailable_server_once(tmp_path: Path, connector_environment: dict[str, str]) -> None:
-    status, stdout, stderr = asyncio.run(_run_version(connector_environment))
+def test_client_reports_unavailable_server_once(tmp_path: Path, version_environment: dict[str, str]) -> None:
+    status, stdout, stderr = asyncio.run(_run_client(version_environment, "version"))
 
     assert status == 1
     assert stdout == b""
