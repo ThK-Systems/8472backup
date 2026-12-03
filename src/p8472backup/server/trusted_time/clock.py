@@ -70,8 +70,9 @@ class TrustedTime:
         try:
             with self._lock:
                 self._require_open()
+                verification_time = self._reading()[0] if self._reference is not None else None
             started = _nts.monotonic()
-            samples = await _nts.collect(self._sources, _SYNC_TIMEOUT)
+            samples = await _nts.collect(self._sources, _SYNC_TIMEOUT, verification_time)
             Log.info("Trusted time NTS round samples=%d/%d quorum=%d elapsed=%.3fs timeout=%gs spread=%gs", len(samples), len(self._sources), self._quorum, _nts.monotonic() - started, _SYNC_TIMEOUT, _nts.MAX_INTERVAL_WIDTH)
             anchor = max((received for _, _, _, received in samples), default=0.0)
             estimate, lower, upper, agreeing = _select_reference(samples, anchor, self._quorum)
@@ -129,11 +130,12 @@ class TrustedTime:
     def _elapsed(self, anchor: float) -> float:
         """Check the reference under the clock lock and return its age."""
         try:
+            lower, upper = _boot_offset()
             elapsed = _nts.monotonic() - anchor
-            suspended = _boot_offset() - self._boot_offset
         except OSError as error:
             raise self._invalidate(f"Cannot read monotonic clocks: {error}") from error
-        if abs(suspended) > _SUSPEND_TOLERANCE:
+        initial_lower, initial_upper = self._boot_offset
+        if max(upper - initial_lower, initial_upper - lower) > _SUSPEND_TOLERANCE:
             raise self._invalidate("System suspend invalidated trusted time")
         # The previous and current rounds may both use their full network budget.
         if elapsed < 0 or elapsed >= self._refresh_interval + 2 * _SYNC_TIMEOUT + _CHECK_INTERVAL:
@@ -159,33 +161,42 @@ class TrustedTime:
         return TrustedTimeError(self._failure)
 
 
-def _boot_offset() -> float:
-    # BOOTTIME and MONOTONIC use the same rate. Only BOOTTIME includes suspend.
-    return time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+def _boot_offset() -> tuple[float, float]:
+    """Bound BOOTTIME minus MONOTONIC, including suspend time in the read window."""
+    for _ in range(3):
+        before = time.clock_gettime(time.CLOCK_BOOTTIME)
+        monotonic = time.monotonic()
+        after = time.clock_gettime(time.CLOCK_BOOTTIME)
+        # Two readings, at startup and now, share the suspend tolerance.
+        if after - before <= _SUSPEND_TOLERANCE / 2:
+            return before - monotonic, after - monotonic
+    raise OSError("Could not measure boot offset reliably")
 
 
 def _select_reference(samples: Sequence[_nts.Sample], anchor: float, quorum: int) -> tuple[float, float, float, int]:
+    """Choose the largest unambiguous quorum whose intervals overlap and fit the allowed spread."""
     intervals: list[tuple[float, float]] = []
     for lower, upper, _, received in samples:
         elapsed = anchor - received
         aligned_lower = lower + elapsed * (1 - _nts.DRIFT_PER_SECOND)
         aligned_upper = upper + elapsed * (1 + _nts.DRIFT_PER_SECOND)
-        if aligned_upper - aligned_lower <= _nts.MAX_INTERVAL_WIDTH:
-            intervals.append((aligned_lower, aligned_upper))
+        intervals.append((aligned_lower, aligned_upper))
 
-    # A group can first overlap only at one of the interval starts.
-    groups = {tuple(index for index, (lower, upper) in enumerate(intervals) if lower <= start <= upper) for start, _ in intervals}
+    # A group's earliest lower bound starts its window. Its latest lower bound is the first point of overlap.
+    groups: set[tuple[tuple[float, float], ...]] = set()
+    for window_start, _ in intervals:
+        window = [(lower, upper) for lower, upper in intervals if window_start <= lower and upper - window_start <= _nts.MAX_INTERVAL_WIDTH]
+        for overlap, _ in window:
+            groups.add(tuple((lower, upper) for lower, upper in window if lower <= overlap <= upper))
     agreeing = max(map(len, groups), default=0)
     if agreeing < quorum:
         raise TrustedTimeError(f"No trusted time quorum ({agreeing} agreeing, {quorum} required)")
     largest = [group for group in groups if len(group) == agreeing]
     if len(largest) != 1:
         raise TrustedTimeError("Ambiguous trusted time quorum")
-    group_intervals = [intervals[index] for index in largest[0]]
+    group_intervals = largest[0]
     # Use the full span so the interval of an accurate source in the majority remains covered.
     lower = min(start for start, _ in group_intervals)
     upper = max(end for _, end in group_intervals)
-    if upper - lower > _nts.MAX_INTERVAL_WIDTH:
-        raise TrustedTimeError(f"Trusted time quorum interval exceeds {_nts.MAX_INTERVAL_WIDTH:g}s")
     estimate = median(start + (end - start) / 2 for start, end in group_intervals)
     return estimate, lower, upper, agreeing

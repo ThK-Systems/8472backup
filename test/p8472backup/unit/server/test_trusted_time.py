@@ -8,6 +8,7 @@ import socket
 import ssl
 import struct
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
@@ -30,6 +31,20 @@ _SOURCES = ("one.example", "two.example", "three.example", "four.example")
 def test_quorum_normalizes_to_one_instant_and_selects_the_largest_group() -> None:
     samples = [(_EPOCH - 2.1, _EPOCH - 1.9, 17, 18), (_EPOCH - 0.15, _EPOCH + 0.15, 20, 20), (_EPOCH - 1.05, _EPOCH - 0.95, 18, 19), (_EPOCH + 5, _EPOCH + 6, 20, 20), (_EPOCH - 5, _EPOCH + 7, 20, 20)]
     assert clock_module._select_reference(samples, 20, 3) == (_EPOCH, _EPOCH - 0.15, _EPOCH + 0.15, 3)
+
+
+@pytest.mark.parametrize(("lower", "upper"), [(-3, 0), (1, 4)])
+def test_quorum_keeps_six_agreeing_sources_when_one_would_exceed_the_spread(lower: int, upper: int) -> None:
+    samples = [(_EPOCH, _EPOCH + 1, 20.0, 20.0)] * 6
+    samples.append((_EPOCH + lower, _EPOCH + upper, 20.0, 20.0))
+    assert clock_module._select_reference(samples, 20, 4) == (_EPOCH + 0.5, _EPOCH, _EPOCH + 1, 6)
+
+
+def test_quorum_rejects_equally_large_groups_within_the_spread() -> None:
+    samples = [(_EPOCH - 0.25, _EPOCH + 0.25, 20.0, 20.0)] * 3
+    samples.extend([(_EPOCH - 2.5, _EPOCH, 20.0, 20.0), (_EPOCH, _EPOCH + 2.5, 20.0, 20.0)])
+    with pytest.raises(TrustedTimeError, match="Ambiguous"):
+        clock_module._select_reference(samples, 20, 3)
 
 
 def test_quorum_rejects_tied_overlapping_groups() -> None:
@@ -183,19 +198,68 @@ def test_failed_refresh_invalidates_and_signals_shutdown(monkeypatch: pytest.Mon
     asyncio.run(check_failure())
 
 
+@pytest.mark.parametrize(
+    ("pauses", "suspend", "error"),
+    [((2.0,), 0.0, None), ((2.0,) * 8, 0.0, "measure boot offset"), ((0.2,), 1.1, "System suspend")],
+    ids=("single-pause", "repeated-pauses", "pause-with-suspend"),
+)
+def test_scheduling_delays_during_suspend_check(monkeypatch: pytest.MonkeyPatch, pauses: tuple[float, ...], suspend: float, error: str | None) -> None:
+    uptime = 10.0
+    suspended = 0.0
+    pending_pauses: Iterator[float] = iter(())
+
+    def read_boot(_clock_id: int) -> float:
+        nonlocal uptime
+        boot = uptime + suspended
+        uptime += next(pending_pauses, 0.0)
+        return boot
+
+    monkeypatch.setattr(clock_module, "time", Mock(monotonic=lambda: uptime, clock_gettime=read_boot))
+    monkeypatch.setattr(_nts, "monotonic", lambda: uptime)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH, _EPOCH, uptime, uptime)]))
+    clock = TrustedTime(_SOURCES[:1])
+    asyncio.run(clock.synchronize())
+
+    suspended = suspend
+    pending_pauses = iter(pauses)
+    if error is None:
+        assert clock.now() == _UTC + timedelta(seconds=sum(pauses))
+    else:
+        with pytest.raises(TrustedTimeError, match=error):
+            clock.now()
+        suspended = 0.0
+        pending_pauses = iter(())
+        with pytest.raises(TrustedTimeError, match=error):
+            clock.bounds()
+
+
 def test_suspend_invalidates_even_without_readers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
     monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH - 1, _EPOCH + 1, 10, 10)]))
-    monkeypatch.setattr(clock_module, "_boot_offset", lambda: 0.0)
+    monkeypatch.setattr(clock_module, "_boot_offset", lambda: (0.0, 0.0))
     clock = TrustedTime(_SOURCES[:1])
 
     async def check_suspend() -> None:
         await clock.synchronize()
-        monkeypatch.setattr(clock_module, "_boot_offset", lambda: 2.0)
+        monkeypatch.setattr(clock_module, "_boot_offset", lambda: (2.0, 2.0))
         with pytest.raises(TrustedTimeError, match="suspend"):
             await asyncio.wait_for(clock.run(), timeout=2)
 
     asyncio.run(check_suspend())
+
+
+def test_suspend_during_clock_measurement_is_detected_on_the_same_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    boot_time = Mock(return_value=10.0)
+    monkeypatch.setattr(clock_module, "time", Mock(monotonic=lambda: 10.0, clock_gettime=boot_time))
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
+    monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=[(_EPOCH, _EPOCH, 10.0, 10.0)]))
+    clock = TrustedTime(_SOURCES[:1])
+    asyncio.run(clock.synchronize())
+
+    # The system suspends after the first clock read. MONOTONIC stays at 10.
+    boot_time.side_effect = (10.0, 12.0, 12.0, 12.0)
+    with pytest.raises(TrustedTimeError, match="System suspend"):
+        clock.now()
 
 
 def test_nts_reads_fragmented_key_response() -> None:
@@ -220,13 +284,26 @@ def test_ntp_timestamp_unfolds_across_2036_rollover() -> None:
     assert _nts._timestamp(after, 0, rollover) == rollover + 0.5
 
 
-@pytest.mark.parametrize("failure", [None, "tag", "uid", "validity"])
-def test_nts_authenticates_reply_and_checks_request_and_certificate_dates(failure: str | None) -> None:
+@pytest.mark.parametrize(
+    ("flags", "failure"),
+    [
+        (0x24, None),
+        (0x64, None),  # Positive leap second announced.
+        (0xA4, None),  # Negative leap second announced.
+        (0xE4, "header"),  # Unsynchronized.
+        (0x1C, "header"),  # NTPv3.
+        (0x23, "header"),  # Client mode.
+        (0x24, "tag"),
+        (0x24, "uid"),
+        (0x24, "validity"),
+    ],
+)
+def test_nts_authenticates_reply_and_checks_request_and_certificate_dates(flags: int, failure: str | None) -> None:
     aead = pytest.importorskip("cryptography.hazmat.primitives.ciphers.aead")
     errors = pytest.importorskip("cryptography.exceptions")
     key, uid, origin, nonce = bytes(32), b"i" * 32, b"o" * 8, bytes(16)
     seconds = int(_EPOCH) + 2_208_988_800
-    header = b"\x24\x01" + bytes(22) + origin + struct.pack("!IIII", seconds, 0, seconds, 0)
+    header = bytes((flags, 1)) + bytes(22) + origin + struct.pack("!IIII", seconds, 0, seconds, 0)
     prefix = header + _nts._extension(0x0104, uid)
     ciphertext = aead.AESSIV(key).encrypt(_nts._extension(0x0204, bytes(96)), [prefix, nonce])
     packet = prefix + _nts._extension(0x0404, struct.pack("!HH", len(nonce), len(ciphertext)) + nonce + ciphertext)
@@ -234,6 +311,9 @@ def test_nts_authenticates_reply_and_checks_request_and_certificate_dates(failur
 
     if failure is None:
         assert _nts._response(packet, key, uid, origin, validity) == (_EPOCH, _EPOCH, 0.001)
+    elif failure == "header":
+        with pytest.raises(ValueError, match="Wrong NTP"):
+            _nts._response(packet, key, uid, origin, validity)
     elif failure == "tag":
         tampered = packet[:-1] + bytes([packet[-1] ^ 1])
         with pytest.raises(errors.InvalidTag):
@@ -246,15 +326,35 @@ def test_nts_authenticates_reply_and_checks_request_and_certificate_dates(failur
             _nts._response(packet, key, uid, origin, (_EPOCH + 1, _EPOCH + 2))
 
 
+@pytest.mark.parametrize("valid_reply_in_time", [True, False])
+def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.MonkeyPatch, valid_reply_in_time: bool) -> None:
+    errors = pytest.importorskip("cryptography.exceptions")
+    udp = Mock(spec=socket.socket)
+    udp.recv.side_effect = [b"unrelated", b"unverifiable", b"valid"]
+    validate = Mock(side_effect=[ValueError("Wrong request identifier"), errors.InvalidTag(), (_EPOCH, _EPOCH, 0.001)])
+    monkeypatch.setattr(_nts, "_response", validate)
+    monkeypatch.setattr(_nts, "monotonic", lambda: udp.recv.call_count * 0.5)
+
+    if valid_reply_in_time:
+        assert _nts._receive_response(udp, 2.0, bytes(32), bytes(32), bytes(8), (_EPOCH - 1, _EPOCH + 1)) == (_EPOCH, _EPOCH, 0.001, 1.5)
+        assert udp.recv.call_count == validate.call_count == 3
+    else:
+        with pytest.raises(TimeoutError):
+            _nts._receive_response(udp, 1.0, bytes(32), bytes(32), bytes(8), (_EPOCH - 1, _EPOCH + 1))
+        assert udp.recv.call_count == 2
+
+
 @pytest.mark.parametrize(
-    ("host", "protocol", "error"),
+    ("host", "protocol", "cert_days", "refresh_days", "error"),
     [
-        ("one.example", ssl.TLSVersion.TLSv1_3, "Complete TLS exchange"),
-        ("two.example", ssl.TLSVersion.TLSv1_3, "VerificationError"),
-        ("one.example", ssl.TLSVersion.TLSv1_2, "protocol version"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "Complete TLS exchange"),
+        ("two.example", ssl.TLSVersion.TLSv1_3, 0, None, "VerificationError"),
+        ("one.example", ssl.TLSVersion.TLSv1_2, 0, None, "protocol version"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 10, 10, "Complete TLS exchange"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, 10, "certificate verify failed"),
     ],
 )
-def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str, protocol: ssl.TLSVersion, error: str) -> None:
+def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, host: str, protocol: ssl.TLSVersion, cert_days: int, refresh_days: int | None, error: str) -> None:
     pytest.importorskip("OpenSSL", minversion="26.4.0")
     pytest.importorskip("cryptography", minversion="49.0.0")
     x509 = pytest.importorskip("cryptography.x509")
@@ -266,7 +366,8 @@ def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypat
     ca_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Test CA")])
     leaf_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "one.example")])
     now = datetime.now(UTC)
-    builder = x509.CertificateBuilder().issuer_name(ca_name).not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+    cert_date = now + timedelta(days=cert_days)
+    builder = x509.CertificateBuilder().issuer_name(ca_name).not_valid_before(cert_date - timedelta(days=1)).not_valid_after(cert_date + timedelta(days=1))
     ca = (
         builder.subject_name(ca_name)
         .public_key(ca_key.public_key())
@@ -291,14 +392,19 @@ def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypat
     leaf_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
     key_path.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_path))
-    stop_before_udp = Mock(side_effect=ValueError("Complete TLS exchange"))
-    monkeypatch.setattr(_nts, "_request", stop_before_udp)
+    clock = TrustedTime((host,))
+    if refresh_days is not None:
+        # Establish the trusted UTC that the refresh must use even if the OS clock disagrees.
+        trusted = (now + timedelta(days=refresh_days)).timestamp()
+        anchor = _nts.monotonic()
+        with monkeypatch.context() as startup:
+            startup.setattr(_nts, "collect", AsyncMock(return_value=[(trusted, trusted, anchor, anchor)]))
+            asyncio.run(clock.synchronize())
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = protocol
     context.set_alpn_protocols(["ntske/1"])
     context.load_cert_chain(leaf_path, key_path)
-    connect = socket.create_connection
     with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -319,15 +425,29 @@ def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypat
                 return False
             return True
 
-        def connect_to_listener(_address: tuple[str, int], timeout: float) -> socket.socket:
-            return connect(address, timeout)
+        # Exercise the real isolated worker and stop immediately after the TLS exchange.
+        worker = tmp_path / "loopback_worker.py"
+        worker.write_text(
+            dedent(f"""\
+            import runpy
+            import socket
+            from unittest.mock import patch
 
+            connect = socket.create_connection
+            def loopback(_address, timeout):
+                return connect({address!r}, timeout)
+
+            with patch("socket.create_connection", loopback), patch("cryptography.hazmat.primitives.ciphers.aead.AESSIV", side_effect=ValueError("Complete TLS exchange")):
+                runpy.run_path({str(_nts._WORKER)!r}, run_name="__main__")
+            """),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(_nts, "_WORKER", worker)
         server = pool.submit(serve)
-        monkeypatch.setattr(socket, "create_connection", connect_to_listener)
-        _nts._run_worker(_nts.monotonic() + 3.0, [host])
+        with pytest.raises(TrustedTimeError, match="No trusted time quorum"):
+            asyncio.run(clock.synchronize())
         assert server.result(timeout=4.0) is (error == "Complete TLS exchange")
-    assert error in capsys.readouterr().out
-    assert stop_before_udp.call_count == int(error == "Complete TLS exchange")
+    assert error in caplog.text
 
 
 def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -362,7 +482,7 @@ def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Pa
 
         globals_["import_module"] = modules.__getitem__
         globals_["_query"] = query
-        run_worker(float(sys.argv[1]), sys.argv[2:])
+        run_worker(float(sys.argv[1]), sys.argv[3:])
         """),
         encoding="utf-8",
     )
@@ -464,6 +584,7 @@ def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkey
     identity = tmp_path / ".ssh" / "8472backup-server"
     creation = f"Server SSH key pair created private_key={identity} public_key={identity.with_suffix('.pub')} comment=8472backup-server@{socket.getfqdn()}"
     assert caplog.record_tuples == [
+        ("p8472backup", logging.INFO, "Starting server"),
         *([] if dev else [("p8472backup", logging.INFO, creation)]),
         ("p8472backup", logging.INFO, message),
         ("p8472backup", logging.ERROR, "Server stopped: Trusted time refresh failed"),

@@ -61,13 +61,14 @@ def source_host(source: str) -> str:
     raise ValueError("Trusted time sources must be NTS hostnames or IP addresses")
 
 
-async def collect(sources: tuple[str, ...], timeout: float) -> list[Sample]:
+async def collect(sources: tuple[str, ...], timeout: float, verification_time: datetime | None = None) -> list[Sample]:
+    """Collect NTS samples using the existing trusted UTC for refresh certificates."""
     from p8472backup.common.log import Log
 
     Log.info("Getting trusted time with NTS")
     started = monotonic()
     deadline = started + timeout
-    command = (sys.executable, "-I", str(_WORKER), str(deadline), *sources)
+    command = (sys.executable, "-I", str(_WORKER), str(deadline), verification_time.isoformat() if verification_time is not None else "", *sources)
     worker = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     reply = asyncio.create_task(worker.communicate())
     try:
@@ -196,6 +197,7 @@ def _timestamp(data: bytes, offset: int, era_hint: float) -> float:
 
 
 def _response(packet: bytes, key: bytes, uid: bytes, origin: bytes, validity: tuple[float, float]) -> tuple[float, float, float]:
+    """Authenticate the reply and read timestamps from a synchronized NTPv4 server."""
     aead = import_module("cryptography.hazmat.primitives.ciphers.aead")
     if len(packet) < _NTP_HEADER_SIZE:
         raise ValueError("Short NTP response")
@@ -220,8 +222,10 @@ def _response(packet: bytes, key: bytes, uid: bytes, origin: bytes, validity: tu
     cookies = [value for kind, value, _ in encrypted if kind == _COOKIE]
     if len(cookies) != 1 or not cookies[0] or any(kind in (_UNIQUE_ID, _PLACEHOLDER, _AUTHENTICATOR) for kind, _, _ in encrypted):
         raise ValueError("Invalid authenticated NTS response fields")
-    if packet[24:32] != origin or packet[0] != 0x24 or not 1 <= packet[1] <= 15:
-        raise ValueError("Wrong NTP origin, mode, leap state or stratum")
+    leap_indicator = packet[0] >> 6  # 1 and 2 announce a leap second. Only 3 means unsynchronized.
+    version_and_mode = packet[0] & 0x3F
+    if packet[24:32] != origin or version_and_mode != 0x24 or leap_indicator == 3 or not 1 <= packet[1] <= 15:
+        raise ValueError("Wrong NTP origin, version, mode, leap state or stratum")
 
     earliest, latest = validity
     era_hint = (earliest + latest) / 2  # The authenticated leaf certificate gives the date range needed to unfold the NTP era.
@@ -234,7 +238,22 @@ def _response(packet: bytes, key: bytes, uid: bytes, origin: bytes, validity: tu
     return server_receive, server_transmit, uncertainty
 
 
-def _query(host: str, deadline: float, context: object, trust_store: object) -> Sample:
+def _receive_response(udp: socket.socket, deadline: float, key: bytes, uid: bytes, origin: bytes, validity: tuple[float, float]) -> tuple[float, float, float, float]:
+    """Wait for a valid reply to the outstanding request within its original deadline."""
+    crypto_errors = import_module("cryptography.exceptions")
+    while True:
+        udp.settimeout(_remaining(deadline))
+        packet = udp.recv(65_536)
+        received = monotonic()
+        try:
+            server_receive, server_transmit, uncertainty = _response(packet, key, uid, origin, validity)
+        except ValueError, crypto_errors.InvalidTag:
+            continue
+        return server_receive, server_transmit, uncertainty, received
+
+
+def _query(host: str, deadline: float, context: object, trust_store: object, verification_time: datetime | None = None) -> Sample:
+    """Authenticate one source and return its UTC interval at receipt."""
     tls = import_module("OpenSSL.SSL")
     x509 = import_module("cryptography.x509")
     verification = import_module("cryptography.x509.verification")
@@ -256,7 +275,10 @@ def _query(host: str, deadline: float, context: object, trust_store: object) -> 
         chain = connection.get_peer_cert_chain(as_cryptography=True)
         if not chain:
             raise ValueError("Missing NTS-KE TLS certificate")
-        verification.PolicyBuilder().store(trust_store).build_server_verifier(subject).verify(chain[0], chain[1:])
+        policy = verification.PolicyBuilder().store(trust_store)
+        if verification_time is not None:
+            policy = policy.time(verification_time)
+        policy.build_server_verifier(subject).verify(chain[0], chain[1:])
         validity = (cast(datetime, chain[0].not_valid_before_utc).timestamp(), cast(datetime, chain[0].not_valid_after_utc).timestamp())
         if validity[1] - validity[0] >= _NTP_ERA:
             raise ValueError("TLS certificate validity does not identify a unique NTP era")
@@ -289,10 +311,7 @@ def _query(host: str, deadline: float, context: object, trust_store: object) -> 
         udp.connect(address)
         sent = monotonic()
         udp.send(request)
-        udp.settimeout(_remaining(deadline))
-        packet = udp.recv(65_536)
-        received = monotonic()
-    server_receive, server_transmit, uncertainty = _response(packet, s2c, uid, origin, validity)
+        server_receive, server_transmit, uncertainty, received = _receive_response(udp, deadline, s2c, uid, origin, validity)
     lower = server_transmit - uncertainty
     upper = server_receive + (received - sent) * (1 + DRIFT_PER_SECOND) + uncertainty
     if lower > upper:
@@ -302,7 +321,8 @@ def _query(host: str, deadline: float, context: object, trust_store: object) -> 
     return lower, upper, sent, received
 
 
-def _run_worker(deadline: float, sources: list[str]) -> None:
+def _run_worker(deadline: float, sources: list[str], verification_time: datetime | None = None) -> None:
+    """Check all sources with the same certificate verification time during a refresh."""
     tls = import_module("OpenSSL.SSL")
     x509 = import_module("cryptography.x509")
     crypto_errors = import_module("cryptography.exceptions")
@@ -311,11 +331,16 @@ def _run_worker(deadline: float, sources: list[str]) -> None:
     context.set_min_proto_version(tls.TLS1_3_VERSION)
     context.set_verify(tls.VERIFY_PEER)
     context.set_default_verify_paths()
+    if verification_time is not None:
+        store = context.get_cert_store()
+        if store is None:
+            raise RuntimeError("NTS-KE TLS context has no certificate store")
+        store.set_time(verification_time)
     context.set_alpn_protos([_NTS_ALPN])
     roots = ssl.create_default_context().get_ca_certs(binary_form=True)
     trust_store = verification.Store([x509.load_der_x509_certificate(root) for root in roots])
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        queries = {pool.submit(_query, source, deadline, context, trust_store): index for index, source in enumerate(sources)}
+        queries = {pool.submit(_query, source, deadline, context, trust_store, verification_time): index for index, source in enumerate(sources)}
         for query in as_completed(queries):
             index = queries[query]
             try:
@@ -328,6 +353,6 @@ def _run_worker(deadline: float, sources: list[str]) -> None:
 
 if __name__ == "__main__":
     try:
-        _run_worker(float(sys.argv[1]), sys.argv[2:])
+        _run_worker(float(sys.argv[1]), sys.argv[3:], datetime.fromisoformat(sys.argv[2]) if sys.argv[2] else None)
     except ImportError as error:
         raise SystemExit("NTS requires Debian python3-cryptography and python3-openssl") from error
