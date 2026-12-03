@@ -191,14 +191,23 @@ class RepositoryService:
         pin_known_host(ssh_directory() / "known_hosts", (alias,), key)
         Log.info("Client SSH host key pinned client_id=%s", repository.client_id)
 
-    def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None) -> None:
-        """Register a set using the repository and lock from locked_repository()."""
+    def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None, resume: bool = False) -> UUID:
+        """Register a set or confirm a matching named registration under the held lock."""
         if not isinstance(backup_set_id, UUID) or not isinstance(key_id, UUID):
             raise ValueError("Backup set and key domain IDs must be UUIDs")
 
         lock.require_held_for(repository.path / _METADATA_NAME)
         if repository.deleted:
             raise ValueError(f"Repository is deleted: {repository.client_id}")
+        if resume and name is not None:
+            matches = [backup_set for backup_set in repository.backup_sets.values() if backup_set.name == name and not backup_set.deleted]
+            if matches:
+                if len(matches) != 1 or matches[0].key_id != key_id:
+                    raise FileExistsError("Backup set name conflicts with the existing registration.")
+                registered_id = matches[0].backup_set_id
+                sync_directory(repository.path)
+                Log.info("Backup set registration confirmed client_id=%s backup_set_id=%s", repository.client_id, registered_id)
+                return registered_id
         if backup_set_id in repository.backup_sets:
             raise FileExistsError("Backup set already exists.")
 
@@ -218,6 +227,7 @@ class RepositoryService:
         self._create_backup_set_storage(repository, (new_set,), lock, existing_key_ids=existing_key_ids)
         self._write_metadata(replace(repository, backup_sets={**repository.backup_sets, backup_set_id: new_set}), lock)
         Log.info("Backup set registered client_id=%s backup_set_id=%s", repository.client_id, backup_set_id)
+        return backup_set_id
 
     def save_prune_rule(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, prune_rule: str, *, temporary_prefix: str | None = None) -> None:
         """Durably save the rule validated at backup admission."""

@@ -11,13 +11,13 @@ from secrets import randbits
 from shutil import which
 from uuid import UUID
 
-from p8472backup.client.config import backup_set_files, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
+from p8472backup.client.config import backup_set_files, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
-from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ADD_SET_BYTES, MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_VERSION_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, FrameHeader, InitSubAction
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
@@ -43,18 +43,20 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
+    dev_options = argparse.ArgumentParser(add_help=False)
+    dev_options.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     commands.add_parser("version", parents=[server_options], help="Show the server version")
-    init = commands.add_parser("init", help="Initialize a backup repository")
+    init = commands.add_parser("init", parents=[dev_options], help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
-    init.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
     init.add_argument("--skip-confirmation", action="store_true", help="Omit the state backup notice and confirmation")
-    set_mode = commands.add_parser("set-mode", parents=[server_options], help="Change the backup mode for a registered server")
+    set_mode = commands.add_parser("set-mode", parents=[server_options, dev_options], help="Change the backup mode for a registered server")
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
-    set_mode.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
+    add_set = commands.add_parser("add-set", parents=[server_options, dev_options], help="Register a backup set")
+    add_set.add_argument("name", help="Backup-set config name (without .toml)")
     args = parser.parse_args(argv)
 
     try:
@@ -64,10 +66,12 @@ def main(argv: list[str] | None = None) -> None:
                 _run_init(args)
             case "set-mode":
                 _run_set_mode(args)
+            case "add-set":
+                _run_add_set(args)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
-        operation = {"init": "Init", "set-mode": "Set-mode"}.get(args.command, "Version request")
+        operation = {"init": "Init", "set-mode": "Set-mode", "add-set": "Add-set"}.get(args.command, "Version request")
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
@@ -131,16 +135,55 @@ def _run_set_mode(args: argparse.Namespace) -> None:
         if state.mode == args.mode:
             print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
             return
-        ssh_config = None if args.dev else ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
-        asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server, ssh_config=ssh_config))
+        command = None if args.dev else _ssh_command_for_state(state, server=args.server)
+        asyncio.run(_set_server_mode(state, args.mode, command))
         write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
+
+
+def _run_add_set(args: argparse.Namespace) -> None:
+    name = args.name
+    with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
+        directory = find_config_dir()
+        if directory is None:
+            raise ValueError("No client configuration directory found")
+        set_config = backup_set_files(directory).get(name)
+        if set_config is None:
+            raise ValueError(f"Unknown backup set: {name}")
+        load_backup_set(set_config, server=state.fqdn or state.ip)
+        if name in state.backup_sets:
+            return
+
+        request = {"name": name, "key_id": str(state.default_key_id)}
+        command = None
+        if args.dev:
+            request["client_id"] = str(state.client_id)
+        else:
+            command = _ssh_command_for_state(state, directory=directory)
+
+        payload = dumps(request).encode("utf-8")
+        if len(payload) > MAX_ADD_SET_BYTES:
+            raise ValueError("Add-set request exceeds the maximum size")
+        response = asyncio.run(_exchange(Action.ADD_SET, UUID_BYTES, payload=payload, command=command))
+        if len(response) != UUID_BYTES:
+            raise ValueError("Invalid add-set response")
+        set_id = UUID(bytes=response)
+        if set_id in state.backup_sets.values():
+            raise InconsistentStateError("The server returned a backup set ID already in the client state")
+        updated_state = replace(state, backup_sets={**state.backup_sets, name: set_id})
+        write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
 
 
 def _run_version(args: argparse.Namespace) -> None:
     with locked_client_state(args.server, dev=False) as (_, state, _):
-        ssh_config = ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
-        command = registered_ssh_command(state, ssh_config=ssh_config)
+        command = _ssh_command_for_state(state)
     print(asyncio.run(_server_version(command)))
+
+
+def _ssh_command_for_state(state: ClientState, *, directory: Path | None = None, server: str | None = None) -> list[str]:
+    if directory is None:
+        directory = find_config_dir()
+    ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+    return registered_ssh_command(state, server=server, ssh_config=ssh_config)
 
 
 def _choose_ssh_config() -> Path | None:
@@ -200,10 +243,9 @@ async def _install_server_pull_key(state: ClientState, command: list[str] | None
     install_pull_key(state.fqdn or state.ip, key)
 
 
-async def _set_server_mode(state: ClientState, mode: BackupMode, *, dev: bool, server: str | None, ssh_config: Path | None = None) -> None:
-    command = None if dev else registered_ssh_command(state, server=server, ssh_config=ssh_config)
+async def _set_server_mode(state: ClientState, mode: BackupMode, command: list[str] | None) -> None:
     request: dict[str, str] = {"mode": mode}
-    if dev:
+    if command is None:
         request["client_id"] = str(state.client_id)
     elif mode == BackupMode.PULL:
         request["client_host_key"] = local_host_public_key().decode("ascii")
@@ -236,10 +278,10 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 await writer.drain()
                 writer.close()
                 response = await FrameHeader.read_from(reader)
-                failed_init = action == Action.INIT and response.sub_action == InitSubAction.ERROR
-                response_limit = MAX_ERROR_BYTES if failed_init else max_response
-                expected_sub_action = InitSubAction.ERROR if failed_init else sub_action
-                if response != replace(request, sub_action=expected_sub_action, payload_length=response.payload_length) or response.payload_length > response_limit:
+                failed_request = response.sub_action == ERROR_SUB_ACTION
+                response_limit = MAX_ERROR_BYTES if failed_request else max_response
+                expected = replace(request, sub_action=ERROR_SUB_ACTION if failed_request else sub_action, payload_length=response.payload_length)
+                if response != expected or response.payload_length > response_limit:
                     raise ValueError(f"Invalid {action.name.lower()} response header")
                 if action == Action.VERSION and response.payload_length == 0:
                     raise ValueError(f"Invalid {action.name.lower()} response header")
@@ -254,10 +296,10 @@ async def _exchange(action: Action, max_response: int, *, payload: bytes = b"", 
                 raise ValueError(f"Unexpected data after {action.name.lower()} response")
             if await process.wait() != 0:
                 raise SystemExit(1)
-            if failed_init or (action == Action.INIT and sub_action == InitSubAction.REGISTER and result):
+            if failed_request or (action == Action.INIT and sub_action == InitSubAction.REGISTER and result):
                 error = result.decode("utf-8")
                 if not error.isprintable():
-                    raise ValueError("Invalid init error response")
+                    raise ValueError(f"Invalid {action.name.lower()} error response")
                 raise ValueError(error)
             return result
     finally:

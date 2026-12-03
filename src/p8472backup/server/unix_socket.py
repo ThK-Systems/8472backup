@@ -15,7 +15,7 @@ from fcntl import LOCK_EX, LOCK_NB, flock
 from ipaddress import ip_address
 from pathlib import Path
 from typing import TYPE_CHECKING
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
@@ -140,6 +140,7 @@ async def _handle_connection(
         if request.protocol_version != header.PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 
+        repository_access = authenticated_id is None if dev else authenticated_id is not None
         response_sub_action = request.sub_action
         match request.action:
             case header.Action.VERSION:
@@ -154,7 +155,7 @@ async def _handle_connection(
             case header.Action.INIT if request.sub_action == header.InitSubAction.REGISTER:
                 if not 0 < request.payload_length <= header.MAX_INIT_BYTES:
                     raise ValueError("Invalid init request header")
-                if (dev and authenticated_id is not None) or (not dev and authenticated_id is None):
+                if not repository_access:
                     Log.warning("Repository initialization denied request_id=%d", request.request_id)
                     payload = b"Repository initialization is not authorized on this connection"
                 elif facade is None:
@@ -192,7 +193,7 @@ async def _handle_connection(
             case header.Action.SET_MODE:
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_MODE_BYTES:
                     raise ValueError("Invalid set-mode request header")
-                if (dev and authenticated_id is not None) or (not dev and authenticated_id is None):
+                if not repository_access:
                     Log.warning("Backup mode change denied request_id=%d", request.request_id)
                     payload = b"Changing the backup mode is not authorized on this connection"
                 elif facade is None:
@@ -202,6 +203,20 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     payload = await asyncio.to_thread(_set_mode, facade, data, authenticated_id)
+            case header.Action.ADD_SET:
+                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_ADD_SET_BYTES:
+                    raise ValueError("Invalid add-set request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if not repository_access:
+                    Log.warning("Backup set registration denied request_id=%d", request.request_id)
+                    payload = b"Adding a backup set is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Backup set registration requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    async with asyncio.timeout(10):
+                        data = await reader.readexactly(request.payload_length)
+                    response_sub_action, payload = await asyncio.to_thread(_add_set, facade, data, authenticated_id)
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         writer.write(replace(request, sub_action=response_sub_action, payload_length=len(payload)).to_bytes() + payload)
@@ -294,3 +309,34 @@ def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID | Non
         Log.warning("Set-mode request failed reason=%s detail=%.256r", type(error).__name__, str(error))
         return b"Backup mode change failed"
     return b""
+
+
+def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> tuple[int, bytes]:
+    from p8472backup.server.json_file import is_json_object
+
+    try:
+        request: object = json.loads(payload.decode("utf-8"))
+        fields = {"name", "key_id"} if authenticated_id is not None else {"name", "key_id", "client_id"}
+        if not is_json_object(request) or set(request) != fields:
+            raise ValueError("Invalid add-set request fields")
+        name, raw_key_id = request["name"], request["key_id"]
+        if not isinstance(name, str) or not isinstance(raw_key_id, str):
+            raise ValueError("Invalid backup set name or key domain ID")
+        key_id = UUID(raw_key_id)
+        client_id = authenticated_id
+        if client_id is None:
+            raw_client_id = request["client_id"]
+            if not isinstance(raw_client_id, str):
+                raise ValueError("Invalid development client ID")
+            client_id = UUID(raw_client_id)
+    except (ValueError, RecursionError) as error:
+        Log.warning("Add-set request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
+        return header.ERROR_SUB_ACTION, b"Invalid add-set request"
+
+    try:
+        set_id = facade.add_backup_set(client_id, uuid4(), key_id, name=name, resume=True)
+    except FileExistsError:
+        return header.ERROR_SUB_ACTION, b"Backup set name conflicts with the existing registration"
+    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+        return header.ERROR_SUB_ACTION, b"Backup set registration failed"
+    return header.NO_SUB_ACTION, set_id.bytes

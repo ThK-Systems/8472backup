@@ -10,7 +10,7 @@ from uuid import uuid4
 
 import pytest
 
-from p8472backup.protocol.header import CLIENT_ID_BYTES, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
 
@@ -100,18 +100,26 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, au
 
 
 @pytest.mark.parametrize(
-    ("authenticated", "payload", "error"),
+    ("action", "authenticated", "payload", "response_sub_action", "error"),
     [
-        (False, b'{"mode":"push"}', b"Changing the backup mode is not authorized on this connection"),
-        (True, b'{"mode":"push","client_id":"00000000-0000-0000-0000-000000000001"}', b"Backup mode change failed"),
-        (True, b'{"mode":"pull"}', b"Backup mode change failed"),
+        (Action.SET_MODE, False, b'{"mode":"push"}', 0, b"Changing the backup mode is not authorized on this connection"),
+        (Action.SET_MODE, True, b'{"mode":"push","client_id":"00000000-0000-0000-0000-000000000001"}', 0, b"Backup mode change failed"),
+        (Action.SET_MODE, True, b'{"mode":"pull"}', 0, b"Backup mode change failed"),
+        (Action.ADD_SET, False, b"{}", ERROR_SUB_ACTION, b"Adding a backup set is not authorized on this connection"),
+        (
+            Action.ADD_SET,
+            True,
+            b'{"name":"second","key_id":"00000000-0000-0000-0000-000000000001","client_id":"00000000-0000-0000-0000-000000000002"}',
+            ERROR_SUB_ACTION,
+            b"Invalid add-set request",
+        ),
     ],
 )
-def test_set_mode_checks_authorization_and_pull_host_key(tmp_path: Path, authenticated: bool, payload: bytes, error: bytes) -> None:
+def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Path, action: Action, authenticated: bool, payload: bytes, response_sub_action: int, error: bytes) -> None:
     path = tmp_path / "server.sock"
     facade = Mock(spec=ServerFacade)
     identify = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
-    request = FrameHeader(PROTOCOL_VERSION, Action.SET_MODE, 0, 42, len(payload))
+    request = FrameHeader(PROTOCOL_VERSION, action, 0, 42, len(payload))
 
     async def check() -> None:
         async with open_unix_socket(path, facade=facade):
@@ -122,7 +130,7 @@ def test_set_mode_checks_authorization_and_pull_host_key(tmp_path: Path, authent
                 writer.write(request.to_bytes() + payload)
                 await writer.drain()
                 response = await asyncio.wait_for(FrameHeader.read_from(reader), timeout=2)
-                assert response == FrameHeader(PROTOCOL_VERSION, Action.SET_MODE, 0, 42, len(error))
+                assert response == FrameHeader(PROTOCOL_VERSION, action, response_sub_action, 42, len(error))
                 assert await asyncio.wait_for(reader.readexactly(response.payload_length), timeout=2) == error
             finally:
                 writer.close()
@@ -130,6 +138,7 @@ def test_set_mode_checks_authorization_and_pull_host_key(tmp_path: Path, authent
 
     asyncio.run(check())
     facade.set_mode.assert_not_called()
+    facade.add_backup_set.assert_not_called()
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

@@ -69,6 +69,8 @@ Use a common framed binary request/response protocol for client/server operation
 
 Action `3` is `SET_MODE` and uses sub-action `0`. The client sends a UTF-8 JSON object with `mode`. A pull request over SSH also carries `client_host_key`. The server uses the connector's authenticated client UUID. A local development request carries `client_id` and `mode`. The reply echoes the frame identifiers and carries an empty payload on success or a UTF-8 error message on failure.
 
+`8472backup add-set <name> [--server <fqdn-or-ip>]` validates the named backup-set TOML and uses the selected client's default key domain. Action `4` (`ADD_SET`) with sub-action `0` sends a UTF-8 JSON object containing `name` and `key_id`. Local development requests also carry `client_id`. The successful reply contains the 16-byte set UUID. An error reply uses sub-action `3` and contains a UTF-8 error message. A retry matches a single active set by name and key domain under the repository lock and returns its existing UUID. The client updates its state after receiving that UUID. Retention is sent with the backup.
+
 On the local Unix socket, an authenticated connector prefixes the request with action `2` (`INIT`), sub-action `1` (`IDENTIFY`), and request ID `0`. The payload starts with the 16-byte client UUID. When OpenSSH supplies `SSH_CONNECTION`, the connector appends its client IP as 4 packed bytes for IPv4 or 16 for IPv6. The server logs that address as `client_ip` with the request. Authorization uses the authenticated client UUID.
 
 - Version the protocol and negotiate supported capabilities.

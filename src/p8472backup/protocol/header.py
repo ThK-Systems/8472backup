@@ -9,12 +9,15 @@ from typing import Self
 
 PROTOCOL_VERSION = 1
 NO_SUB_ACTION = 0
+ERROR_SUB_ACTION = 3
 MAX_VERSION_BYTES = 256
 MAX_INIT_BYTES = 64 * 1024
 MAX_PUBLIC_KEY_BYTES = 8192
 MAX_SET_MODE_BYTES = MAX_PUBLIC_KEY_BYTES + 128
+MAX_ADD_SET_BYTES = 4096
 MAX_ERROR_BYTES = 256
-CLIENT_ID_BYTES = 16
+UUID_BYTES = 16
+CLIENT_ID_BYTES = UUID_BYTES
 _HEADER = Struct("!HHHIQ")
 
 
@@ -24,6 +27,7 @@ class Action(IntEnum):
     VERSION = 1
     INIT = 2
     SET_MODE = 3
+    ADD_SET = 4
 
 
 class InitSubAction(IntEnum):
@@ -32,7 +36,7 @@ class InitSubAction(IntEnum):
     REGISTER = NO_SUB_ACTION
     IDENTIFY = 1
     PULL_KEY = 2
-    ERROR = 3
+    ERROR = ERROR_SUB_ACTION
 
 
 @dataclass(frozen=True)

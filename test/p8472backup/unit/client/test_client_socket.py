@@ -7,6 +7,7 @@ import sys
 import tomllib
 from base64 import b64encode
 from contextlib import suppress
+from dataclasses import replace
 from pathlib import Path
 from shutil import which
 from struct import pack
@@ -17,6 +18,7 @@ import pytest
 
 from p8472backup.client import main as client_main
 from p8472backup.client.state import BackupMode, ClientState
+from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, FrameHeader
 from p8472backup.server import main as server_main, metadata_recovery, unix_socket
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
@@ -106,6 +108,27 @@ def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment
         asyncio.run(check())
 
     assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
+
+
+def test_exchange_uses_error_status_regardless_of_action(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    error = b"Server version temporarily unavailable"
+
+    async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request = await FrameHeader.read_from(reader)
+        response = replace(request, sub_action=ERROR_SUB_ACTION, payload_length=len(error))
+        writer.write(response.to_bytes() + error)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    async def check() -> None:
+        async with await asyncio.start_unix_server(respond, path=tmp_path / "server.sock"):
+            command = [str(tmp_path / "8472backup-connector")]
+            with pytest.raises(ValueError, match=error.decode()):
+                await client_main._exchange(Action.VERSION, 1, command=command)
+
+    asyncio.run(check())
 
 
 def test_client_reports_unavailable_server_once(tmp_path: Path, version_environment: dict[str, str]) -> None:
@@ -276,6 +299,83 @@ def test_bare_init_is_denied_on_the_regular_socket(tmp_path: Path, init_environm
             assert not tuple(storage.iterdir())
 
     asyncio.run(check())
+
+
+def test_add_set_retries_after_losing_confirmation(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    state_root = Path(init_environment["HOME"]) / ".state" / "8472backup"
+    register = unix_socket._add_set
+
+    def register_without_reply(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> tuple[int, bytes]:
+        assert register(facade, payload, authenticated_id)[0] == 0
+        raise ConnectionResetError("Registration confirmation lost")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade, dev=True):
+            assert (await _run_client(init_environment, "init", "127.0.0.1", "--dev", "--sets", "first", "--skip-confirmation")) == (0, b"", b"")
+            (state_path,) = state_root.glob("*.toml")
+            original = state_path.read_bytes()
+            client_id = tomllib.loads(original.decode())["client"]["client_id"]
+            metadata = storage / client_id / "repository.json"
+
+            assert await _run_client(init_environment, "add-set", "missing", "--dev") == (1, b"", b"ERROR Add-set failed: Unknown backup set: missing\n")
+            with patch.object(unix_socket, "_add_set", register_without_reply):
+                status, stdout, stderr = await _run_client(init_environment, "add-set", "second", "--dev")
+            assert (status, stdout) == (1, b"")
+            assert stderr.startswith(b"ERROR Add-set failed:")
+            assert state_path.read_bytes() == original
+            committed = metadata.read_bytes()
+            (second_id,) = (set_id for set_id, entry in json.loads(committed)["backup_sets"].items() if entry["name"] == "second")
+
+            assert await _run_client(init_environment, "add-set", "second", "--dev") == (0, b"", b"")
+            assert metadata.read_bytes() == committed
+            saved = tomllib.loads(_check_repository(state_root, storage, BackupMode.PULL).decode())
+            assert saved["backup_sets"]["second"]["id"] == second_id
+            assert saved["key_domains"] == tomllib.loads(original.decode())["key_domains"]
+
+        final_state = state_path.read_bytes()
+        assert await _run_client(init_environment, "add-set", "second", "--dev") == (0, b"", b"")
+        assert state_path.read_bytes() == final_state
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("conflict", (False, True))
+def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture, conflict: bool) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    state_root = Path(version_environment["TEST_STATE_ROOT"])
+    (state_path,) = state_root.glob("*.toml")
+    original = state_path.read_bytes()
+    state = tomllib.loads(original.decode())
+    client_id = UUID(state["client"]["client_id"])
+    first = UUID(state["backup_sets"]["first"]["id"])
+    key_id = UUID(state["client"]["default_key_id"])
+    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
+    if conflict:
+        facade.add_backup_set(client_id, uuid4(), uuid4(), name="second")
+    metadata = storage / str(client_id) / "repository.json"
+    committed = metadata.read_bytes()
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            result = await _run_client(version_environment, "add-set", "second", "--server", "192.0.2.42")
+        if conflict:
+            assert result == (1, b"", b"ERROR Add-set failed: Backup set name conflicts with the existing registration\n")
+            assert state_path.read_bytes() == original
+            assert metadata.read_bytes() == committed
+        else:
+            assert result == (0, b"", b"")
+            saved = tomllib.loads(_check_repository(state_root, storage, BackupMode.PUSH).decode())
+            assert set(saved["backup_sets"]) == {"first", "second"}
+            assert any(message.startswith(f"Backup set registered client_id={client_id} backup_set_id=") for message in caplog.messages)
+
+    asyncio.run(check())
+    assert any("action=ADD_SET" in message and "client_ip=192.0.2.5" in message for message in caplog.messages)
 
 
 def test_dev_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, init_environment: dict[str, str]) -> None:
