@@ -2,22 +2,26 @@
 
 import asyncio
 import os
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import closing
 from hmac import digest
-from itertools import batched
+from itertools import islice
 from json import dumps
 from pathlib import Path
 from stat import S_ISREG
 from uuid import UUID
 
 from p8472backup.archive.objects import ObjectId
+from p8472backup.client.config import backup_batch_window
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.state import locked_client_state
 from p8472backup.common.retention import parse_newest
-from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, read_object_ids
-from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, Action, BackupSubAction
+from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, read_object_ids
+from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, Action, BackupSubAction, FrameHeader
+
+
+_ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
 
 
 class BackupOperations:
@@ -46,24 +50,53 @@ class BackupOperations:
                 os.close(fd)
 
     @staticmethod
-    async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str] | None = None) -> AsyncIterator[tuple[ObjectId, ...]]:
+    async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str] | None = None) -> AsyncGenerator[tuple[ObjectId, ...]]:
         """Start a backup connection and yield newly requested IDs for each batch."""
         if not id_key:
             raise ValueError("An object ID key is required")
         start = dumps({"backup_set_id": str(backup_set_id), "prune": prune, "auto_cleanup": auto_cleanup}).encode("utf-8")
         if len(start) > MAX_SET_REQUEST_BYTES:
             raise ValueError("Backup start request exceeds the maximum size")
+        window = min(backup_batch_window(set_file.parent), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
+        slots = asyncio.BoundedSemaphore(window)
+        pending: asyncio.Queue[tuple[FrameHeader, bytes] | None] = asyncio.Queue()
         async with ClientConnection.open(command) as connection:
             await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
-            with closing(BackupOperations.backup(set_file, server=server)) as chunks:
-                object_ids = (digest(id_key, chunk, "sha256") for _, chunk in chunks)
-                for batch in batched(object_ids, MAX_ANNOUNCED_OBJECTS):
-                    payload = b"".join(batch)
-                    response = await connection.request(Action.BACKUP, len(payload), payload=payload, sub_action=BackupSubAction.ANNOUNCE_OBJECTS)
+
+            async def send_batches() -> None:
+                """Fill free slots while the receiver reads replies."""
+                try:
+                    with closing(BackupOperations.backup(set_file, server=server)) as chunks:
+                        while True:
+                            await slots.acquire()
+                            batch: list[ObjectId] = []
+                            for _, chunk in islice(chunks, MAX_ANNOUNCED_OBJECTS):
+                                batch.append(digest(id_key, chunk, "sha256"))
+                                await asyncio.sleep(0)
+                            if not batch:
+                                slots.release()
+                                return
+                            payload = b"".join(batch)
+                            request = await connection.send_request(Action.BACKUP, payload=payload, sub_action=BackupSubAction.ANNOUNCE_OBJECTS)
+                            pending.put_nowait((request, payload))
+                finally:
+                    pending.put_nowait(None)
+
+            sender = asyncio.create_task(send_batches(), name="backup-announcements")
+            try:
+                while (announcement := await pending.get()) is not None:
+                    request, payload = announcement
+                    response = await connection.read_response(request, len(payload))
                     missing_ids = read_object_ids(response)
-                    if len(set(missing_ids)) != len(missing_ids) or not set(missing_ids).issubset(batch):
+                    requested = set(missing_ids)
+                    if len(requested) != len(missing_ids) or not requested.issubset(read_object_ids(payload)):
                         raise ValueError("Server requested invalid object IDs")
+                    slots.release()
                     yield missing_ids
+                await sender
+            finally:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
             await connection.finish(Action.BACKUP)
 
     @staticmethod

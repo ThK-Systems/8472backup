@@ -5,7 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client import config, main, repository_operations
-from p8472backup.client.config import load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client.config import backup_batch_window, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode
 from p8472backup.common.log import Log
@@ -104,7 +104,7 @@ def test_client_ssh_config_preserves_default_and_resolves_server_overrides(confi
     custom = config_dir / "custom ssh"
     custom.touch()
     saved = config_dir / "saved-client"
-    saved.write_text('[ssh]\nconfig = "~/default ssh"\n', encoding="utf-8")
+    saved.write_text('[ssh]\nconfig = "~/default ssh"\n\n[backup]\nmax_in_flight_batches = 4\n', encoding="utf-8")
     config = config_dir / "client.toml"
     config.symlink_to(saved)
 
@@ -112,12 +112,26 @@ def test_client_ssh_config_preserves_default_and_resolves_server_overrides(confi
     save_server_ssh_config(config_dir, None, "192.0.2.43", None)
 
     assert config.is_symlink()
+    assert backup_batch_window(config_dir) == 4
     assert ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42") == custom
     assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.42") == default
     assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.43") is None
     custom.unlink()
     with pytest.raises(ValueError, match="SSH config file does not exist"):
         ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42")
+
+
+def test_backup_batch_window_defaults_to_two(config_dir: Path) -> None:
+    assert backup_batch_window(config_dir) == 2
+    (config_dir / "client.toml").write_text("[ssh]\n", encoding="utf-8")
+    assert backup_batch_window(config_dir) == 2
+
+
+@pytest.mark.parametrize("value", ("0", "-1", "true", '"2"'))
+def test_backup_batch_window_rejects_non_positive_integers(config_dir: Path, value: str) -> None:
+    (config_dir / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="backup.max_in_flight_batches must be a positive integer"):
+        backup_batch_window(config_dir)
 
 
 @pytest.mark.parametrize("confirmation", ("Y", "y"))

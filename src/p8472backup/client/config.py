@@ -14,6 +14,7 @@ from p8472backup.common.log import Log
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
+_DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
 
 
 def find_config_dir() -> Path | None:
@@ -41,9 +42,15 @@ def ssh_config_for_server(directory: Path | None, fqdn: str | None, ip: str) -> 
     if directory is None:
         return None
     path = directory / "client.toml"
-    settings = _read_client_ssh(path)
+    settings = _read_client_config(path).get("ssh", {})
     selected = _ssh_config_for_server(settings, fqdn, ip)
     return ssh_config_path(selected, directory) if selected is not None else None
+
+
+def backup_batch_window(directory: Path) -> int:
+    """Return the configured number of outstanding backup announcements."""
+    settings = _read_client_config(directory / "client.toml").get("backup", {})
+    return cast("int", settings.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES))
 
 
 def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: Path | None) -> None:
@@ -52,7 +59,8 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
     directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         flock(directory_fd, LOCK_EX)
-        settings = _read_client_ssh(path)
+        client_config = _read_client_config(path)
+        settings = client_config.get("ssh", {})
         current = _ssh_config_for_server(settings, fqdn, ip)
         if (current is None and config is None) or (current is not None and config == ssh_config_path(current, directory, check=False)):
             return
@@ -65,6 +73,10 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
             lines.extend(("", f"[ssh.servers.{dumps(server, ensure_ascii=False)}]"))
             if "config" in override:
                 lines.append(f"config = {dumps(override['config'], ensure_ascii=False)}")
+        if (backup := client_config.get("backup")) is not None:
+            lines.extend(("", "[backup]"))
+            if "max_in_flight_batches" in backup:
+                lines.append(f"max_in_flight_batches = {backup['max_in_flight_batches']}")
         try:
             mode = stat.S_IMODE(path.stat().st_mode)
         except FileNotFoundError:
@@ -80,18 +92,26 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
         os.close(directory_fd)
 
 
-def _read_client_ssh(path: Path) -> dict[str, object]:
+def _read_client_config(path: Path) -> dict[str, dict[str, object]]:
     try:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
     except FileNotFoundError:
         return {}
-    if set(config) - {"ssh"}:
-        raise ValueError(f"{path} supports only the ssh table")
-    settings = config.get("ssh", {})
-    if not isinstance(settings, dict):
-        raise ValueError(f"{path}: ssh must be a table")
-    return settings
+    if set(config) - {"ssh", "backup"}:
+        raise ValueError(f"{path} supports only the ssh and backup tables")
+    sections: dict[str, dict[str, object]] = {}
+    for name, settings in config.items():
+        if not isinstance(settings, dict):
+            raise ValueError(f"{path}: {name} must be a table")
+        sections[name] = settings
+    if backup := sections.get("backup"):
+        if set(backup) != {"max_in_flight_batches"}:
+            raise ValueError(f"{path}: backup supports only max_in_flight_batches")
+        count = backup["max_in_flight_batches"]
+        if type(count) is not int or count < 1:
+            raise ValueError(f"{path}: backup.max_in_flight_batches must be a positive integer")
+    return sections
 
 
 def _ssh_config_for_server(settings: dict[str, object], fqdn: str | None, ip: str) -> str | None:

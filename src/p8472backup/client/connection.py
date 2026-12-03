@@ -24,6 +24,7 @@ class ClientConnection:
         self._process = process
         self._reader = process.stdout
         self._writer = process.stdin
+        self._next_request_id = randbits(32)
 
     @staticmethod
     def ssh_command_for_state(state: ClientState, *, directory: Path | None = None, server: str | None = None) -> list[str]:
@@ -60,35 +61,55 @@ class ClientConnection:
 
     async def request(self, action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, close_input: bool = False) -> bytes:
         """Send a frame and read its matching reply on this connection."""
-        request = FrameHeader(PROTOCOL_VERSION, action, sub_action, request_id=randbits(32), payload_length=len(payload))
         async with asyncio.timeout(10):
             try:
-                self._writer.write(request.to_bytes() + payload)
-                await self._writer.drain()
-                if close_input:
-                    self._writer.close()
+                request = await self.send_request(action, payload=payload, sub_action=sub_action)
+            except ConnectionError:
+                await self._check_connector_failure()
+                raise
+            if close_input:
+                self._writer.close()
+            return await self.read_response(request, max_response, final=close_input)
+
+    async def send_request(self, action: Action, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION) -> FrameHeader:
+        """Send one complete frame and return its header for reply validation."""
+        request = FrameHeader(PROTOCOL_VERSION, action, sub_action, self._next_request_id, len(payload))
+        self._next_request_id = (self._next_request_id + 1) & 0xFFFFFFFF
+        async with asyncio.timeout(10):
+            self._writer.write(request.to_bytes() + payload)
+            await self._writer.drain()
+        return request
+
+    async def read_response(self, request: FrameHeader, max_response: int, *, final: bool = False) -> bytes:
+        """Read and validate the reply to the oldest outstanding request."""
+        action = Action(request.action)
+        async with asyncio.timeout(10):
+            try:
                 response = await FrameHeader.read_from(self._reader)
                 failed_request = response.sub_action == ERROR_SUB_ACTION
                 response_limit = MAX_ERROR_BYTES if failed_request else max_response
-                expected = replace(request, sub_action=ERROR_SUB_ACTION if failed_request else sub_action, payload_length=response.payload_length)
+                expected = replace(request, sub_action=ERROR_SUB_ACTION if failed_request else request.sub_action, payload_length=response.payload_length)
                 if response != expected or response.payload_length > response_limit or (action == Action.VERSION and response.payload_length == 0):
                     raise ValueError(f"Invalid {action.name.lower()} response header")
                 result = await self._reader.readexactly(response.payload_length)
             except ConnectionError, asyncio.IncompleteReadError:
-                # A failed connector reports its own diagnostic on stderr.
-                self._writer.close()
-                if await self._process.wait() != 0:
-                    raise SystemExit(1) from None
+                await self._check_connector_failure()
                 raise
 
-            if close_input:
+            if final:
                 await self.finish(action)
-            if failed_request or (action == Action.INIT and sub_action == InitSubAction.REGISTER and result):
+            if failed_request or (action == Action.INIT and request.sub_action == InitSubAction.REGISTER and result):
                 error = result.decode("utf-8")
                 if not error.isprintable():
                     raise ValueError(f"Invalid {action.name.lower()} error response")
                 raise ValueError(error)
             return result
+
+    async def _check_connector_failure(self) -> None:
+        """Let a failed connector report its own diagnostic on stderr."""
+        self._writer.close()
+        if await self._process.wait() != 0:
+            raise SystemExit(1) from None
 
     async def finish(self, action: Action) -> None:
         """End the input stream and check the connector's exit."""

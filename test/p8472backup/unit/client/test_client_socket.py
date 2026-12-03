@@ -115,6 +115,48 @@ def test_backup_rejects_an_invalid_batch_after_start(tmp_path: Path, connector_e
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(("setting", "window"), ((None, 2), (1, 1), (3, 3)))
+def test_backup_sends_configured_window_before_first_reply(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, setting: int | None, window: int) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setattr("p8472backup.client.backup_operations.MAX_ANNOUNCED_OBJECTS", 1)
+    command = [str(tmp_path / "8472backup-connector")]
+    set_file = tmp_path / "set.toml"
+    if setting is not None:
+        (tmp_path / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {setting}\n", encoding="utf-8")
+    key = b"test object identifier key only!"
+    chunks = [b"first", b"second", b"third", b"fourth"]
+    expected = [(digest(key, chunk, "sha256"),) for chunk in chunks]
+
+    async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            start = await FrameHeader.read_from(reader)
+            assert start.action == Action.BACKUP and start.sub_action == BackupSubAction.START
+            await reader.readexactly(start.payload_length)
+            writer.write(replace(start, payload_length=0).to_bytes())
+            await writer.drain()
+            for offset in range(0, len(chunks), window):
+                group: list[tuple[FrameHeader, bytes]] = []
+                async with asyncio.timeout(2):
+                    for _ in chunks[offset : offset + window]:
+                        request = await FrameHeader.read_from(reader)
+                        assert request.sub_action == BackupSubAction.ANNOUNCE_OBJECTS
+                        group.append((request, await reader.readexactly(request.payload_length)))
+                for request, payload in group:
+                    writer.write(request.to_bytes() + payload)
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def check() -> None:
+        async with await asyncio.start_unix_server(respond, path=tmp_path / "server.sock"):
+            with patch.object(BackupOperations, "backup", return_value=((set_file, chunk) for chunk in chunks)):
+                batches = [batch async for batch in BackupOperations.announce_objects(set_file, uuid4(), key, prune="", command=command)]
+        assert batches == expected
+
+    asyncio.run(check())
+
+
 @pytest.fixture
 def version_environment(tmp_path: Path, init_environment: dict[str, str]) -> dict[str, str]:
     state_root = Path(init_environment["TEST_STATE_ROOT"])
