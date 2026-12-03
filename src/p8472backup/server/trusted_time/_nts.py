@@ -64,6 +64,7 @@ def source_host(source: str) -> str:
 async def collect(sources: tuple[str, ...], timeout: float) -> list[Sample]:
     from p8472backup.common.log import Log
 
+    Log.info("Getting trusted time with NTS")
     started = monotonic()
     deadline = started + timeout
     command = (sys.executable, "-I", str(_WORKER), str(deadline), *sources)
