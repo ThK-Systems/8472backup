@@ -412,20 +412,26 @@ def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request):
+        if not is_json_object(request) or request.keys() - {"name", "newest"}:
             raise ValueError("Invalid list request fields")
         name = None
-        if request:
-            selection = request.get("name")
-            if set(request) != {"name"} or not isinstance(selection, str) or not selection.strip() or not selection.isprintable():
+        if "name" in request:
+            selection = request["name"]
+            if not isinstance(selection, str) or not selection.strip() or not selection.isprintable():
                 raise ValueError("Invalid backup set name")
             name = selection
+        newest = None
+        if "newest" in request:
+            window = request["newest"]
+            if not isinstance(window, str):
+                raise ValueError("Invalid newest window")
+            newest = window
     except (ValueError, RecursionError) as error:
         Log.warning("List request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
         return header.ERROR_SUB_ACTION, b"Invalid list request"
 
     try:
-        listing = str(facade.list(authenticated_id, backup_set_name=name)).encode("utf-8")
+        listing = str(facade.list(authenticated_id, backup_set_name=name, newest=newest)).encode("utf-8")
     except FileNotFoundError:
         return header.ERROR_SUB_ACTION, b"Backup repository or set not found on the server"
     except FileExistsError:
@@ -437,4 +443,6 @@ def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID
         return header.ERROR_SUB_ACTION, b"Snapshot listing failed"
     if len(listing) > header.MAX_LIST_BYTES:
         return header.ERROR_SUB_ACTION, b"Snapshot listing exceeds the maximum response size"
+    if newest is not None:
+        Log.info("Snapshot listing filtered client_id=%s newest=%.64s", authenticated_id, newest)
     return header.NO_SUB_ACTION, listing

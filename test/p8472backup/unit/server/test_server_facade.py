@@ -9,6 +9,7 @@ import pytest
 
 from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError
+from p8472backup.common.retention import parse_newest
 from p8472backup.server import trusted_time
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
@@ -500,3 +501,42 @@ def test_list_rejects_an_ambiguous_backup_set_name(tmp_path: Path) -> None:
 
     with pytest.raises(FileExistsError, match="Multiple backup sets named 'daily'"):
         service.list(_CLIENT_ID, backup_set_name="daily")
+
+
+def test_list_newest_uses_each_sets_latest_snapshot_and_includes_the_cutoff(tmp_path: Path) -> None:
+    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
+    service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID, _THIRD_SET: _KEY_ID})
+    root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
+        clock.now.return_value = start
+        service.backup(_CLIENT_ID, _SECOND_SET, iter(((root, BytesIO(b"r")),)), prune="")
+        clock.now.return_value = start + timedelta(days=1)
+        boundary = service.backup(_CLIENT_ID, _SECOND_SET, iter(((root, BytesIO(b"r")),)), prune="")
+        clock.now.return_value = start + timedelta(days=8)
+        second = service.backup(_CLIENT_ID, _SECOND_SET, iter(((root, BytesIO(b"r")),)), prune="")
+        clock.now.return_value = start + timedelta(days=30)
+        first = service.backup(_CLIENT_ID, _FIRST_SET, iter(((root, BytesIO(b"r")),)), prune="")
+        first_group, second_group, empty_group = service.list(_CLIENT_ID, newest="7d").backup_sets
+
+    assert tuple(row.snapshot_id for row in first_group.snapshots) == (first.snapshot_id,)
+    assert tuple(row.snapshot_id for row in second_group.snapshots) == (second.snapshot_id, boundary.snapshot_id)
+    assert empty_group.snapshots == ()
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "window", "expected"),
+    (
+        ("2024-03-31T12:30:00+00:00", "7d", "2024-03-24T12:30:00+00:00"),
+        ("2024-03-31T12:30:00+00:00", "2w", "2024-03-17T12:30:00+00:00"),
+        ("2024-03-31T12:30:00+00:00", "1M", "2024-02-29T12:30:00+00:00"),
+        ("2023-03-31T12:30:00+00:00", "1M", "2023-02-28T12:30:00+00:00"),
+        ("2024-02-29T12:30:00+00:00", "1y", "2023-02-28T12:30:00+00:00"),
+        ("2024-01-31T12:30:00+00:00", "1M", "2023-12-31T12:30:00+00:00"),
+        ("2024-03-31T12:30:00+00:00", "9999999999d", "0001-01-01T00:00:00+00:00"),
+        ("2024-03-31T12:30:00+00:00", "2024y", "0001-01-01T00:00:00+00:00"),
+    ),
+)
+def test_newest_cutoff_uses_utc_calendar_arithmetic(timestamp: str, window: str, expected: str) -> None:
+    assert SnapshotService._newest_cutoff(datetime.fromisoformat(timestamp), *parse_newest(window)) == datetime.fromisoformat(expected)

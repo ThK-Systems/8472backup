@@ -3,13 +3,20 @@ from uuid import UUID
 
 import pytest
 
-from p8472backup.server.retention.policy import parse_prune_rule, retained_snapshots
+from p8472backup.common.retention import parse_newest, parse_prune_rule
+from p8472backup.server.retention.policy import retained_snapshots
 
 
 @pytest.mark.parametrize("rule", (None, "0d", "-1d", "7d2d", "1m", "1last", "7d4", "7d 4w"))
 def test_prune_rule_rejects_invalid_counts_units_and_separators(rule: object) -> None:
     with pytest.raises(ValueError):
         parse_prune_rule(rule)
+
+
+@pytest.mark.parametrize("window", ("", "0d", "-1w", "7h", "1m", "1q", "1W", "1d2w"))
+def test_newest_window_requires_one_positive_count_and_a_supported_unit(window: str) -> None:
+    with pytest.raises(ValueError, match="Newest window must be one positive count followed by d, w, M or y"):
+        parse_newest(window)
 
 
 def test_retention_selects_the_newest_snapshot_in_each_occupied_period() -> None:

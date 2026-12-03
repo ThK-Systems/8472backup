@@ -1,32 +1,10 @@
-"""Parse prune rules and select snapshots by UTC calendar periods."""
+"""Select snapshots for retention by UTC calendar periods."""
 
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from uuid import UUID
 
-
-_UNITS = "hdwMqWy"
-_RULE = re.compile(rf"([0-9]+)([{_UNITS}])")
-
-
-def parse_prune_rule(rule: object) -> dict[str, int]:
-    """Read positive counts with at most one count per calendar unit."""
-    if not isinstance(rule, str):
-        raise ValueError("Prune rule must be a string")
-
-    counts: dict[str, int] = {}
-    position = 0
-    while position < len(rule):
-        match = _RULE.match(rule, position)
-        if match is None:
-            raise ValueError(f"Invalid prune rule at position {position}")
-        count, unit = int(match[1]), match[2]
-        if count <= 0 or unit in counts:
-            raise ValueError(f"Prune rule requires one positive count per unit: {unit}")
-        counts[unit] = count
-        position = match.end()
-    return counts
+from p8472backup.common.retention import RETENTION_UNITS
 
 
 def _calendar_period(timestamp: datetime, unit: str) -> tuple[int, ...]:
@@ -55,7 +33,7 @@ def retained_snapshots(commits: Mapping[UUID, datetime], counts: Mapping[str, in
     ordered = sorted(commits.items(), key=lambda entry: (entry[1], entry[0]), reverse=True)
     keep: set[UUID] = set()
     oldest: datetime | None = None
-    for unit in _UNITS:
+    for unit in RETENTION_UNITS:
         remaining = counts.get(unit, 0)
         if not remaining:
             continue

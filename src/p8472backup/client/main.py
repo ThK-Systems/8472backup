@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
+    list_command.add_argument("--newest", metavar="WINDOW", help="List snapshots within this window before the newest snapshot in each set (e.g. 7d, 2w, 1M or 1y)")
     args = parser.parse_args(argv)
 
     try:
@@ -62,7 +63,7 @@ def main(argv: list[str] | None = None) -> None:
             case "remove-repo":
                 operations.remove_repo(server=args.server)
             case "list":
-                BackupOperations.list(server=args.server, name=args.set_name)
+                BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:

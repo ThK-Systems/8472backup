@@ -123,6 +123,7 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, au
         (Action.LIST, False, b"{}", ERROR_SUB_ACTION, b"Listing snapshots is not authorized on this connection"),
         (Action.LIST, True, b'{"client_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid list request"),
         (Action.LIST, True, b"[]", ERROR_SUB_ACTION, b"Invalid list request"),
+        (Action.LIST, True, b'{"newest":null}', ERROR_SUB_ACTION, b"Invalid list request"),
     ],
 )
 def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Path, action: Action, authenticated: bool, payload: bytes, response_sub_action: int, error: bytes) -> None:

@@ -1,6 +1,7 @@
 """Create and retrieve snapshots for an authorized backup set."""
 
 import os
+from calendar import monthrange
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
+from p8472backup.common.retention import parse_newest, parse_prune_rule
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, read_json_file, sync_directory, write_json
@@ -22,7 +24,7 @@ from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import reserve_workspace
 from p8472backup.server.metadata_recovery import MetadataRecovery
 from p8472backup.server.repository import BackupSet, Repository
-from p8472backup.server.retention.policy import parse_prune_rule, retained_snapshots
+from p8472backup.server.retention.policy import retained_snapshots
 from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot, reserve_catalogue_entry
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
 from p8472backup.server.snapshot_reader import SnapshotReader
@@ -304,8 +306,9 @@ class SnapshotService:
         registry = self._read_registry(repository, lock)
         return frozenset(self._load_snapshot(repository, set_id, snapshot_id, lock, with_catalogue=False) for snapshot_id, set_id in registry.snapshots.items())
 
-    def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta) -> tuple[BackupSetListing, ...]:
+    def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta, newest: str | None = None) -> tuple[BackupSetListing, ...]:
         """Load the published metadata needed for the listing."""
+        window = parse_newest(newest) if newest is not None else None
         sets = tuple(repository.backup_sets.values()) if backup_set_id is None else (repository.get_backup_set(backup_set_id),)
         rows_by_set: dict[UUID, list[SnapshotListEntry]] = {backup_set.backup_set_id: [] for backup_set in sets}
         registry = self._read_registry(repository, lock)
@@ -320,8 +323,29 @@ class SnapshotService:
             set_id = backup_set.backup_set_id
             rows = rows_by_set[set_id]
             rows.sort(key=lambda entry: (entry.committed_at, entry.snapshot_id), reverse=True)
+            if window is not None and rows:
+                cutoff = self._newest_cutoff(rows[0].committed_at, *window)
+                rows = [entry for entry in rows if entry.committed_at >= cutoff]
             groups.append(BackupSetListing(set_id, backup_set.name or str(set_id), tuple(rows)))
         return tuple(groups)
+
+    @staticmethod
+    def _newest_cutoff(timestamp: datetime, unit: str, count: int) -> datetime:
+        """Subtract the validated window from a UTC commit timestamp."""
+        earliest = datetime.min.replace(tzinfo=UTC)
+        if unit in ("d", "w"):
+            try:
+                return timestamp - timedelta(days=count * (7 if unit == "w" else 1))
+            except OverflowError:
+                return earliest
+
+        months = count * (12 if unit == "y" else 1)
+        year, month = divmod(timestamp.year * 12 + timestamp.month - 1 - months, 12)
+        if year < 1:
+            return earliest
+        month += 1
+        # A shorter destination month keeps the time of day on its last day.
+        return timestamp.replace(year=year, month=month, day=min(timestamp.day, monthrange(year, month)[1]))
 
     def check(self, repository: Repository, lock: RepositoryLock) -> None:
         """Verify published snapshots and indexed packs without modifying repository data."""
