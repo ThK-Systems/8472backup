@@ -60,76 +60,88 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         Log.configure(stdout_reserved=True)
-        if args.command == "init":
-            if args.host_key_fingerprint is not None and not args.init_ssh:
-                init.error("--host-key-fingerprint requires --init-ssh")
-            directory = find_config_dir()
-            if directory is None:
-                raise ValueError("No client configuration directory found")
-            sets = select_backup_sets(directory, args.sets)
-
-            client_id = None
-            if not args.dev and not args.init_ssh:
-                client_id_text = getenv("P8472BACKUP_CLIENT_ID")
-                if not client_id_text:
-                    raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
-                client_id = UUID(client_id_text)
-
-            with prepare_client_state(
-                args.server,
-                sets,
-                args.passphrase,
-                dev=args.dev,
-                mode=args.mode,
-                client_id=client_id,
-            ) as (state_path, state):
-                if args.dev:
-                    ssh_config = None
-                elif args.init_ssh:
-                    ssh_config = _choose_ssh_config()
-                    save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
-                else:
-                    ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
-
-                asyncio.run(
-                    _init_repository(
-                        args.server,
-                        state,
-                        dev=args.dev,
-                        init_ssh=args.init_ssh,
-                        ssh_config=ssh_config,
-                        host_key_fingerprint=args.host_key_fingerprint,
-                    )
-                )
-
-            if args.skip_confirmation:
-                return
-            backup_directory = state_path.parent if args.dev else state_path.parent.parent
-            if not args.dev:
-                print()
-            print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
-            if args.init_ssh and ssh_config is None:
-                print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
-            print()
-            _confirm_state_backup()
-            print()
-            return
-        if args.command == "set-mode":
-            with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
-                if state.mode == args.mode:
-                    print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
-                    return
-                ssh_config = None if args.dev else ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
-                asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server, ssh_config=ssh_config))
-                write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
-            return
-        print(asyncio.run(_server_version()))
+        match args.command:
+            case "init":
+                _run_init(args, init)
+            case "set-mode":
+                _run_set_mode(args)
+            case "version":
+                _run_version()
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
         operation = {"init": "Init", "set-mode": "Set-mode"}.get(args.command, "Version request")
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
         raise SystemExit(130) from None
+
+
+def _run_init(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
+    if args.host_key_fingerprint is not None and not args.init_ssh:
+        parser.error("--host-key-fingerprint requires --init-ssh")
+    directory = find_config_dir()
+    if directory is None:
+        raise ValueError("No client configuration directory found")
+    sets = select_backup_sets(directory, args.sets)
+
+    client_id = None
+    if not args.dev and not args.init_ssh:
+        client_id_text = getenv("P8472BACKUP_CLIENT_ID")
+        if not client_id_text:
+            raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
+        client_id = UUID(client_id_text)
+
+    with prepare_client_state(
+        args.server,
+        sets,
+        args.passphrase,
+        dev=args.dev,
+        mode=args.mode,
+        client_id=client_id,
+    ) as (state_path, state):
+        if args.dev:
+            ssh_config = None
+        elif args.init_ssh:
+            ssh_config = _choose_ssh_config()
+            save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
+        else:
+            ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+
+        asyncio.run(
+            _init_repository(
+                args.server,
+                state,
+                dev=args.dev,
+                init_ssh=args.init_ssh,
+                ssh_config=ssh_config,
+                host_key_fingerprint=args.host_key_fingerprint,
+            )
+        )
+
+    if args.skip_confirmation:
+        return
+    backup_directory = state_path.parent if args.dev else state_path.parent.parent
+    if not args.dev:
+        print()
+    print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
+    if args.init_ssh and ssh_config is None:
+        print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
+    print()
+    _confirm_state_backup()
+    print()
+
+
+def _run_set_mode(args: argparse.Namespace) -> None:
+    with locked_client_state(args.server, dev=args.dev) as (state_path, state, directory_fd):
+        if state.mode == args.mode:
+            print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
+            return
+        ssh_config = None if args.dev else ssh_config_for_server(find_config_dir(), state.fqdn, state.ip)
+        asyncio.run(_set_server_mode(state, args.mode, dev=args.dev, server=args.server, ssh_config=ssh_config))
+        write_client_state(state_path, replace(state, mode=args.mode), directory_fd, replace_existing=True)
+
+
+def _run_version() -> None:
+    print(asyncio.run(_server_version()))
 
 
 def _choose_ssh_config() -> Path | None:
