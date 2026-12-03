@@ -21,7 +21,9 @@ class BackupOperations:
     def backup(set_file: Path, *, server: str | None = None) -> Iterator[tuple[Path, bytes]]:
         """Yield the path and plaintext of each selected file chunk."""
         from p8472backup.client.chunker import iter_chunks
+        from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
 
+        buffer = bytearray(MAX_CHUNK_SIZE)
         for path in iter_backup_entries(set_file, server=server):
             if not S_ISREG(path.lstat().st_mode):
                 continue
@@ -31,8 +33,8 @@ class BackupOperations:
             try:
                 if not S_ISREG(os.fstat(fd).st_mode):
                     raise ValueError(f"Backup source is no longer a regular file: {path}")
-                with os.fdopen(fd, "rb", closefd=False) as source:
-                    for chunk in iter_chunks(source):
+                with os.fdopen(fd, "rb", buffering=0, closefd=False) as source:
+                    for chunk in iter_chunks(source, buffer=buffer):
                         yield path, chunk
             finally:
                 os.close(fd)

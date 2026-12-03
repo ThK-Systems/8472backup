@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client.backup_operations import BackupOperations
+from p8472backup.client.chunker import iter_chunks
 
 
 def test_backup_chunks_only_selected_regular_files(tmp_path: Path) -> None:
@@ -37,13 +38,17 @@ exclusions = ["+ excluded/keep", "- excluded/"]
     )
 
     chunks: dict[Path, list[bytes]] = defaultdict(list)
-    for path, chunk in BackupOperations.backup(set_file, server="backup.example.net"):
-        chunks[path].append(chunk)
+    with patch("p8472backup.client.chunker.iter_chunks", wraps=iter_chunks) as chunker:
+        for path, chunk in BackupOperations.backup(set_file, server="backup.example.net"):
+            chunks[path].append(chunk)
 
     assert set(chunks) == {regular, keep}
     assert len(chunks[regular]) == 2
     assert b"".join(chunks[regular]) == regular_content
     assert chunks[keep] == [keep.read_bytes()]
+    buffers = [call.kwargs["buffer"] for call in chunker.call_args_list]
+    assert len(buffers) == 3
+    assert all(buffer is buffers[0] for buffer in buffers)
 
 
 def test_backup_rejects_an_entry_that_changes_type_on_open(tmp_path: Path) -> None:
