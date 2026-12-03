@@ -1,16 +1,41 @@
 """Implement client commands for backup snapshots."""
 
 import asyncio
+import os
+from collections.abc import Iterator
 from json import dumps
+from pathlib import Path
+from stat import S_ISREG
 
 from p8472backup.client.connection import ClientConnection
+from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.state import locked_client_state
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, Action
 
 
 class BackupOperations:
-    """Run snapshot commands against the selected backup server."""
+    """Run client operations for backup snapshots."""
+
+    @staticmethod
+    def backup(set_file: Path, *, server: str | None = None) -> Iterator[tuple[Path, bytes]]:
+        """Yield the path and plaintext of each selected file chunk."""
+        from p8472backup.client.chunker import iter_chunks
+
+        for path in iter_backup_entries(set_file, server=server):
+            if not S_ISREG(path.lstat().st_mode):
+                continue
+
+            # The entry can change between selection and opening.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if not S_ISREG(os.fstat(fd).st_mode):
+                    raise ValueError(f"Backup source is no longer a regular file: {path}")
+                with os.fdopen(fd, "rb", closefd=False) as source:
+                    for chunk in iter_chunks(source):
+                        yield path, chunk
+            finally:
+                os.close(fd)
 
     @staticmethod
     def list(*, server: str | None, name: str | None, newest: str | None = None) -> None:
