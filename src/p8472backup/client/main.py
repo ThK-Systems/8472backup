@@ -39,7 +39,7 @@ def find_config_dir() -> Path | None:
 
 def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
-    parser = argparse.ArgumentParser(prog="8472backup")
+    parser = argparse.ArgumentParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
     commands = parser.add_subparsers(dest="command", required=True)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
