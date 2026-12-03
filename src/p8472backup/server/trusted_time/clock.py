@@ -20,6 +20,8 @@ DEFAULT_SOURCES = (
     "time.cloudflare.com",
     "a.st1.ntp.br",
     "ntp3.rdem-systems.com",
+    "time.dfm.dk",
+    "ntp0.fau.de",
 )
 DEFAULT_REFRESH_INTERVAL = 3600.0
 _SYNC_TIMEOUT = 5.0

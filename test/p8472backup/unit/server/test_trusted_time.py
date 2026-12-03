@@ -543,7 +543,7 @@ def test_server_logs_startup_failure_once_and_exits(tmp_path: Path, monkeypatch:
         with pytest.raises(SystemExit) as failure:
             main.main()
         assert failure.value.code == 1
-        assert [record for record in caplog.record_tuples if record[1] >= logging.ERROR] == [("p8472backup", logging.ERROR, "Server stopped: No trusted time quorum (0 agreeing, 4 required)")]
+        assert [record for record in caplog.record_tuples if record[1] >= logging.ERROR] == [("p8472backup", logging.ERROR, "Server stopped: No trusted time quorum (0 agreeing, 5 required)")]
         assert not socket_path.exists()
         assert not hasattr(trusted_time, "server_clock")
     assert collect.await_count == 2
