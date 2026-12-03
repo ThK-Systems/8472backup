@@ -36,7 +36,8 @@ from p8472backup.server.unix_socket import open_unix_socket
 
 
 @pytest.fixture
-def connector_environment(tmp_path: Path) -> dict[str, str]:
+def connector_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    monkeypatch.setattr(metadata_recovery, "DEFAULT_STATE_DIRECTORY", tmp_path / "recovery-state")
     connector = tmp_path / "8472backup-connector"
     socket_path = tmp_path / "server.sock"
     connector.write_text(
@@ -308,7 +309,6 @@ def test_client_reports_unavailable_server_once(tmp_path: Path, version_environm
 
 @pytest.fixture
 def init_environment(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
-    monkeypatch.setattr(metadata_recovery, "DEFAULT_STATE_DIRECTORY", tmp_path / "recovery-state")
     config = tmp_path / "config"
     config.mkdir()
     for name in ("first", "second"):
