@@ -117,7 +117,9 @@ def _ed25519_key(public_bytes: bytes) -> bytes:
 
 
 async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False, ssh_config: Path | None = None) -> tuple[int, bytes, bytes]:
-    args = ["init", "127.0.0.1", "--dev" if dev else "--init-ssh"]
+    args = ["init", "127.0.0.1"]
+    if dev:
+        args.append("--dev")
     if push:
         args.append("--push")
     if dev:
@@ -293,7 +295,7 @@ def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_en
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             with pytest.raises(ValueError, match=expected):
-                await client_main._init_repository("127.0.0.1", state, dev=False, init_ssh=True)
+                await client_main._init_repository("127.0.0.1", state, dev=False)
 
     with (
         patch.object(client_main, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]),

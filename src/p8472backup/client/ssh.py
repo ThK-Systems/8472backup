@@ -36,13 +36,12 @@ async def prepare_ssh_connection(
     state: ClientState,
     *,
     ssh_config: Path | None = None,
-    host_key_fingerprint: str | None = None,
 ) -> list[str]:
     """Prepare SSH authentication and ask the operator to authorize it."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
     command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     pin_alias = f"8472backup-server-{state.client_id}"
-    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, host_key_fingerprint, pin_alias=pin_alias)
+    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, pin_alias=pin_alias)
     if ssh_config is None:
         key_type = "ed25519"
         if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
@@ -134,26 +133,23 @@ async def _verify_host_key(
     alias: str,
     ip: str,
     known_hosts: Path,
-    fingerprint: str | None,
     *,
     pin_alias: str | None = None,
 ) -> tuple[list[str], bytes]:
-    if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
-        raise ValueError("Expected an OpenSSH SHA256 host key fingerprint")
     trust_option = ["-o", f'UserKnownHostsFile="{known_hosts}"']
     if alias == pin_alias:
         command = [*command, *trust_option]
 
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
+    fingerprint = None
     if alias != pin_alias and re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
-        if fingerprint is None:
-            if not ip_address(ip).is_loopback:
-                raise ValueError("Unknown SSH host key; provide its verified fingerprint with --host-key-fingerprint")
-            try:
-                fingerprint = _fingerprint(local_host_public_key().split()[1])
-            except OSError as error:
-                raise ValueError("Local SSH host key unavailable; provide its verified fingerprint with --host-key-fingerprint") from error
+        if not ip_address(ip).is_loopback:
+            raise ValueError("Unknown SSH host key. Add the verified server key to known_hosts before initializing.")
+        try:
+            fingerprint = _fingerprint(local_host_public_key().split()[1])
+        except OSError as error:
+            raise ValueError("Local SSH host key unavailable. Add the verified server key to known_hosts before initializing.") from error
 
         status, settings, _ = await _command_output(*command, "-G", "--", server)
         port = re.search(rb"^port ([0-9]+)$", settings, re.MULTILINE)

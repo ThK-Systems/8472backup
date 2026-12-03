@@ -133,7 +133,7 @@ These requirements define the concurrency architecture. Implementation details r
 The intended user workflow is:
 
 1. Install the Linux server. On its first regular startup, the server creates its Ed25519 SSH key pair if needed and reuses it on later starts. The files are `~/.ssh/8472backup-server` and `~/.ssh/8472backup-server.pub` in the service account. The public file uses the comment `8472backup-server@<fqdn>`.
-2. Install the client and run `8472backup init <server> --init-ssh` with at least one valid backup-set configuration and any encryption-passphrase input. Pass `--push` to select push mode. The client aborts before SSH setup if the server already has a final state file.
+2. Install the client and run `8472backup init <server>` with at least one valid backup-set configuration and any encryption-passphrase input. For a remote server, install its verified SSH host key in `known_hosts` first. Pass `--push` to select push mode. The client aborts before SSH setup if the server already has a final state file.
 3. Generate a stable host UUID and the selected encryption material. Save the client's identity, encryption material, and backup mode in a `<server>.toml.pending` file named after the server's FQDN or IP address. Reuse this state on a retry with matching options. Store the file under `/var/lib/8472backup/state/` on Linux or under `~/.state/8472backup/` with `--dev`. Require mode `0700` for the project state directories and mode `0600` for the state files and private SSH identity.
 4. Ask the operator to choose a managed key pair or a custom SSH configuration. For the managed choice, generate or reuse the client account's key pair under `~/.ssh/8472backup-client` and `~/.ssh/8472backup-client.pub`. Generate keys without a passphrase for unattended operations. The public file uses the comment `8472backup-<client-id>@<fqdn>` for the current registration. Require mode `0600` for the private key. For a custom configuration, ask for the file path and require that it exists before proceeding.
 5. Display instructions for installing that public key on the server with the restricted command.
@@ -142,7 +142,7 @@ The intended user workflow is:
 8. After receiving confirmation from the server, atomically rename `<server>.toml.pending` to `<server>.toml`. Other commands use only the final state file.
 9. After successful initialization, tell the user to back up the contents of `/var/lib/8472backup` regularly because it holds the client's only copy of the keys and passphrases needed for recovery. Include the separate SSH identity when the managed pair is used. With `--dev`, name the development state directory. Ask the user to confirm the backup with the single letter `Y` or `y` and repeat the same question for other inputs.
 
-Without `--init-ssh`, initialization uses preconfigured SSH. Set `P8472BACKUP_CLIENT_ID` to the UUID in the server's forced connector command. State creation and repository registration follow the same workflow. Independently, `--skip-confirmation` omits the state backup notice and confirmation.
+With `--skip-ssh`, initialization uses preconfigured SSH. Set `P8472BACKUP_CLIENT_ID` to the UUID in the server's forced connector command. State creation and repository registration follow the same workflow. Independently, `--skip-confirmation` omits the state backup notice and confirmation.
 
 Registration must be bound to approved authentication credentials, not self-asserted UUID/hostname/IP values. The bootstrap trust exchange must be documented; do not silently auto-enrol arbitrary clients.
 
