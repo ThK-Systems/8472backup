@@ -28,11 +28,11 @@ def parse_prune_rule(rule: object) -> dict[str, int]:
 
 def parse_newest(window: str) -> tuple[str, int]:
     """Read the single positive calendar count used by the newest filter."""
-    message = "Newest window must be one positive count followed by d, w, M or y"
+    message = "Newest window must be one positive count followed by h, d, w, M, q or y"
     try:
         counts = parse_prune_rule(window)
     except ValueError as error:
         raise ValueError(message) from error
-    if len(counts) != 1 or counts.keys() - {"d", "w", "M", "y"}:
+    if len(counts) != 1 or counts.keys() - {"h", "d", "w", "M", "q", "y"}:
         raise ValueError(message)
     return next(iter(counts.items()))

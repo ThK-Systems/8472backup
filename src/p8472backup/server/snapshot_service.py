@@ -333,13 +333,14 @@ class SnapshotService:
     def _newest_cutoff(timestamp: datetime, unit: str, count: int) -> datetime:
         """Subtract the validated window from a UTC commit timestamp."""
         earliest = datetime.min.replace(tzinfo=UTC)
-        if unit in ("d", "w"):
+        hours_per_unit = {"h": 1, "d": 24, "w": 7 * 24}.get(unit)
+        if hours_per_unit is not None:
             try:
-                return timestamp - timedelta(days=count * (7 if unit == "w" else 1))
+                return timestamp - timedelta(hours=count * hours_per_unit)
             except OverflowError:
                 return earliest
 
-        months = count * (12 if unit == "y" else 1)
+        months = count * {"M": 1, "q": 3, "y": 12}[unit]
         year, month = divmod(timestamp.year * 12 + timestamp.month - 1 - months, 12)
         if year < 1:
             return earliest

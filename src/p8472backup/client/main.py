@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
-    list_command.add_argument("--newest", metavar="WINDOW", help="List snapshots within this window before the newest snapshot in each set (e.g. 7d, 2w, 1M or 1y)")
+    list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
     args = parser.parse_args(argv)
 
     try:

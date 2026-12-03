@@ -123,12 +123,12 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
             assert f"## Backup set  first ({first})".encode() not in filtered
             assert await _run_client(version_environment, "list", "--server", "192.0.2.42", "--set", "photos") == (0, filtered, b"")
             assert await _run_client(version_environment, "list", "--set", "Photos") == (1, b"", b"ERROR List failed: Backup repository or set not found on the server\n")
-            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first", "--newest", "7d")
+            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first", "--newest", "168h")
             assert (status, stderr) == (0, b"")
             assert str(latest.snapshot_id).encode() in stdout
             assert str(snapshot.snapshot_id).encode() not in stdout
             assert b"## Backup set  photos" not in stdout
-            assert await _run_client(version_environment, "list", "--newest", "0d") == (1, b"", b"ERROR List failed: Newest window must be one positive count followed by d, w, M or y\n")
+            assert await _run_client(version_environment, "list", "--newest", "0d") == (1, b"", b"ERROR List failed: Newest window must be one positive count followed by h, d, w, M, q or y\n")
 
             with RepositoryLock(repo.path):
                 assert await _run_client(version_environment, "list") == (1, b"", b"ERROR List failed: Snapshot listing failed\n")
@@ -150,7 +150,7 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
 
     assert state_path.read_bytes() == original
     assert any(re.fullmatch(r"Unix socket request protocol_version=1 action=LIST request_id=\d+ client_ip=192\.0\.2\.5", message) for message in caplog.messages)
-    assert f"Snapshot listing filtered client_id={client_id} newest=7d" in caplog.messages
+    assert f"Snapshot listing filtered client_id={client_id} newest=168h" in caplog.messages
 
 
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

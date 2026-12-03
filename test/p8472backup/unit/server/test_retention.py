@@ -13,9 +13,9 @@ def test_prune_rule_rejects_invalid_counts_units_and_separators(rule: object) ->
         parse_prune_rule(rule)
 
 
-@pytest.mark.parametrize("window", ("", "0d", "-1w", "7h", "1m", "1q", "1W", "1d2w"))
+@pytest.mark.parametrize("window", ("", "0d", "-1w", "0h", "1m", "0q", "1W", "1d2w"))
 def test_newest_window_requires_one_positive_count_and_a_supported_unit(window: str) -> None:
-    with pytest.raises(ValueError, match="Newest window must be one positive count followed by d, w, M or y"):
+    with pytest.raises(ValueError, match="Newest window must be one positive count followed by h, d, w, M, q or y"):
         parse_newest(window)
 
 
