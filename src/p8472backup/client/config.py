@@ -64,13 +64,13 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
         current = _ssh_config_for_server(settings, fqdn, ip)
         if (current is None and config is None) or (current is not None and config == ssh_config_path(current, directory, check=False)):
             return
-        overrides = cast("dict[str, dict[str, str]]", settings.setdefault("servers", {}))
+        overrides = cast("dict[str, dict[str, str]]", settings.setdefault("server", {}))
         overrides[fqdn or ip] = {} if config is None else {"config": str(config)}
         lines = ["[ssh]"]
         if "config" in settings:
             lines.append(f"config = {dumps(settings['config'], ensure_ascii=False)}")
         for server, override in overrides.items():
-            lines.extend(("", f"[ssh.servers.{dumps(server, ensure_ascii=False)}]"))
+            lines.extend(("", f"[ssh.server.{dumps(server, ensure_ascii=False)}]"))
             if "config" in override:
                 lines.append(f"config = {dumps(override['config'], ensure_ascii=False)}")
         if (backup := client_config.get("backup")) is not None:
@@ -115,9 +115,9 @@ def _read_client_config(path: Path) -> dict[str, dict[str, object]]:
 
 
 def _ssh_config_for_server(settings: dict[str, object], fqdn: str | None, ip: str) -> str | None:
-    overrides = settings.get("servers", {})
+    overrides = settings.get("server", {})
     if not isinstance(overrides, dict):
-        raise ValueError("ssh.servers must be a table")
+        raise ValueError("ssh.server must be a table")
     server = fqdn if fqdn in overrides else ip
     effective = cast("dict[str, str]", _section_for_server("ssh", settings, server))
     return effective.get("config")
@@ -164,7 +164,7 @@ def load_backup_set(path: Path, *, server: str | None = None) -> dict[str, objec
     common = config.get("common", {})
     if not isinstance(common, dict):
         raise ValueError("common must be a table")
-    if "servers" in common:
+    if "server" in common or "servers" in common:
         raise ValueError("common does not support server overrides")
     if "mode" in common or "mode" in config:
         raise ValueError("Backup mode is stored in client state")
@@ -180,18 +180,20 @@ def _section_for_server(name: str, table: object, server: str | None) -> object:
         _validate_section(name, table)
         return table
 
-    defaults = {key: value for key, value in table.items() if key != "servers"}
+    if "servers" in table:
+        raise ValueError(f"{name}.servers is unsupported. Use {name}.server for server overrides.")
+    defaults = {key: value for key, value in table.items() if key != "server"}
     _validate_section(name, defaults)
-    servers = table.get("servers", {})
+    servers = table.get("server", {})
     if not isinstance(servers, dict):
-        raise ValueError(f"{name}.servers must be a table")
+        raise ValueError(f"{name}.server must be a table")
     for target, override in servers.items():
         if not target.strip() or not isinstance(override, dict):
-            raise ValueError(f"{name}.servers entries need a server name and a table")
+            raise ValueError(f"{name}.server entries need a server name and a table")
         try:
             _validate_section(name, override)
         except ValueError as error:
-            raise ValueError(f"{name}.servers.{target}: {error}") from error
+            raise ValueError(f"{name}.server.{target}: {error}") from error
     return servers.get(server, defaults)
 
 

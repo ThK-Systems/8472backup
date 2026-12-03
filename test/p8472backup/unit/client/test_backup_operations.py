@@ -31,7 +31,7 @@ paths = ["source"]
 [exclusions]
 exclusions = ["- excluded/"]
 
-[exclusions.servers."backup.example.net"]
+[exclusions.server."backup.example.net"]
 exclusions = ["+ excluded/keep", "- excluded/"]
 """,
         encoding="utf-8",

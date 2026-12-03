@@ -95,7 +95,7 @@ def test_uses_effective_server_exclusions(tmp_path: Path) -> None:
     source.touch()
     set_file = _set_file(tmp_path, ["source"])
     with set_file.open("a", encoding="utf-8") as output:
-        output.write('[exclusions.servers."backup.example.net"]\nexclusions = ["source"]\n')
+        output.write('[exclusions.server."backup.example.net"]\nexclusions = ["source"]\n')
 
     assert list(iter_backup_entries(set_file)) == [source]
     assert list(iter_backup_entries(set_file, server="backup.example.net")) == []

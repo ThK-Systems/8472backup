@@ -165,11 +165,11 @@ The passphrase-protection and key-separation direction is defined in chapter 7. 
 Switch the server's SSH authentication key to a post-quantum signature key once a suitable algorithm is supported by the OpenSSH versions on both peers. An ML-DSA-based key is a candidate. Hybrid SSH key exchange with ML-KEM, the standard derived from Kyber, is evaluated separately under [the quantum security review](10b-CryptographyObjectsAndPacks.md#76-quantum-security-review).
 ## 15. Backup descriptions and configuration
 
-The client uses `client.toml` in the selected configuration directory for SSH connection settings. The default `[ssh]` table can specify `config`, the path passed to `ssh -F`. Relative paths are resolved from the client configuration directory. The table `[ssh.servers."<fqdn-or-ip>"]` replaces the default for that server. An empty table selects the managed key pair. The `init` command records the SSH choice for the server when it differs from the effective setting. Subsequent SSH commands such as `set-mode` use that choice. The client continues to use the saved server IP address and strict host key verification. With `--dev`, commands use the local connector.
+The client uses `client.toml` in the selected configuration directory for SSH connection settings. The default `[ssh]` table can specify `config`, the path passed to `ssh -F`. Relative paths are resolved from the client configuration directory. The table `[ssh.server."<fqdn-or-ip>"]` replaces the default for that server. An empty table selects the managed key pair. The `init` command records the SSH choice for the server when it differs from the effective setting. Subsequent SSH commands such as `set-mode` use that choice. The client continues to use the saved server IP address and strict host key verification. With `--dev`, commands use the local connector.
 
 The optional `client.toml` setting `[backup].max_in_flight_batches` limits the number of outstanding backup object ID announcements. It is a positive integer with a default of 2. A value of 1 waits for each reply before sending another batch. The client also bounds the total payload size reserved for pending announcements.
 
-Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. The exact schema remains OPEN.
+Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
 
 - Descriptions can change between runs.
 - Read and validate one fixed configuration version per run.

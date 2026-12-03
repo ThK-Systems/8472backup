@@ -790,7 +790,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                     assert b"<public key for your SSH identity>" in stdout
                     assert b"Also back up the client SSH key" not in stdout
                     configured = Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml"
-                    assert tomllib.loads(configured.read_text(encoding="utf-8"))["ssh"]["servers"]["127.0.0.1"]["config"] == str(ssh_config)
+                    assert tomllib.loads(configured.read_text(encoding="utf-8"))["ssh"]["server"]["127.0.0.1"]["config"] == str(ssh_config)
                 else:
                     assert b"Also back up the client SSH key at ~/.ssh/8472backup-client." in stdout
                     assert identity.stat().st_mode & 0o777 == 0o600
