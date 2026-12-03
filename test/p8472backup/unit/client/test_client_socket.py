@@ -17,7 +17,9 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.client import main as client_main
+from p8472backup.client import connection, main as client_main, repository_operations
+from p8472backup.client.connection import ClientConnection
+from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, FrameHeader
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
@@ -106,7 +108,7 @@ def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment
             assert await client_main._server_version(command) == server_main.VERSION
             assert await client_main._server_version(command) == server_main.VERSION
 
-    with patch.object(client_main, "randbits", side_effect=(42, 2**32 - 1)):
+    with patch.object(connection, "randbits", side_effect=(42, 2**32 - 1)):
         asyncio.run(check())
 
     assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id={request_id}" for request_id in (42, 2**32 - 1)]
@@ -128,7 +130,7 @@ def test_exchange_uses_error_status_regardless_of_action(tmp_path: Path, connect
         async with await asyncio.start_unix_server(respond, path=tmp_path / "server.sock"):
             command = [str(tmp_path / "8472backup-connector")]
             with pytest.raises(ValueError, match=error.decode()):
-                await client_main._exchange(Action.VERSION, 1, command=command)
+                await ClientConnection.exchange(Action.VERSION, 1, command=command)
 
     asyncio.run(check())
 
@@ -535,11 +537,11 @@ def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_en
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             with pytest.raises(ValueError, match=expected):
-                await client_main._init_repository("127.0.0.1", state, dev=False)
+                await RepositoryOperations()._init_repository("127.0.0.1", state, dev=False)
 
     with (
-        patch.object(client_main, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]),
-        patch.object(client_main, "local_host_public_key", return_value=_ed25519_key(bytes(32))),
+        patch.object(repository_operations, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]),
+        patch.object(repository_operations, "local_host_public_key", return_value=_ed25519_key(bytes(32))),
     ):
         asyncio.run(check())
 

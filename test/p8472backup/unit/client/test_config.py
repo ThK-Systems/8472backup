@@ -4,8 +4,9 @@ from unittest.mock import patch
 
 import pytest
 
-from p8472backup.client import main
+from p8472backup.client import config, main, repository_operations
 from p8472backup.client.config import load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode
 from p8472backup.common.log import Log
 
@@ -17,7 +18,7 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
     system_config = tmp_path / "etc" / "8472backup"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", "~/override")
-    monkeypatch.setattr(main, "_SYSTEM_CONFIG_DIR", system_config)
+    monkeypatch.setattr(config, "_SYSTEM_CONFIG_DIR", system_config)
 
     directories = (override, user_config, legacy_config, system_config)
     for directory in directories:
@@ -29,16 +30,16 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
     (legacy_config / "README").touch()
 
     for directory in directories:
-        assert main.find_config_dir() == directory
+        assert config.find_config_dir() == directory
         (directory / "set.toml").unlink()
 
-    assert main.find_config_dir() is None
+    assert config.find_config_dir() is None
 
 
 def test_find_config_dir_accepts_client_config_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(tmp_path))
     (tmp_path / "client.toml").write_text("[ssh]\n", encoding="utf-8")
-    assert main.find_config_dir() == tmp_path
+    assert config.find_config_dir() == tmp_path
 
 
 def test_find_config_dir_skips_missing_and_non_directory_locations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -46,13 +47,13 @@ def test_find_config_dir_skips_missing_and_non_directory_locations(tmp_path: Pat
     override.touch()
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(override))
-    monkeypatch.setattr(main, "_SYSTEM_CONFIG_DIR", tmp_path / "missing")
+    monkeypatch.setattr(config, "_SYSTEM_CONFIG_DIR", tmp_path / "missing")
 
     legacy_config = tmp_path / ".8472backup"
     legacy_config.mkdir()
     (legacy_config / "set.toml").touch()
 
-    assert main.find_config_dir() == legacy_config
+    assert config.find_config_dir() == legacy_config
 
 
 _SET_CONFIG = '[common]\npaths = ["/source"]\n'
@@ -85,8 +86,8 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
-        patch.object(main, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
-        patch.object(main, "_init_repository") as initialize,
+        patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
+        patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
         main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
@@ -122,7 +123,7 @@ def test_client_ssh_config_preserves_default_and_resolves_server_overrides(confi
 @pytest.mark.parametrize("confirmation", ("Y", "y"))
 def test_backup_confirmation_accepts_only_one_letter_y(confirmation: str) -> None:
     with patch("builtins.input", side_effect=("n", "Yes", "Y ", confirmation)) as answer:
-        main._confirm_state_backup()
+        RepositoryOperations._confirm_state_backup()
 
     assert answer.call_count == 4
     assert all(call.args == ("Have you backed up the client state? [Y] ",) for call in answer.call_args_list)

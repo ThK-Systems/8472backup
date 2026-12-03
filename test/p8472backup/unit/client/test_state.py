@@ -8,7 +8,9 @@ from uuid import UUID
 
 import pytest
 
-from p8472backup.client import main, state
+from p8472backup.client import main, repository_operations, state
+from p8472backup.client.connection import ClientConnection
+from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import Action, InitSubAction
 
@@ -31,7 +33,13 @@ def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, mo
     args = ["init", "BACKUP.EXAMPLE.NET.", "--dev", f"--passphrase={user_input}"]
     path = dev_home / ".state" / "8472backup" / "backup.example.net.toml"
 
-    with patch("builtins.input", return_value="Y") as prompt, patch.object(Log, "configure"), patch.object(Log, "info") as info, patch.object(Log, "error") as error, patch.object(main, "_init_repository") as register:
+    with (
+        patch("builtins.input", return_value="Y") as prompt,
+        patch.object(Log, "configure"),
+        patch.object(Log, "info") as info,
+        patch.object(Log, "error") as error,
+        patch.object(RepositoryOperations, "_init_repository") as register,
+    ):
         main.main(args)
         original = path.read_bytes()
         with pytest.raises(SystemExit) as failure:
@@ -68,8 +76,8 @@ def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pyte
 
     with (
         patch.object(Log, "configure"),
-        patch.object(main, "_exchange") as exchange,
-        patch.object(main, "local_host_public_key", return_value=b"ssh-ed25519 key"),
+        patch.object(ClientConnection, "exchange") as exchange,
+        patch.object(repository_operations, "local_host_public_key", return_value=b"ssh-ed25519 key"),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
     ):
         main.main(["init", "backup.example.net", "--skip-ssh", "--skip-confirmation"])
@@ -104,7 +112,7 @@ def test_set_mode_reports_matching_mode_without_a_request(dev_home: Path, capsys
         pass
     original = path.read_bytes()
 
-    with patch.object(Log, "configure"), patch.object(main, "_set_server_mode") as request:
+    with patch.object(Log, "configure"), patch.object(RepositoryOperations, "_set_server_mode") as request:
         main.main(["set-mode", "pull", "--dev"])
 
     request.assert_not_called()

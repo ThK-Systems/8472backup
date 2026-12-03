@@ -1,0 +1,213 @@
+"""Implement client commands for repositories and backup sets."""
+
+import asyncio
+from dataclasses import replace
+from json import dumps
+from os import getenv
+from pathlib import Path
+from uuid import UUID
+
+from p8472backup.client.config import backup_set_files, find_config_dir, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
+from p8472backup.client.connection import ClientConnection
+from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
+from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.common.error import InconsistentStateError
+from p8472backup.common.log import Log
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
+from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
+
+
+class RepositoryOperations:
+    """Run repository and backup-set commands against the selected server."""
+
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, dev: bool, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool) -> None:
+        """Create client state and publish it after repository registration."""
+        directory = find_config_dir()
+        if directory is None:
+            raise ValueError("No client configuration directory found")
+        sets = select_backup_sets(directory, selected_sets)
+
+        client_id = None
+        if skip_ssh and not dev:
+            client_id_text = getenv("P8472BACKUP_CLIENT_ID")
+            if not client_id_text:
+                raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
+            client_id = UUID(client_id_text)
+
+        with prepare_client_state(
+            server,
+            sets,
+            passphrase,
+            dev=dev,
+            mode=mode,
+            client_id=client_id,
+        ) as (state_path, state):
+            if dev:
+                ssh_config = None
+            elif skip_ssh:
+                ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+            else:
+                ssh_config = self._choose_ssh_config()
+                save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
+
+            asyncio.run(
+                self._init_repository(
+                    server,
+                    state,
+                    dev=dev,
+                    skip_ssh=skip_ssh,
+                    ssh_config=ssh_config,
+                )
+            )
+
+        if skip_confirmation:
+            return
+        backup_directory = state_path.parent if dev else state_path.parent.parent
+        if not dev:
+            print()
+        print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
+        if not dev and not skip_ssh and ssh_config is None:
+            print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
+        print()
+        self._confirm_state_backup()
+        print()
+
+    def set_mode(self, mode: BackupMode, *, server: str | None, dev: bool) -> None:
+        """Update the local backup mode after the server accepts the change."""
+        with locked_client_state(server, dev=dev) as (state_path, state, directory_fd):
+            if state.mode == mode:
+                print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
+                return
+            command = None if dev else ClientConnection.ssh_command_for_state(state, server=server)
+            asyncio.run(self._set_server_mode(state, mode, command))
+            write_client_state(state_path, replace(state, mode=mode), directory_fd, replace_existing=True)
+
+    def add_set(self, name: str, *, server: str | None, dev: bool) -> None:
+        """Register a configured backup set and record its confirmed UUID."""
+        with locked_client_state(server, dev=dev) as (state_path, state, directory_fd):
+            if name in state.deleted_backup_sets:
+                raise ValueError(f"Backup set {name!r} was deleted. Choose a different name.")
+            directory = find_config_dir()
+            if directory is None:
+                raise ValueError("No client configuration directory found")
+            set_config = backup_set_files(directory).get(name)
+            if set_config is None:
+                raise ValueError(f"Unknown backup set: {name}")
+            load_backup_set(set_config, server=state.fqdn or state.ip)
+            if name in state.backup_sets:
+                return
+
+            request = {"name": name, "key_id": str(state.default_key_id)}
+            command = None
+            if dev:
+                request["client_id"] = str(state.client_id)
+            else:
+                command = ClientConnection.ssh_command_for_state(state, directory=directory)
+
+            set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
+            if set_id in state.backup_sets.values():
+                raise InconsistentStateError("The server returned a backup set ID already in the client state")
+            updated_state = replace(state, backup_sets={**state.backup_sets, name: set_id})
+            write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+
+    def remove_set(self, name: str, *, server: str | None) -> None:
+        """Retire a server-side set and mark its matching local entry as deleted."""
+        with locked_client_state(server, dev=False) as (state_path, state, directory_fd):
+            command = ClientConnection.ssh_command_for_state(state)
+            removed_id = asyncio.run(self._exchange_set(Action.REMOVE_SET, {"name": name}, command))
+            local_id = state.backup_sets.get(name)
+            if local_id is None:
+                Log.warning("Backup set %r was marked as deleted on the server. It is missing from the local client state.", name)
+            elif local_id != removed_id:
+                Log.warning("Backup set %r was marked as deleted on the server. Its UUID differs from the local client state.", name)
+            elif name not in state.deleted_backup_sets:
+                updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
+                write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+
+    def remove_repo(self, *, server: str | None) -> None:
+        """Retire the repository and record the server's confirmation locally."""
+        with locked_client_state(server, dev=False) as (state_path, state, directory_fd):
+            command = ClientConnection.ssh_command_for_state(state)
+            asyncio.run(ClientConnection.exchange(Action.REMOVE_REPO, 0, command=command))
+            if not state.repository_deleted:
+                write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
+
+    async def _init_repository(self, server: str, state: ClientState, *, dev: bool, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
+        """Register the client and its initial sets after any required SSH setup."""
+        registration: dict[str, object] = {
+            "client_id": str(state.client_id),
+            "mode": state.mode,
+            "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
+        }
+        if not dev and state.mode == BackupMode.PULL:
+            registration["client_host_key"] = local_host_public_key().decode("ascii")
+        payload = dumps(registration).encode("utf-8")
+        if len(payload) > MAX_INIT_BYTES:
+            raise ValueError("Init request exceeds the maximum size")
+
+        command = None
+        if not dev:
+            if skip_ssh:
+                command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
+            else:
+                command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
+                if state.mode == BackupMode.PULL:
+                    await self._install_server_pull_key(state, command)
+        await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
+
+    @staticmethod
+    async def _install_server_pull_key(state: ClientState, command: list[str] | None) -> None:
+        """Fetch the server's pull key and authorize it on the client."""
+        key = await ClientConnection.exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
+        if not key:
+            raise ValueError("Server pull public key is unavailable")
+        install_pull_key(state.fqdn or state.ip, key)
+
+    async def _set_server_mode(self, state: ClientState, mode: BackupMode, command: list[str] | None) -> None:
+        """Request a server-side mode change and prepare pull SSH if needed."""
+        request: dict[str, str] = {"mode": mode}
+        if command is None:
+            request["client_id"] = str(state.client_id)
+        elif mode == BackupMode.PULL:
+            request["client_host_key"] = local_host_public_key().decode("ascii")
+            await self._install_server_pull_key(state, command)
+        response = await ClientConnection.exchange(Action.SET_MODE, MAX_ERROR_BYTES, payload=dumps(request).encode("utf-8"), command=command)
+        if response:
+            error = response.decode("utf-8")
+            if not error.isprintable():
+                raise ValueError("Invalid set-mode error response")
+            raise ValueError(error)
+
+    @staticmethod
+    async def _exchange_set(action: Action, request: dict[str, str], command: list[str] | None) -> UUID:
+        """Send a bounded JSON request to add or remove a set and return its UUID."""
+        operation = action.name.lower().replace("_", "-")
+        payload = dumps(request).encode("utf-8")
+        if len(payload) > MAX_SET_REQUEST_BYTES:
+            raise ValueError(f"{operation.capitalize()} request exceeds the maximum size")
+        response = await ClientConnection.exchange(action, UUID_BYTES, payload=payload, command=command)
+        if len(response) != UUID_BYTES:
+            raise ValueError(f"Invalid {operation} response")
+        return UUID(bytes=response)
+
+    @staticmethod
+    def _choose_ssh_config() -> Path | None:
+        """Prompt for managed SSH or a custom SSH config path."""
+        try:
+            while True:
+                choice = input("Use a managed key pair [M] or your own SSH config [C]? [M] ").strip().upper()
+                if choice in ("", "M"):
+                    return None
+                if choice == "C":
+                    return ssh_config_path(input("SSH config path: ").strip(), Path.cwd())
+        except EOFError:
+            raise ValueError("SSH setup was not confirmed") from None
+
+    @staticmethod
+    def _confirm_state_backup() -> None:
+        """Require confirmation that the client state has been backed up."""
+        try:
+            while input("Have you backed up the client state? [Y] ").upper() != "Y":
+                pass
+        except EOFError:
+            raise SystemExit(1) from None

@@ -13,6 +13,23 @@ from typing import cast
 from p8472backup.common.log import Log
 
 
+_SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
+
+
+def find_config_dir() -> Path | None:
+    """Return the first directory containing a client or backup set TOML."""
+    for location in (os.getenv("8472BACKUP_CONFIG_DIR"), "~/.config/8472backup", "~/.8472backup", _SYSTEM_CONFIG_DIR):
+        if not location:
+            continue
+        directory = Path(location).expanduser()
+        try:
+            if backup_set_files(directory) or (directory / "client.toml").is_file():
+                return directory
+        except FileNotFoundError, NotADirectoryError:
+            continue
+    return None
+
+
 def backup_set_files(directory: Path) -> dict[str, Path]:
     """Find backup set TOMLs by name."""
     with scandir(directory) as entries:
