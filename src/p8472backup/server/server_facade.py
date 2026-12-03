@@ -9,6 +9,7 @@ from uuid import UUID
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
+from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server.repository import BackupMode, Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
@@ -36,11 +37,21 @@ class ServerFacade:
         mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
         client_host_key: bytes | None = None,
+        protected_keys: Mapping[UUID, ProtectedKey] | None = None,
         resume: bool = False,
     ) -> Repository:
         """Register the initial backup sets or confirm a matching registration."""
         try:
-            return RepositoryService().init_repository(self._storage_root / str(client_id), client_id, backup_sets.items(), mode=mode, backup_set_names=backup_set_names, client_host_key=client_host_key, resume=resume)
+            return RepositoryService().init_repository(
+                self._storage_root / str(client_id),
+                client_id,
+                backup_sets.items(),
+                mode=mode,
+                backup_set_names=backup_set_names,
+                client_host_key=client_host_key,
+                protected_keys=protected_keys,
+                resume=resume,
+            )
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             Log.warning("Operation init_repository failed client_id=%s reason=%s", client_id, type(error).__name__)
             raise

@@ -82,6 +82,15 @@ class Repository:
         return self.path / "backup-sets" / f"{backup_set_id}.json"
 
     @property
+    def keys_directory(self) -> Path:
+        """Return the directory containing the protected key-domain keys."""
+        return self.path / "keys"
+
+    def protected_key_file(self, key_id: UUID) -> Path:
+        """Return the protected key file for the selected domain."""
+        return self.keys_directory / f"{key_id}.json"
+
+    @property
     def data_directory(self) -> Path:
         """Return the directory containing indexes and packs."""
         return self.path / "data"

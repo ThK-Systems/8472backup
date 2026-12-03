@@ -23,10 +23,12 @@ from p8472backup.archive.objects import TYPE_DATA, TYPE_SNAPSHOT, Object
 from p8472backup.client import connection, main as client_main, repository_operations
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
+from p8472backup.client.encryption import unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
@@ -443,14 +445,24 @@ def test_init_retries_after_losing_repository_confirmation(tmp_path: Path, init_
             assert not tuple(state_root.glob("*.toml"))
             assert (await _run_client(init_environment, "set-mode", "push", "--dev"))[2].startswith(b"ERROR Set-mode failed: No client state files")
             original = pending.read_bytes()
-            client_id = tomllib.loads(original.decode())["client"]["client_id"]
+            state = tomllib.loads(original.decode())
+            client_id = state["client"]["client_id"]
+            key_id = state["client"]["default_key_id"]
             metadata = storage / client_id / "repository.json"
             original_metadata = metadata.read_bytes()
+            key_file = storage / client_id / "keys" / f"{key_id}.json"
+            original_key = key_file.read_bytes()
+            assert key_file.parent.stat().st_mode & 0o777 == 0o700
+            assert key_file.stat().st_mode & 0o777 == 0o600
 
             assert (await _run_init(init_environment, dev=True))[0] == 0
             assert not pending.exists()
             assert _check_repository(state_root, storage, BackupMode.PULL) == original
             assert metadata.read_bytes() == original_metadata
+            assert key_file.read_bytes() == original_key
+            protected_key = ProtectedKey.from_record(json.loads(original_key))
+            passphrase = state["key_domains"][key_id]["passphrase"]
+            assert len(unprotect_key(protected_key, passphrase, client_id=UUID(client_id), key_id=UUID(key_id))) == KEY_SIZE
 
     asyncio.run(check())
 
@@ -466,6 +478,21 @@ def test_bare_init_is_denied_on_the_regular_socket(tmp_path: Path, init_environm
             assert not tuple(storage.iterdir())
 
     asyncio.run(check())
+
+
+def test_init_rejects_a_protected_key_for_an_unregistered_domain(tmp_path: Path) -> None:
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    client_id = uuid4()
+    record = ProtectedKey(bytes(16), bytes(12), bytes(48)).to_record()
+    request = {
+        "client_id": str(client_id),
+        "mode": "push",
+        "backup_sets": {str(uuid4()): {"name": "first", "key_id": str(uuid4())}},
+        "protected_keys": {str(uuid4()): record},
+    }
+
+    assert unix_socket._init_repository(facade, json.dumps(request).encode(), client_id) == b"Repository initialization failed"
+    assert not tuple(tmp_path.iterdir())
 
 
 def test_add_set_retries_after_losing_confirmation(tmp_path: Path, init_environment: dict[str, str]) -> None:
@@ -692,7 +719,7 @@ def test_dev_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, in
 def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, storage_configured: bool) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_ENV"):
         monkeypatch.setenv(name, connector_environment[name])
-    state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "", {"first": uuid4()}, BackupMode.PULL)
+    state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "test passphrase", {"first": uuid4()}, BackupMode.PULL)
     connector = str(tmp_path / "8472backup-connector")
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
     expected = "Server pull public key is unavailable" if storage_configured else "P8472BACKUP_STORAGE_ROOT is not configured on the server"
@@ -779,7 +806,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
             if matched:
                 assert (status, stderr) == (0, b"")
                 assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
-                assert b"only place where the client stores the keys and passphrases needed for recovery" in stdout
+                assert b"client IDs and passphrases needed for recovery" in stdout
                 assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 (state_path,) = state_root.glob("*.toml")

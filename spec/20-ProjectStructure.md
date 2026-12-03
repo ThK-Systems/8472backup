@@ -122,6 +122,7 @@ The agreed repository layout is:
   repository.json
   snapshot-registry.json
   backup-sets/<set-id>.json
+  keys/<key-id>.json
   snapshots/<set-id>/<snapshot-id>.json
   snapshots/<set-id>/<snapshot-id>.catalog
   data/packs/<key-id>/<pack-id>.pack

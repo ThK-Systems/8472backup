@@ -132,6 +132,7 @@ The façade derives the repository path as `<storage_root>/<client_id>` from the
 <repo-root>/
   repository.json
   snapshot-registry.json
+  keys/<key-id>.json
   snapshots/<backup-set-id>/<snapshot-id>.json
   snapshots/<backup-set-id>/<snapshot-id>.catalog
   data/packs/<key-id>/<pack-id>.pack
@@ -140,7 +141,7 @@ The façade derives the repository path as `<storage_root>/<client_id>` from the
 
 The repository object carries the host's backup `mode`, which defaults to `pull`. `Repository.set_mode()` changes it in memory. `ServerFacade.set_mode(client_id, mode)` opens the verified client's repository under its lock and passes the repository and held lock to `RepositoryService.set_mode()`. The repository service rejects mode changes for retired repositories. A change applies to all sets of the client. To persist a changed mode, the service writes and syncs a temporary file, atomically replaces the metadata file, and syncs the repository directory. If the requested mode is already set, the operation returns successfully without rewriting metadata. Section 13.1 defines how host mode changes will be communicated for scheduling.
 
-The client initiates repository setup in both modes. The server requires at least one valid backup set and registers all accepted sets as one initialization. Reserve the new path exclusively, prepare storage for the accepted sets and their key domains, and initialize an empty snapshot register. Publish `repository.json` after these dependencies are durable. If the repository directory already exists and `repository.json` is missing, report that initialization may have been interrupted. Propagate initialization errors to the caller and preserve any existing or partially created repository files. The backup server administrator handles inspection and cleanup before retrying.
+The client initiates repository setup in both modes. The server requires at least one valid backup set and registers all accepted sets as one initialization. Reserve the new path exclusively, prepare storage for the accepted sets and their key domains, store the submitted protected keys, and initialize an empty snapshot register. Publish `repository.json` after these dependencies are durable. If the repository directory already exists and `repository.json` is missing, report that initialization may have been interrupted. Propagate initialization errors to the caller and preserve any existing or partially created repository files. The backup server administrator handles inspection and cleanup before retrying.
 
 `repository.json` in the repository root is UTF-8 JSON and contains repository metadata and the registered backup sets. Repository metadata includes the client UUID and mode. Registered sets are keyed by set UUID and include their key-domain IDs. The façade must check the stored client UUID against the verified identity and resolve the key domain from the registered set. The server stores the latest accepted prune rule in `backup-sets/<set-id>.json` at the repository root. This UTF-8 file contains a string field `prune`, for example `{"prune": "7d4w3M1y"}`. The exact schema for the pull SSH target and scheduling remains OPEN.
 

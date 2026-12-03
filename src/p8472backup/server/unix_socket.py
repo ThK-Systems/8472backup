@@ -21,6 +21,7 @@ from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, read_object_ids
+from p8472backup.protocol.protected_key import ProtectedKey
 
 
 if TYPE_CHECKING:
@@ -350,12 +351,13 @@ async def _backup_error(writer: asyncio.StreamWriter, request: header.FrameHeade
 
 
 def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+    """Validate the registration and store its opaque protected keys."""
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.repository import Repository
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or set(request) - {"client_host_key"} != {"client_id", "mode", "backup_sets"}:
+        if not is_json_object(request) or set(request) - {"client_host_key"} != {"client_id", "mode", "backup_sets", "protected_keys"}:
             raise ValueError("Invalid init request")
         raw_client_id, mode, sets = request["client_id"], request["mode"], request["backup_sets"]
         if not isinstance(raw_client_id, str) or not Repository.is_backup_mode(mode) or not is_json_object(sets):
@@ -384,7 +386,18 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
                 raise ValueError("Duplicate backup set ID")
             backup_sets[set_id] = UUID(raw_key_id)
             names[set_id] = name
-        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key, resume=True)
+        records = request["protected_keys"]
+        if not is_json_object(records):
+            raise ValueError("Invalid protected keys in init request")
+        protected_keys: dict[UUID, ProtectedKey] = {}
+        for raw_key_id, record in records.items():
+            if not isinstance(raw_key_id, str):
+                raise ValueError("Invalid protected key domain ID")
+            key_id = UUID(raw_key_id)
+            if key_id in protected_keys:
+                raise ValueError("Duplicate protected key domain ID")
+            protected_keys[key_id] = ProtectedKey.from_record(record)
+        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key, protected_keys=protected_keys, resume=True)
     except FileExistsError:
         return b"Backup repository already exists."
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:

@@ -13,6 +13,7 @@ from uuid import UUID
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
+from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
@@ -120,6 +121,7 @@ class RepositoryService:
         mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
         client_host_key: bytes | None = None,
+        protected_keys: Mapping[UUID, ProtectedKey] | None = None,
         resume: bool = False,
     ) -> Repository:
         """Create the repository, or confirm an identical registration on retry."""
@@ -139,6 +141,9 @@ class RepositoryService:
             raise ValueError("At least one backup set is required")
         if not names.keys() <= sets.keys():
             raise ValueError("Backup set names must refer to registered sets")
+        if protected_keys is not None and set(protected_keys) != {backup_set.key_id for backup_set in sets.values()}:
+            raise ValueError("Protected keys must match the registered key domains")
+        keys = protected_keys or {}
         repository = Repository(path, client_id, sets, mode=mode)
         detached = path.with_name(f"{_DELETION_PREFIX}{client_id}")
         with reserve_operation():
@@ -154,7 +159,7 @@ class RepositoryService:
                 except FileNotFoundError as missing_metadata:
                     self._raise_missing_repository_metadata(missing_metadata)
                 if resume:
-                    return self._confirm_registration(repository, client_host_key)
+                    return self._confirm_registration(repository, client_host_key, keys.keys())
                 raise FileExistsError("Backup repository already exists.") from error
             # Maintenance may have detached the previous repository just before mkdir.
             if os.path.lexists(detached):
@@ -168,6 +173,10 @@ class RepositoryService:
                     lock.require_held_for(directory).mkdir(mode=0o700)
 
                 self._create_backup_set_storage(repository, sets.values(), lock)
+                if keys:
+                    lock.require_held_for(repository.keys_directory).mkdir(mode=0o700)
+                    for key_id, protected_key in keys.items():
+                        write_json(repository.protected_key_file(key_id), lock, protected_key.to_record())
                 for directory in (repository.data_directory, repository.path, repository.path.parent):
                     sync_directory(directory)
 
@@ -175,10 +184,11 @@ class RepositoryService:
                 write_json(repository.path / SNAPSHOT_REGISTRY_NAME, lock, register)
                 MetadataRecovery.initialize(repository.path, client_id, lock, register)
                 self._write_metadata(repository, lock)
-        Log.info("Repository initialized client_id=%s mode=%s backup_sets=%d", client_id, mode, len(sets))
+        Log.info("Repository initialized client_id=%s mode=%s backup_sets=%d protected_keys=%d", client_id, mode, len(sets), len(keys))
         return repository
 
-    def _confirm_registration(self, expected: Repository, client_host_key: bytes | None) -> Repository:
+    def _confirm_registration(self, expected: Repository, client_host_key: bytes | None, key_ids: Collection[UUID]) -> Repository:
+        """Confirm a registration without replacing any published keys."""
         with RepositoryLock(expected.path) as lock:
             current = self._read_metadata(expected.path, lock, client_id=expected.client_id)
             if current.deleted or current.mode != expected.mode or current.backup_sets != expected.backup_sets:
@@ -187,6 +197,8 @@ class RepositoryService:
                 entries = known_host_entries(ssh_directory() / "known_hosts", str(current.client_id))
                 if not entries or any(entry.lstrip().startswith(b"@") or b" ".join(entry.split()[1:3]) != client_host_key for entry in entries):
                     raise InconsistentStateError(f"SSH host key for {current.client_id} differs from the pinned key")
+            for key_id in key_ids:
+                ProtectedKey.from_record(read_json(current.protected_key_file(key_id), lock, workspace="protected key"))
             # Metadata may already be visible after an interrupted directory sync.
             sync_directory(current.path)
             return current

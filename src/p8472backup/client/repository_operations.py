@@ -5,6 +5,7 @@ from dataclasses import replace
 from json import dumps
 from os import getenv
 from pathlib import Path
+from secrets import token_bytes
 from uuid import UUID
 
 from p8472backup.client.config import backup_set_files, find_config_dir, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
@@ -15,6 +16,7 @@ from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
+from p8472backup.protocol.protected_key import KEY_SIZE
 
 
 class RepositoryOperations:
@@ -65,7 +67,7 @@ class RepositoryOperations:
         backup_directory = state_path.parent if dev else state_path.parent.parent
         if not dev:
             print()
-        print(f"Back up the contents of {backup_directory} regularly. This is the only place where the client stores the keys and passphrases needed for recovery.")
+        print(f"Back up the contents of {backup_directory} regularly. It contains the client IDs and passphrases needed for recovery.")
         if not dev and not skip_ssh and ssh_config is None:
             print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
         print()
@@ -134,6 +136,8 @@ class RepositoryOperations:
 
     async def _init_repository(self, server: str, state: ClientState, *, dev: bool, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
         """Register the client and its initial sets after any required SSH setup."""
+        from p8472backup.client.encryption import protect_key
+
         registration: dict[str, object] = {
             "client_id": str(state.client_id),
             "mode": state.mode,
@@ -141,6 +145,8 @@ class RepositoryOperations:
         }
         if not dev and state.mode == BackupMode.PULL:
             registration["client_host_key"] = local_host_public_key().decode("ascii")
+        protected_key = protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
+        registration["protected_keys"] = {str(state.default_key_id): protected_key.to_record()}
         payload = dumps(registration).encode("utf-8")
         if len(payload) > MAX_INIT_BYTES:
             raise ValueError("Init request exceeds the maximum size")
