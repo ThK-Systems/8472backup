@@ -45,6 +45,7 @@ def main() -> None:
 
 
 async def _run_server() -> None:
+    Log.info("Starting server")
     clock = TrustedTime()
     try:
         await clock.synchronize()
