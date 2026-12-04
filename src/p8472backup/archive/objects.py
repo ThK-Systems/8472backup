@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 from collections.abc import Callable
 from dataclasses import dataclass
 from struct import Struct
@@ -26,6 +27,13 @@ TYPE_SNAPSHOT = 3
 # Provisional IDs for the encryption envelope.
 ENCRYPTION_AES256_GCM = 1
 ENCRYPTION_AES256_OCB = 2
+
+
+def identify_content(id_key: bytes, object_type: int, content: bytes) -> ObjectId:
+    """Compute the stable ID from the object type and its canonical content."""
+    mac = hmac.new(id_key, object_type.to_bytes(2, "little"), "sha256")
+    mac.update(content)
+    return mac.digest()
 
 
 @dataclass(frozen=True)

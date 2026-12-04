@@ -19,7 +19,7 @@ There are separate roles for:
 - secret material for deriving encryption keys;
 - passphrase-derived keys used to protect stored secret material.
 
-These roles MUST NOT be collapsed into one raw key used interchangeably. Independent keys may be generated or derived through an established KDF with explicit domain separation. Exact construction remains OPEN.
+The client uses a random 32-byte key-domain key as input to distinct HKDF-SHA-256 derivations for identifiers and writing sessions. The passphrase protects the stored key-domain key as described in section 7.5.
 
 ### 7.2 Authenticated encryption
 
@@ -27,9 +27,9 @@ Cryptographic primitives MUST come from established implementations; do not inve
 
 An encrypted object MUST bind its ciphertext to the intended object identity, object role, format, and repository/key scope through an explicit authenticated context. Additional authenticated data (AAD) is suitable for fields that need authentication without encryption.
 
-Define what is authenticated directly in the envelope and what is bound through references. Reject unexpected object types and unsupported formats. Authentication failure MUST NOT produce accepted restored data.
+The client compares the received header with the expected object ID and type and verifies the stored body length. It authenticates and decrypts the body before passing plaintext to a content codec. It then verifies the decoded content against its expected keyed ID. Reject unexpected object types, unsupported formats, and authentication failures.
 
-The exact envelope, authenticated fields, algorithm identifiers, parsing bounds, and decompression limits remain OPEN and must be specified before committing an on-disk format.
+Remote object transfer and full filesystem restore remain open, including bounded reads and decompression limits for those operations.
 
 ### 7.3 Session-derived encryption keys
 
@@ -53,21 +53,30 @@ Requirements:
 - Restore MUST work using durable recovery secrets and stored public session information; it MUST NOT require retaining a separate secret for every historical session.
 - Do not claim forward secrecy: compromise of the durable derivation secret can expose historical data encrypted under keys derived from it.
 
-The client uses HKDF-SHA-256 with a random 24-byte session identifier as salt and a context that includes the client and key-domain UUIDs. The 12-byte big-endian nonce counter starts at zero for each session. The client authenticates the two UUIDs and the serialized common object header as AAD. A session is limited to 2^24 objects and 2^32 blocks, counting the plaintext, AAD, length block, and tag mask. Opening a session after reaching either limit requires a fresh session identifier.
+The client derives 32 bytes with HKDF-SHA-256 using the key-domain key as input and a random 24-byte session identifier as salt. The `info` bytes are `b"8472backup AES-256-GCM write session v1\0"` followed by the client UUID and key-domain UUID as 16 binary bytes each. The 12-byte big-endian nonce counter starts at zero for each session. The client authenticates the two UUIDs in that order followed by the serialized 44-byte common object header as AAD. A session is limited to 2^24 objects and 2^32 blocks, counting the plaintext, AAD, length block, and tag mask. The writer opens a fresh session before writing an object that would exceed either limit.
 
-The durable key hierarchy and the stored envelope layout and overhead remain OPEN.
+All three object types use this version 1 body layout after the common header.
+
+| Body offset | Field | Length |
+| --- | --- | --- |
+| 0 | Session ID | 24 bytes |
+| 24 | Nonce | 12 bytes |
+| 36 | Ciphertext of the serialized content, including its type-specific header and padding | Variable `N` bytes |
+| `36 + N` | AES-GCM tag | 16 bytes |
+
+The common header declares `length = N + 52`. Its `type` selects the content codec after authentication.
 
 ### 7.4 Stable identifiers remain independent of sessions
 
-Deduplication identifiers MUST remain stable within their configured host/set key domain across writing sessions. During development, use HMAC-SHA-256 over plaintext with a secret identifier key, through Python's standard-library `hmac` and `hashlib` modules. The ID width is fixed at 32 binary bytes, displayed as 64 hexadecimal characters when needed. The object-ID algorithm is not configurable on either client or server. The development choice may be revisited before release through an explicit code change, with keyed BLAKE3 as a possible candidate. Migration design and implementation are DEFERRED; no migration machinery is requested now. Changing code must not silently reinterpret existing repository identities. Key derivation, role separation, and exact authenticated encoding remain subject to explicit design review.
+Deduplication identifiers MUST remain stable within their configured host/set key domain across writing sessions. The client derives a 32-byte identifier key from the key-domain key using HKDF-SHA-256. The salt is the key-domain UUID as 16 binary bytes. The `info` bytes are `b"8472backup object ID v1\0"` followed by the client UUID as 16 binary bytes.
 
-This development choice adds no runtime dependency. See the [Python HMAC documentation](https://docs.python.org/3.12/library/hmac.html). Other algorithms are not alternative configuration values for object IDs; a pre-release code change is a separate decision.
+The object ID is HMAC-SHA-256 of the two-byte little-endian object type followed by the canonical content. Type 1 uses the original chunk bytes. Types 2 and 3 use their uncompressed serialization with zero-length padding. The ID width is 32 binary bytes, displayed as 64 hexadecimal characters when needed. Python's standard-library `hmac` implements this development format. Algorithm changes and identity migrations require a separate design decision.
 
 Session-specific ciphertext MUST NOT define the logical deduplication identity. Existing objects with the same logical ID are reused rather than replaced by a new encryption of the same plaintext.
 
 The server cannot verify a keyed plaintext ID against plaintext without the key. A malicious client can therefore submit bad new content; server authorization and immutability MUST still prevent it from replacing objects required by earlier retained snapshots.
 
-Host/set isolation follows chapter 4. There is no cross-host deduplication, and independently keyed sets have independent identifier namespaces. Define identifier domain separation for object roles.
+Host/set isolation follows chapter 4. Independently keyed sets and hosts have separate identifier namespaces.
 
 The Python implementation defines `ObjectId` as a type alias for `bytes` and `OBJECT_ID_SIZE = 32` in `archive/objects.py`. Use this common alias for object references, including snapshot root IDs and catalogue entries. Header encoding and implemented ID-length validation use the same constant. The alias names the role of the bytes; it does not enforce their length by itself.
 
@@ -211,7 +220,7 @@ The client encrypts and authenticates the 13-byte subheader, chunk data, and pad
 
 The client rejects unknown compression identifiers and checks that decoding produces exactly `chunk_size` bytes. A compressed chunk contains one complete frame. Zstandard frames for nonempty chunks include their content size. The client stores empty chunks uncompressed and can still read existing empty Zstandard frames without a content size. The common header's size limit applies to the entire stored body, including cryptographic overhead.
 
-The provisional code constants for encryption are 1 (AES-256-GCM) and 2 (AES-256-OCB). The stored envelope encoding remains open.
+The version 1 stored body uses the AES-256-GCM layout in section 7.3.
 
 #### Type 2 metadata object
 

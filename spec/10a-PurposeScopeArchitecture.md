@@ -95,10 +95,10 @@ Transport authentication is separate from encryption keys and stable UUIDs. SSH 
 
 | Area | Direction | Remaining decisions |
 | --- | --- | --- |
-| Backup encryption | AES-256-GCM via `cryptography`; only clients hold data decryption keys | Stored envelope format and durable key storage |
-| Key lifecycle | HKDF-SHA-256 session keys, separate stable identity key material | Durable key hierarchy and session rotation in the backup pipeline |
+| Backup encryption | AES-256-GCM via `cryptography` with the stored body defined in chapter 7 | Remote object upload and verified filesystem restore |
+| Key lifecycle | HKDF-SHA-256 derives separate identifier and session keys from one protected key-domain key | Passphrase changes and key-domain replacement |
 | Passphrase protection | Argon2id via `cryptography` with 128 MiB, three passes, and four lanes; AES-256-GCM key wrapping | Unattended unlocking and retrieval for backup and restore |
-| Deduplication identifiers | Development uses HMAC-SHA-256 over plaintext; fixed 32-byte binary IDs; no user-configurable algorithm | Pre-release algorithm review, key derivation, domain separation, authenticated context, format; migration deferred |
+| Deduplication identifiers | Development uses HMAC-SHA-256 over object type and canonical plaintext with fixed 32-byte binary IDs | Pre-release algorithm review and migration |
 | Snapshots | Independent snapshot roots, server snapshot JSON, binary object catalogues, and publication through a server-owned register | Exact JSON schemas, registry integrity and recovery, development-format transition |
 | Physical storage | Packs of independently encrypted objects from the first snapshot increment, following Borg 2's logical/physical separation | Layout, sizes, recovery, concurrency |
 | Cleanup | Asynchronous jobs reclaim retired scopes and compact packs during idle periods. The server validates registered snapshot catalogues and marks referenced objects for compaction. | Idle admission, frequency, threshold, crash recovery, and whether a persistent reference index is needed later |

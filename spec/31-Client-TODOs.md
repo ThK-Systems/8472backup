@@ -22,7 +22,7 @@ When the server returns a wait response because the backup-set concurrency limit
 
 ## 4. Source filesystem traversal
 
-Walk source paths, apply exclusions, and collect filesystem metadata. Define how to handle symlinks, hard links, read failures, and files that change while being read. Decide which conditions make a run fail or count as partial.
+The encrypted object iterator walks selected sources and collects attributes for regular files, directories, and symlinks. It captures symlink targets and rejects unsupported entries and regular files that change during reading. Define how to preserve hard links and when source read failures can produce a partial snapshot.
 
 ## 5. Content-defined chunking
 
@@ -30,19 +30,19 @@ Apply the client FastCDC chunker to each source file. Use the agreed initial siz
 
 ## 6. Object IDs and deduplication
 
-Derive 32-byte object IDs from plaintext using HMAC-SHA-256. Batch object-ID existence queries, send only missing object bodies, and report reused IDs as part of the snapshot membership.
+The client derives a stable HMAC-SHA-256 identifier key and computes type-specific 32-byte IDs for the object iterator and existing data-chunk announcements. Connect the complete snapshot to batched existence queries and transfer requests, and report reused IDs as part of snapshot membership.
 
 ## 7. Compression
 
-Apply the validated `[compression].algorithm` setting when preparing objects for encryption and upload. The content encoders for chunks, metadata, and snapshot roots already select the smaller representation.
+The encrypted object iterator applies the validated `[compression].algorithm` setting before encryption. The content encoders for chunks, metadata, and snapshot roots select the smaller representation.
 
 ## 8. Encryption and key management
 
-Use Argon2id to derive a protection key from the client's master passphrase for stored key material. Define the encrypted object envelope needed for restore and connect it to the AES-256-GCM implementation and session-key derivation. Define how scheduled backups unlock the local key material. See the [cryptography spec](10b-CryptographyObjectsAndPacks.md#7-cryptography-and-recovery-key-material).
+The client writes and verifies the AES-256-GCM body format and derives fresh session keys as needed. Stored key material is protected using a key derived from the client's passphrase by Argon2id. Define how scheduled backups unlock the key material. See the [cryptography spec](10b-CryptographyObjectsAndPacks.md#7-cryptography-and-recovery-key-material).
 
 ## 9. Directory tree and metadata format
 
-Build file and directory objects from the source iterator and add the resulting source-root IDs to `SnapshotRootContent`. Capture the selected filesystem attributes and effective configuration when creating these objects. Define how to preserve and restore attributes beyond those specified by the content format.
+The client object iterator captures filesystem attributes, writes directory objects after their children, and finishes with a `SnapshotRootContent` containing the source-root IDs and effective configuration. Define how to restore the captured attributes and preserve attributes beyond those specified by the content format.
 
 ## 10. Backup completion
 

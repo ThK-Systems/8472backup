@@ -1,12 +1,17 @@
 from dataclasses import replace
+from hmac import digest
 from uuid import UUID
 
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from p8472backup.archive.objects import TYPE_DATA, Object
+from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD
+from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, identify_content
+from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import encryption
-from p8472backup.client.encryption import WriteSession, decrypt_object, derive_protection_key, protect_key, unprotect_key
+from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, decrypt_object, derive_id_key, derive_protection_key, protect_key, unprotect_key
 from p8472backup.protocol.protected_key import ProtectedKey
 
 
@@ -132,3 +137,98 @@ def test_rejects_encryption_after_session_budget_is_used(monkeypatch: pytest.Mon
 def test_rejects_invalid_encryption_inputs(key: bytes, session_id: bytes, nonce: bytes, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         decrypt_object(key, _HEADER, b"", client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=session_id, nonce=nonce)
+
+
+def test_derives_stable_id_key_with_expected_hkdf_parameters() -> None:
+    # Reference output from the OpenSSL CLI with the key UUID salt and client UUID context.
+    expected = bytes.fromhex("2874fc52cea80dc937a6c9daefb7b313ba4fc6e110d0657a8c6833a755c69c29")
+
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID) == expected
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=UUID(int=3), key_id=_KEY_ID) != expected
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=UUID(int=3)) != expected
+    with pytest.raises(ValueError, match="32 bytes"):
+        derive_id_key(b"", client_id=_CLIENT_ID, key_id=_KEY_ID)
+
+
+def test_identifies_same_bytes_in_distinct_object_types() -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    inputs = ((TYPE_DATA, b"\x01\x00"), (TYPE_METADATA, b"\x02\x00"), (TYPE_SNAPSHOT, b"\x03\x00"))
+    ids = {identify_content(id_key, object_type, _PLAINTEXT) for object_type, _ in inputs}
+    assert ids == {digest(id_key, prefix + _PLAINTEXT, "sha256") for _, prefix in inputs}
+    assert len(ids) == len(inputs)
+
+
+@pytest.mark.parametrize(
+    ("object_type", "content"),
+    (
+        (TYPE_DATA, DataContent(COMPRESSION_NONE, 3, b"abc")),
+        (TYPE_METADATA, MetaContent({"type": "directory"}, children={b"child": b"c" * 32})),
+        (TYPE_SNAPSHOT, SnapshotRootContent({"backup_config": {}}, (b"r" * 32,))),
+    ),
+)
+def test_round_trips_all_encrypted_contents_with_stable_ids(object_type: int, content: ArchiveContent) -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    first = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    second = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    header, body = first.encrypt_content(content, id_key)
+    padded = replace(content, padding=b"padding")
+    padded_header, padded_body = second.encrypt_content(padded, id_key)
+
+    assert header.object_type == padded_header.object_type == object_type
+    assert header.object_id == padded_header.object_id
+    assert header.length == len(body) == len(content.to_plaintext()) + 52
+    assert body[:24] == first.session_id and padded_body[:24] == second.session_id
+    assert body[24:36] == padded_body[24:36] == bytes(12)
+    for obj, ciphertext, expected in ((header, body, content), (padded_header, padded_body, padded)):
+        decoded = decrypt_content(_ENCRYPTION_KEY, id_key, obj, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=header.object_id, expected_type=object_type)
+        assert decoded == expected
+
+
+@pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+@pytest.mark.parametrize(
+    "content",
+    (
+        DataContent(COMPRESSION_NONE, 1280, b"8472backup" * 128),
+        MetaContent({"type": "directory"}, children={f"report-{index}".encode(): index.to_bytes(32, "little") for index in range(32)}),
+        SnapshotRootContent({"backup_config": {"common": {"paths": [f"/srv/backup-{index}" for index in range(32)]}}}),
+    ),
+)
+def test_encrypted_compression_preserves_the_object_id(codec: int, module: str, content: ArchiveContent) -> None:
+    pytest.importorskip(module)
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    original, _ = session.encrypt_content(content, id_key)
+    compressed, ciphertext = session.encrypt_content(content, id_key, compression=codec)
+
+    assert compressed.object_id == original.object_id
+    assert compressed.length == len(ciphertext) < original.length
+    decoded = decrypt_content(_ENCRYPTION_KEY, id_key, compressed, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=original.object_id, expected_type=original.object_type)
+    assert decoded == (replace(content, compression=codec) if isinstance(content, DataContent) else content)
+
+
+def test_rejects_tampered_body_and_unexpected_object_reference() -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    header, body = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"abc"), id_key)
+    other_header, _ = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"def"), id_key)
+    tampered = body[:-1] + bytes((body[-1] ^ 1,))
+    cases = (
+        (body, other_header.object_id, TYPE_DATA, "Unexpected object ID"),
+        (body, header.object_id, TYPE_METADATA, "Unexpected object type"),
+        (body[:-1], header.object_id, TYPE_DATA, "Invalid encrypted object body length"),
+        (tampered, header.object_id, TYPE_DATA, "Object authentication failed"),
+    )
+    for ciphertext, expected_id, expected_type, message in cases:
+        with pytest.raises(ValueError, match=message):
+            decrypt_content(_ENCRYPTION_KEY, id_key, header, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=expected_id, expected_type=expected_type)
+
+
+def test_rejects_authenticated_content_with_incorrect_id() -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    plaintext = DataContent(COMPRESSION_NONE, 3, b"abc").to_plaintext()
+    header = Object(TYPE_DATA, identify_content(id_key, TYPE_DATA, b"different bytes"), len(plaintext) + 52)
+    nonce, ciphertext = session.encrypt(header, plaintext)
+
+    with pytest.raises(ValueError, match="Object content does not match its ID"):
+        decrypt_content(_ENCRYPTION_KEY, id_key, header, session.session_id + nonce + ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=header.object_id, expected_type=TYPE_DATA)

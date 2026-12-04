@@ -102,16 +102,18 @@ def _walk(path: Path, relative: str, is_directory: bool, rules: list[_Rule], inh
             pending.pop()
 
 
-def iter_backup_entries(set_file: Path, *, server: str | None = None) -> Iterator[Path]:
+def iter_backup_entries(set_file: Path, *, server: str | None = None, settings: dict[str, object] | None = None) -> Iterator[Path]:
     """Yield selected paths in traversal order without following directory symlinks.
 
     Relative source and rule file paths start at the set file's directory.
     Relative glob paths start at each source root. Bare patterns match basenames.
+    A caller may pass the validated settings already loaded for the run.
     """
-    config = load_backup_set(set_file, server=server)
-    exclusions = cast("dict[str, list[str]]", config.get("exclusions", {}))
+    if settings is None:
+        settings = load_backup_set(set_file, server=server)
+    exclusions = cast("dict[str, list[str]]", settings.get("exclusions", {}))
     rules = _load_rules(set_file, exclusions)
-    common = cast("dict[str, list[str]]", config["common"])
+    common = cast("dict[str, list[str]]", settings["common"])
     paths = dict.fromkeys(Path(abspath(set_file.parent / Path(location).expanduser())) for location in common["paths"])
     roots = {path: S_ISDIR(path.lstat().st_mode) for path in paths}
     for path, is_directory in roots.items():

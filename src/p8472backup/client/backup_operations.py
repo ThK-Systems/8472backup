@@ -2,17 +2,23 @@
 
 import asyncio
 import os
+from base64 import b64encode
 from collections.abc import AsyncGenerator, Generator
-from contextlib import closing
-from hmac import digest
+from contextlib import closing, contextmanager
+from io import BytesIO
 from itertools import islice
 from json import dumps, loads
 from pathlib import Path
-from stat import S_ISREG
+from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
+from typing import BinaryIO, cast
 from uuid import UUID
 
-from p8472backup.archive.objects import ObjectId
-from p8472backup.client.config import backup_batch_window
+from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE
+from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.objects import TYPE_DATA, Object, ObjectId, identify_content
+from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
+from p8472backup.client.config import backup_batch_window, load_backup_set
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.state import ClientState, locked_client_state
@@ -23,6 +29,32 @@ from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
+
+
+@contextmanager
+def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]:
+    """Open a selected regular file while guarding against a changed entry type."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if not S_ISREG(info.st_mode):
+            raise ValueError(f"Backup source is no longer a regular file: {path}")
+        with os.fdopen(fd, "rb", buffering=0, closefd=False) as source:
+            yield source, info
+    finally:
+        os.close(fd)
+
+
+def _entry_metadata(path: Path, info: os.stat_result, entry_type: str) -> dict[str, object]:
+    """Record the entry attributes and the original bytes of its archive path."""
+    return {
+        "type": entry_type,
+        "path_b64": b64encode(os.fsencode(path).lstrip(b"/")).decode("ascii"),
+        "mode": f"{S_IMODE(info.st_mode):04o}",
+        "uid": info.st_uid,
+        "gid": info.st_gid,
+        "mtime_ns": info.st_mtime_ns,
+    }
 
 
 class BackupOperations:
@@ -57,16 +89,83 @@ class BackupOperations:
             if not S_ISREG(path.lstat().st_mode):
                 continue
 
-            # The entry can change between selection and opening.
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with _open_regular_file(path) as (source, _):
+                for chunk in iter_chunks(source, buffer=buffer):
+                    yield path, chunk
+
+    @staticmethod
+    def iter_encrypted_objects(set_file: Path, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None) -> Generator[tuple[Object, BinaryIO]]:
+        """Yield encrypted records from the selected sources, ending with the complete root."""
+        from p8472backup.client.chunker import iter_chunks
+        from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
+        from p8472backup.client.encryption import ArchiveContent, WriteSession, derive_id_key
+
+        settings = load_backup_set(set_file, server=server)
+        compression = COMPRESSION_ALGORITHMS[cast("dict[str, str]", settings["compression"])["algorithm"]]
+        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
+        session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+        buffer = bytearray(MAX_CHUNK_SIZE)
+        directories: list[tuple[Path, dict[str, object], dict[bytes, ObjectId]]] = []
+        roots: list[ObjectId] = []
+
+        def record(content: ArchiveContent) -> tuple[Object, BinaryIO]:
+            nonlocal session
             try:
-                if not S_ISREG(os.fstat(fd).st_mode):
-                    raise ValueError(f"Backup source is no longer a regular file: {path}")
-                with os.fdopen(fd, "rb", buffering=0, closefd=False) as source:
-                    for chunk in iter_chunks(source, buffer=buffer):
-                        yield path, chunk
-            finally:
-                os.close(fd)
+                obj, body = session.encrypt_content(content, id_key, compression=compression)
+            except OverflowError:
+                session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+                obj, body = session.encrypt_content(content, id_key, compression=compression)
+            return obj, BytesIO(body)
+
+        def entry_record(path: Path, content: MetaContent) -> tuple[Object, BinaryIO]:
+            obj, body = record(content)
+            if directories:
+                _, _, children = directories[-1]
+                children[os.fsencode(path.name)] = obj.object_id
+            else:
+                roots.append(obj.object_id)
+            return obj, body
+
+        def finish_directory() -> tuple[Object, BinaryIO]:
+            path, metadata, children = directories.pop()
+            return entry_record(path, MetaContent(metadata, children=children))
+
+        for path in iter_backup_entries(set_file, settings=settings):
+            # Selection visits parents first. Close each directory after its last child.
+            while directories and directories[-1][0] != path.parent:
+                yield finish_directory()
+            info = path.lstat()
+            if S_ISDIR(info.st_mode):
+                directories.append((path, _entry_metadata(path, info, "directory"), {}))
+                continue
+            if S_ISLNK(info.st_mode):
+                metadata = _entry_metadata(path, info, "symlink")
+                metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
+                yield entry_record(path, MetaContent(metadata))
+                continue
+            if not S_ISREG(info.st_mode):
+                raise ValueError(f"Unsupported backup source type: {path}")
+
+            chunk_ids: list[ObjectId] = []
+            size = 0
+            with _open_regular_file(path) as (source, opened):
+                if not os.path.samestat(info, opened):
+                    raise ValueError(f"Backup source was replaced before reading: {path}")
+                for chunk in iter_chunks(source, buffer=buffer):
+                    size += len(chunk)
+                    obj, body = record(DataContent(COMPRESSION_NONE, len(chunk), chunk))
+                    chunk_ids.append(obj.object_id)
+                    yield obj, body
+                after = os.fstat(source.fileno())
+                if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
+                    raise ValueError(f"Backup source changed while reading: {path}")
+            metadata = _entry_metadata(path, opened, "file")
+            metadata["size"] = size
+            yield entry_record(path, MetaContent(metadata, tuple(chunk_ids)))
+
+        while directories:
+            yield finish_directory()
+        yield record(SnapshotRootContent({"backup_config": settings}, tuple(roots)))
 
     @staticmethod
     async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str] | None = None) -> AsyncGenerator[tuple[ObjectId, ...]]:
@@ -90,7 +189,7 @@ class BackupOperations:
                             await slots.acquire()
                             batch: list[ObjectId] = []
                             for _, chunk in islice(chunks, MAX_ANNOUNCED_OBJECTS):
-                                batch.append(digest(id_key, chunk, "sha256"))
+                                batch.append(identify_content(id_key, TYPE_DATA, chunk))
                                 await asyncio.sleep(0)
                             if not batch:
                                 slots.release()

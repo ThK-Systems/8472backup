@@ -69,7 +69,7 @@ def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_e
     id_key = b"test object identifier key only!"
     present, missing = b"already stored", b"new data"
     seed = (
-        (Object(TYPE_DATA, digest(id_key, present, "sha256"), len(present)), BytesIO(present)),
+        (Object(TYPE_DATA, digest(id_key, b"\x01\x00" + present, "sha256"), len(present)), BytesIO(present)),
         (Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),
     )
     initial = facade.backup(client_id, set_id, iter(seed), prune="")
@@ -86,7 +86,7 @@ def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_e
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             batches = [ids async for ids in BackupOperations.announce_objects(set_file, set_id, id_key, prune="2d", command=command)]
         assert len(batches) == 2
-        assert [object_id for batch in batches for object_id in batch] == [digest(id_key, missing, "sha256")]
+        assert [object_id for batch in batches for object_id in batch] == [digest(id_key, b"\x01\x00" + missing, "sha256")]
 
     monkeypatch.setattr("p8472backup.client.backup_operations.MAX_ANNOUNCED_OBJECTS", 2)
     with patch.object(connection, "randbits", side_effect=(11, 12, 13)), patch.object(unix_socket, "_reply", wraps=unix_socket._reply) as reply:
@@ -129,7 +129,7 @@ def test_backup_sends_configured_window_before_first_reply(tmp_path: Path, conne
         (tmp_path / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {setting}\n", encoding="utf-8")
     key = b"test object identifier key only!"
     chunks = [b"first", b"second", b"third", b"fourth"]
-    expected = [(digest(key, chunk, "sha256"),) for chunk in chunks]
+    expected = [(digest(key, b"\x01\x00" + chunk, "sha256"),) for chunk in chunks]
 
     async def respond(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
