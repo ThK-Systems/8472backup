@@ -106,7 +106,7 @@ source bytes -> content-defined chunks -> keyed plaintext identifiers
 
 The server can identify existing objects without knowing plaintext. Stable IDs do not require deterministic encryption.
 
-The client uses the backup set's compression preference for new data objects. It keeps the compressed representation only if it is smaller than the original chunk and records the actual compression in the object. The initial codecs use the existing Debian-packaged `python3-lz4` and `python3-zstandard` implementations with their default levels. See the [backup-set configuration](10d-CommunicationConfigurationAndOperations.md#15-backup-descriptions-and-configuration).
+The client uses the backup set's compression preference for new chunks, metadata blocks, and snapshot descriptions. It keeps the compressed representation only if it is smaller than the original bytes and records the actual compression in the object. The initial codecs use the existing Debian-packaged `python3-lz4` and `python3-zstandard` implementations with their default levels. See the [backup-set configuration](10d-CommunicationConfigurationAndOperations.md#15-backup-descriptions-and-configuration).
 
 ### 8.2 Small files and chunking
 
@@ -219,13 +219,15 @@ Each type 2 object describes one filesystem entry. The client encrypts and authe
 
 | Plaintext offset | Field | Encoding |
 | --- | --- | --- |
-| 0 | `metadata_length` | Little-endian unsigned 64-bit byte length of the metadata block. |
+| 0 | `metadata_length` | Little-endian unsigned 64-bit stored length of the metadata block. |
 | 8 | `padding_length` | Little-endian unsigned 32-bit length of the trailing padding. |
-| 12 | Metadata block | Exactly `metadata_length` bytes supplied by the client. The block carries the filesystem entry type, path, and attributes. Its internal encoding remains open. |
+| 12 | Metadata block | Exactly `metadata_length` bytes. The compression prefix is followed by a UTF-8 JSON object with `metadata` and `children` fields. |
 | 12 + `metadata_length` | Chunk references | Ordered 32-byte type 1 object IDs up to the trailing padding, including repeated IDs. |
 | After chunk references | Padding | Exactly `padding_length` bytes. |
 
-The client interprets the entry type and validates which types may carry chunk references. The reference region may be empty and must contain a whole number of IDs.
+The `metadata` field carries the entry `type` (`file`, `directory`, or `symlink`) and its attributes. The filesystem fields are `path_b64` (archive-relative path bytes in Base64), `mode` (four octal digits), `uid`, `gid`, and `mtime_ns` (integer nanoseconds since the Unix epoch). Files also carry `size` in bytes. Symlinks carry `target_b64` with the original target bytes.
+
+The `children` field maps each direct child name in Base64 to its 32-byte metadata-object ID in hexadecimal. Only directories can have children. Only regular files can have chunk references. The chunk-reference region may be empty and must contain a whole number of IDs.
 
 #### Type 3 snapshot root
 
@@ -233,12 +235,14 @@ The client encrypts and authenticates the 12-byte subheader, snapshot descriptio
 
 | Plaintext offset | Field | Encoding |
 | --- | --- | --- |
-| 0 | `description_length` | Little-endian unsigned 64-bit byte length of the snapshot description. |
+| 0 | `description_length` | Little-endian unsigned 64-bit stored length of the snapshot description. |
 | 8 | `padding_length` | Little-endian unsigned 32-bit length of the trailing padding. |
-| 12 | Snapshot description | Exactly `description_length` bytes supplied by the client, including the backup configuration used for the run. The internal encoding remains open. |
-| 12 + `description_length` | Metadata references | 32-byte type 2 object IDs up to the trailing padding. |
+| 12 | Snapshot description | Exactly `description_length` bytes. The compression prefix is followed by a UTF-8 JSON object with the run's effective `backup_config`. |
+| 12 + `description_length` | Source roots | Ordered 32-byte type 2 object IDs up to the trailing padding. Each ID identifies the top-level entry of a selected source. |
 | After metadata references | Padding | Exactly `padding_length` bytes. |
 
-The current development codec allows a flat sequence of metadata references. The agreed directory tree uses a reference to the root directory as described in chapter 9. The exact client-side encoding remains OPEN. The server's snapshot JSON and binary object catalogue record the authoritative commit time, protection deadline, and membership independently of this object.
+`[common].paths` can select multiple source roots. Each root can be a directory or an individual filesystem entry. A directory links to descendants through its own child references. A snapshot with no selected entries has an empty reference region. The server's snapshot JSON and binary object catalogue record the authoritative commit time, protection deadline, and membership independently of this object.
+
+The type 2 metadata block and type 3 snapshot description use the same compression prefix. It contains a one-byte codec ID (0, 1, or 2 as in type 1) and the original JSON length as an eight-byte little-endian integer. The JSON is compact and encoded with sorted keys before compression. The client decodes exactly the declared original length and leaves the binary ID regions outside the compressed blocks.
 
 For all three content types, reject a padding length that exceeds the available plaintext. Padding is removed before decoding references or decompressing chunk data. The padding strategy is open; padding and its length must not affect the logical object ID. The common object body limit includes padding and cryptographic overhead.

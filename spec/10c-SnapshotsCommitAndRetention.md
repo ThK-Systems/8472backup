@@ -14,7 +14,7 @@ The immutable `Snapshot` dataclass in `server/snapshot.py` contains `snapshot_id
 
 Snapshot annotations use the shared `ObjectId` alias from `archive/objects.py` for the root ID and catalogue members.
 
-The encrypted snapshot root references the root directory's metadata object. Directory metadata references its direct children by name and object ID. File metadata references its ordered data chunks. The authoritative server record separately captures the complete required object membership. The client-side encoding of directory entries and filesystem metadata remains OPEN.
+The encrypted snapshot root references the metadata objects of the selected source roots. Directory metadata references its direct children by name and object ID. File metadata references its ordered data chunks. The authoritative server record separately captures the complete required object membership. Chapter 8 specifies the client-side content encoding.
 
 The root is a client-encrypted object of type `3` with an object ID and a pack location. Its referenced metadata and data objects may reside in other packs and be shared with other snapshots. The server snapshot JSON records the snapshot identity and root ID. The location index resolves the root ID to a pack and byte range. The client restores data by following decrypted references. The server preserves the accepted dependencies using the binary catalogue.
 
@@ -24,9 +24,9 @@ Restore MUST NOT depend on replaying earlier snapshots. Deleting the first snaps
 
 The server owns the snapshot register and the per-snapshot records described in chapter 11. Independent roots allow each retained snapshot to restore independently. The server controls publication and updates the register under the repository lock.
 
-OPEN: root/content ID relationship, metadata chunking, client metadata encoding, and metadata reuse strategy.
+OPEN: root/content ID relationship, metadata chunking, and metadata reuse strategy.
 
-Each snapshot MUST also have its own snapshot-specific metadata, distinct from source file attributes. The client-encrypted snapshot description must retain the configuration used for the run; descriptive text, source-side timing, and summary statistics are possible additional fields whose schema remains OPEN. The snapshot root carries or references this metadata; inline placement versus separate metadata objects is not decided here. The server separately owns authoritative commit time, scope, membership, and protection state. Client-reported snapshot timestamps cannot determine protection expiry. No snapshot metadata implementation is authorized by this clarification.
+Each snapshot MUST also have its own snapshot-specific metadata. The snapshot root carries the client-encrypted description inline, including the effective configuration used for the run. Descriptive text, source-side timing, and summary statistics are possible additional fields whose schema remains OPEN. The server separately owns authoritative commit time, scope, membership, and protection state. Client-reported snapshot timestamps cannot determine protection expiry.
 
 ### 9.2 File metadata and consistency
 

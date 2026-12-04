@@ -34,7 +34,7 @@ Derive 32-byte object IDs from plaintext using HMAC-SHA-256. Batch object-ID exi
 
 ## 7. Compression
 
-Apply the validated `[compression].algorithm` setting when preparing missing data objects for encryption and upload. The data encoder already selects the smaller representation.
+Apply the validated `[compression].algorithm` setting when preparing objects for encryption and upload. The content encoders for chunks, metadata, and snapshot roots already select the smaller representation.
 
 ## 8. Encryption and key management
 
@@ -42,7 +42,7 @@ Use Argon2id to derive a protection key from the client's master passphrase for 
 
 ## 9. Directory tree and metadata format
 
-File entries reference chunks in order. Directory objects map child names to their object IDs. Change `SnapshotRootContent` from a flat list of metadata IDs to a reference to the root directory. Define the metadata schema, how to represent Linux filenames, and which attributes can be restored.
+Build file and directory objects from the source iterator and add the resulting source-root IDs to `SnapshotRootContent`. Capture the selected filesystem attributes and effective configuration when creating these objects. Define how to preserve and restore attributes beyond those specified by the content format.
 
 ## 10. Backup completion
 

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from base64 import b64decode, b64encode
+from dataclasses import dataclass, field
+from json import dumps, loads
 from struct import Struct
+from typing import cast
 
+from p8472backup.archive.compression import COMPRESSION_NONE, decode_block, encode_block
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, Object, ObjectId
 
 
@@ -13,21 +17,37 @@ _META_SUBHEADER = Struct("<QI")
 
 @dataclass(frozen=True)
 class MetaContent:
-    """Client-side plaintext for one filesystem entry."""
+    """Attributes and references for one filesystem entry."""
 
-    metadata: bytes
+    metadata: dict[str, object]
     chunk_ids: tuple[ObjectId, ...] = ()
+    children: dict[bytes, ObjectId] = field(default_factory=dict[bytes, ObjectId])
     padding: bytes = b""
 
     def __post_init__(self) -> None:
-        if len(self.padding) > 0xFFFFFFFF or _META_SUBHEADER.size + len(self.metadata) + len(self.chunk_ids) * OBJECT_ID_SIZE + len(self.padding) > MAX_OBJECT_BODY_SIZE:
+        entry_type = self.metadata.get("type")
+        if entry_type not in ("file", "directory", "symlink"):
+            raise ValueError("Invalid filesystem entry type")
+        if self.chunk_ids and entry_type != "file":
+            raise ValueError("Only regular files can reference data chunks")
+        if self.children and entry_type != "directory":
+            raise ValueError("Only directories can reference child entries")
+        if len(self.padding) > 0xFFFFFFFF:
             raise ValueError("Metadata object exceeds the stored body size limit")
         for chunk_id in self.chunk_ids:
             Object.validate_object_id(chunk_id)
+        for name, child_id in self.children.items():
+            if name in (b"", b".", b"..") or b"/" in name or b"\x00" in name:
+                raise ValueError("Invalid directory child name")
+            Object.validate_object_id(child_id)
 
-    def to_plaintext(self) -> bytes:
-        """Encode the subheader, metadata block, and ordered chunk references."""
-        return b"".join((_META_SUBHEADER.pack(len(self.metadata), len(self.padding)), self.metadata, *self.chunk_ids, self.padding))
+    def to_plaintext(self, compression: int = COMPRESSION_NONE) -> bytes:
+        """Encode attributes and children followed by ordered binary chunk IDs."""
+        children = {b64encode(name).decode("ascii"): child_id.hex() for name, child_id in self.children.items()}
+        document = dumps({"metadata": self.metadata, "children": children}, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        available = MAX_OBJECT_BODY_SIZE - _META_SUBHEADER.size - len(self.chunk_ids) * OBJECT_ID_SIZE - len(self.padding)
+        block = encode_block(document, compression, available)
+        return b"".join((_META_SUBHEADER.pack(len(block), len(self.padding)), block, *self.chunk_ids, self.padding))
 
     @classmethod
     def from_plaintext(cls, plaintext: bytes) -> MetaContent:
@@ -46,6 +66,17 @@ class MetaContent:
         if (content_end - chunk_ids_offset) % OBJECT_ID_SIZE:
             raise ValueError("Incomplete chunk ID in metadata object")
 
-        metadata = plaintext[_META_SUBHEADER.size : chunk_ids_offset]
+        available = MAX_OBJECT_BODY_SIZE - _META_SUBHEADER.size - (content_end - chunk_ids_offset) - padding_length
+        block = decode_block(plaintext[_META_SUBHEADER.size : chunk_ids_offset], available)
+        document = loads(block.decode("utf-8"))
+        if not isinstance(document, dict) or document.keys() != {"metadata", "children"} or not isinstance(document["metadata"], dict) or not isinstance(document["children"], dict):
+            raise ValueError("Invalid metadata block")
+        metadata = cast("dict[str, object]", document["metadata"])
+        children: dict[bytes, ObjectId] = {}
+        for encoded_name, encoded_id in cast("dict[str, object]", document["children"]).items():
+            name = b64decode(encoded_name, validate=True)
+            if name in children or not isinstance(encoded_id, str):
+                raise ValueError("Invalid directory child reference")
+            children[name] = bytes.fromhex(encoded_id)
         chunk_ids = tuple(plaintext[offset : offset + OBJECT_ID_SIZE] for offset in range(chunk_ids_offset, content_end, OBJECT_ID_SIZE))
-        return cls(metadata, chunk_ids, plaintext[content_end:])
+        return cls(metadata, chunk_ids, children, plaintext[content_end:])

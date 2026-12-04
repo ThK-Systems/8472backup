@@ -46,12 +46,20 @@ def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path,
     source.write_bytes(b"Backup report\n")
     chunk = source.read_bytes()
 
-    data_id, metadata_id, root_id = b"d" * 32, b"m" * 32, b"r" * 32
+    data_id, file_id, docs_id, srv_id, hosts_id, root_id = b"d" * 32, b"f" * 32, b"o" * 32, b"s" * 32, b"h" * 32, b"r" * 32
+    description = {"backup_config": {"common": {"paths": ["/srv", "/etc/hosts"]}}}
+    report = MetaContent({"type": "file", "path_b64": "c3J2L2RvY3MvcmVwb3J0LnR4dA==", "size": len(chunk)}, (data_id,))
+    docs = MetaContent({"type": "directory", "path_b64": "c3J2L2RvY3M="}, children={b"report.txt": file_id})
+    srv = MetaContent({"type": "directory", "path_b64": "c3J2"}, children={b"docs": docs_id})
+    hosts = MetaContent({"type": "file", "path_b64": "ZXRjL2hvc3Rz", "size": 0})
     # Use the serialized payloads as opaque bodies for this server-side test.
     bodies = (
         (TYPE_DATA, data_id, DataContent(COMPRESSION_NONE, len(chunk), chunk).to_plaintext()),
-        (TYPE_METADATA, metadata_id, MetaContent(source.name.encode("utf-8"), (data_id,)).to_plaintext()),
-        (TYPE_SNAPSHOT, root_id, SnapshotRootContent(b"backup set configuration", (metadata_id,)).to_plaintext()),
+        (TYPE_METADATA, file_id, report.to_plaintext()),
+        (TYPE_METADATA, docs_id, docs.to_plaintext()),
+        (TYPE_METADATA, srv_id, srv.to_plaintext()),
+        (TYPE_METADATA, hosts_id, hosts.to_plaintext()),
+        (TYPE_SNAPSHOT, root_id, SnapshotRootContent(description, (srv_id, hosts_id)).to_plaintext()),
     )
     records = ((Object(object_type, object_id, len(body)), BytesIO(body)) for object_type, object_id, body in bodies)
     pack_path = repository.packs_root / str(_KEY_DOMAIN_ID) / "1.pack"
@@ -63,7 +71,7 @@ def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path,
     assert snapshot.committed_at == _COMMITTED_AT
     assert snapshot.committed_at.tzinfo is UTC
     assert snapshot.protected_until - snapshot.committed_at == timedelta(days=7)
-    assert snapshot.object_catalog.object_ids == {root_id, metadata_id, data_id}
+    assert snapshot.object_catalog.object_ids == {root_id, srv_id, docs_id, hosts_id, file_id, data_id}
 
     restored: dict[ObjectId, bytes] = {}
     with RepositoryLock(repository.path) as lock:
@@ -78,10 +86,13 @@ def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path,
             restored[object_id] = output.getvalue()
 
     root = SnapshotRootContent.from_plaintext(restored[snapshot.root_id])
-    assert root.description == b"backup set configuration"
-    (entry_id,) = root.metadata_ids
-    metadata = MetaContent.from_plaintext(restored[entry_id])
-    assert metadata.metadata.decode("utf-8") == source.name
+    assert root.description == description
+    srv_root, hosts_root = root.metadata_ids
+    assert MetaContent.from_plaintext(restored[hosts_root]) == hosts
+    directory = MetaContent.from_plaintext(restored[srv_root])
+    subdirectory = MetaContent.from_plaintext(restored[directory.children[b"docs"]])
+    metadata = MetaContent.from_plaintext(restored[subdirectory.children[b"report.txt"]])
+    assert metadata == report
     restored_file = b"".join(DataContent.from_plaintext(restored[chunk_id]).data for chunk_id in metadata.chunk_ids)
     assert restored_file == chunk
 

@@ -3,18 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from importlib import import_module
 from struct import Struct
 
+from p8472backup.archive.compression import COMPRESSION_ALGORITHMS as COMPRESSION_ALGORITHMS, COMPRESSION_LZ4 as COMPRESSION_LZ4, COMPRESSION_NONE as COMPRESSION_NONE, COMPRESSION_ZSTD as COMPRESSION_ZSTD, compress, decompress
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE
 
 
 _DATA_SUBHEADER = Struct("<BQI")
-
-COMPRESSION_NONE = 0
-COMPRESSION_LZ4 = 1
-COMPRESSION_ZSTD = 2
-COMPRESSION_ALGORITHMS = {"none": COMPRESSION_NONE, "lz4": COMPRESSION_LZ4, "zstd": COMPRESSION_ZSTD}
 
 
 @dataclass(frozen=True)
@@ -36,17 +31,7 @@ class DataContent:
 
     def to_plaintext(self) -> bytes:
         """Encode the chunk and record compression only when it reduces the size."""
-        data = self.data
-        compression = self.compression if data else COMPRESSION_NONE
-        if compression == COMPRESSION_LZ4:
-            data = import_module("lz4.frame").compress(data)
-        elif compression == COMPRESSION_ZSTD:
-            zstd = import_module("zstandard")
-            data = zstd.ZstdCompressor(write_content_size=True).compress(data)
-
-        if len(data) >= self.chunk_size:
-            data = self.data
-            compression = COMPRESSION_NONE
+        compression, data = compress(self.data, self.compression)
         return _DATA_SUBHEADER.pack(compression, self.chunk_size, len(self.padding)) + data + self.padding
 
     @classmethod
@@ -66,34 +51,5 @@ class DataContent:
         if padding_length > len(plaintext) - _DATA_SUBHEADER.size:
             raise ValueError("Padding exceeds the plaintext length")
         data_end = len(plaintext) - padding_length
-        data = plaintext[_DATA_SUBHEADER.size : data_end]
-        padding = plaintext[data_end:]
-        if stored_compression == COMPRESSION_LZ4:
-            decoder = import_module("lz4.frame").LZ4FrameDecompressor()
-            try:
-                data = decoder.decompress(data, max_length=chunk_size + 1)
-            except RuntimeError as error:
-                raise ValueError("Invalid LZ4 chunk") from error
-            if not decoder.eof or decoder.unused_data:
-                raise ValueError("Expected exactly one complete LZ4 frame")
-        elif stored_compression == COMPRESSION_ZSTD:
-            zstd = import_module("zstandard")
-            try:
-                frame_size = zstd.frame_content_size(data)
-                expected_frame_size = chunk_size if chunk_size else -1
-                if frame_size != expected_frame_size:
-                    raise ValueError("Invalid Zstandard frame content size")
-                decoder = zstd.ZstdDecompressor()
-                decoded: bytes = decoder.decompress(data, max_output_size=max(1, chunk_size), allow_extra_data=False)
-                if not chunk_size and not decoded:
-                    # The bounded call above checks the output. For a frame without a
-                    # content size, python-zstandard 0.23 misses trailing input.
-                    frame = decoder.decompressobj()
-                    frame.decompress(data)
-                    if not frame.eof or frame.unused_data:
-                        raise ValueError("Expected exactly one complete Zstandard frame")
-                data = decoded
-            except zstd.ZstdError as error:
-                raise ValueError("Invalid Zstandard chunk") from error
-
-        return cls(stored_compression, chunk_size, data, padding)
+        data = decompress(plaintext[_DATA_SUBHEADER.size : data_end], stored_compression, chunk_size)
+        return cls(stored_compression, chunk_size, data, plaintext[data_end:])

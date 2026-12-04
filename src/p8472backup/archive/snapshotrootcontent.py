@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from json import dumps, loads
 from struct import Struct
+from typing import cast
 
+from p8472backup.archive.compression import COMPRESSION_NONE, decode_block, encode_block
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, Object, ObjectId
 
 
@@ -13,21 +16,26 @@ _ROOT_SUBHEADER = Struct("<QI")
 
 @dataclass(frozen=True)
 class SnapshotRootContent:
-    """Client-side plaintext for a type 3 archive object."""
+    """Snapshot description and references to its top-level source entries."""
 
-    description: bytes
+    description: dict[str, object]
     metadata_ids: tuple[ObjectId, ...] = ()
     padding: bytes = b""
 
     def __post_init__(self) -> None:
-        if len(self.padding) > 0xFFFFFFFF or _ROOT_SUBHEADER.size + len(self.description) + len(self.metadata_ids) * OBJECT_ID_SIZE + len(self.padding) > MAX_OBJECT_BODY_SIZE:
+        if not isinstance(self.description.get("backup_config"), dict):
+            raise ValueError("Snapshot description must contain a backup_config object")
+        if len(self.padding) > 0xFFFFFFFF:
             raise ValueError("Snapshot root exceeds the stored body size limit")
         for metadata_id in self.metadata_ids:
             Object.validate_object_id(metadata_id)
 
-    def to_plaintext(self) -> bytes:
+    def to_plaintext(self, compression: int = COMPRESSION_NONE) -> bytes:
         """Encode the subheader, snapshot description, and metadata references."""
-        return b"".join((_ROOT_SUBHEADER.pack(len(self.description), len(self.padding)), self.description, *self.metadata_ids, self.padding))
+        description = dumps(self.description, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        available = MAX_OBJECT_BODY_SIZE - _ROOT_SUBHEADER.size - len(self.metadata_ids) * OBJECT_ID_SIZE - len(self.padding)
+        block = encode_block(description, compression, available)
+        return b"".join((_ROOT_SUBHEADER.pack(len(block), len(self.padding)), block, *self.metadata_ids, self.padding))
 
     @classmethod
     def from_plaintext(cls, plaintext: bytes) -> SnapshotRootContent:
@@ -46,6 +54,10 @@ class SnapshotRootContent:
         if (content_end - metadata_ids_offset) % OBJECT_ID_SIZE:
             raise ValueError("Incomplete metadata ID in snapshot root")
 
-        description = plaintext[_ROOT_SUBHEADER.size : metadata_ids_offset]
+        available = MAX_OBJECT_BODY_SIZE - _ROOT_SUBHEADER.size - (content_end - metadata_ids_offset) - padding_length
+        block = decode_block(plaintext[_ROOT_SUBHEADER.size : metadata_ids_offset], available)
+        description = loads(block.decode("utf-8"))
+        if not isinstance(description, dict):
+            raise ValueError("Invalid snapshot description")
         metadata_ids = tuple(plaintext[offset : offset + OBJECT_ID_SIZE] for offset in range(metadata_ids_offset, content_end, OBJECT_ID_SIZE))
-        return cls(description, metadata_ids, plaintext[content_end:])
+        return cls(cast("dict[str, object]", description), metadata_ids, plaintext[content_end:])

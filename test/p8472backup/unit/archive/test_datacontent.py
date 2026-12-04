@@ -55,7 +55,7 @@ class TestDataContent:
         obj = DataContent(COMPRESSION_LZ4, 3, b"raw", b"padding")
         expected = DataContent(COMPRESSION_NONE, 3, b"raw", b"padding")
 
-        with patch("p8472backup.archive.datacontent.import_module") as codec:
+        with patch("p8472backup.archive.compression.import_module") as codec:
             codec.return_value.compress.return_value = b"zip"
             assert obj.to_plaintext() == expected.to_plaintext()
 

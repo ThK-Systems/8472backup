@@ -71,7 +71,7 @@ def test_init_repository_rejects_second_init_and_preserves_backup(tmp_path: Path
     repository = admin_service.init_repository(path, _CLIENT_ID, ((other_set_id, _KEY_ID), (_BACKUP_SET_ID, _KEY_ID)))
     assert repository.mode == "pull"
 
-    body = SnapshotRootContent(b"backup set configuration").to_plaintext()
+    body = SnapshotRootContent({"backup_config": {"common": {"paths": ["/srv"]}}}).to_plaintext()
     root = Object(TYPE_SNAPSHOT, b"r" * 32, len(body))
     snapshots = SnapshotService()
     with patch.object(trusted_time, "server_clock", create=True) as clock, admin_service.locked_repository(tmp_path, _CLIENT_ID) as (current, lock):

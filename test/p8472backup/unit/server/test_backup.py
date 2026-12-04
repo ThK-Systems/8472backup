@@ -2,6 +2,7 @@ import gc
 import json
 import os
 import signal
+from base64 import b64encode
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -70,9 +71,9 @@ def _file_records(path: Path) -> list[tuple[Object, BytesIO]]:
     with path.open("rb") as source:
         while chunk := source.read(_CHUNK_SIZE):
             records.append(_record(TYPE_DATA, DataContent(COMPRESSION_NONE, len(chunk), chunk).to_plaintext()))
-    metadata = MetaContent(path.name.encode("utf-16"), tuple(obj.object_id for obj, _ in records))
+    metadata = MetaContent({"type": "file", "path_b64": b64encode(os.fsencode(path.name)).decode("ascii")}, tuple(obj.object_id for obj, _ in records))
     meta_record = _record(TYPE_METADATA, metadata.to_plaintext())
-    root = SnapshotRootContent(b"client backup configuration", (meta_record[0].object_id,))
+    root = SnapshotRootContent({"backup_config": {"common": {"paths": [path.name]}}}, (meta_record[0].object_id,))
     records.extend((meta_record, _record(TYPE_SNAPSHOT, root.to_plaintext())))
     return records
 
@@ -89,10 +90,10 @@ def _read_object_body(reader: SnapshotReader, object_id: ObjectId, object_type: 
 
 def _read_fixture_file(reader: SnapshotReader) -> bytes:
     root = SnapshotRootContent.from_plaintext(_read_object_body(reader, reader.root_id, TYPE_SNAPSHOT))
-    assert root.description == b"client backup configuration"
+    assert root.description == {"backup_config": {"common": {"paths": ["report.txt"]}}}
     (metadata_id,) = root.metadata_ids
     metadata = MetaContent.from_plaintext(_read_object_body(reader, metadata_id, TYPE_METADATA))
-    assert metadata.metadata.decode("utf-16") == "report.txt"
+    assert metadata.metadata["path_b64"] == "cmVwb3J0LnR4dA=="
     return b"".join(DataContent.from_plaintext(_read_object_body(reader, chunk_id, TYPE_DATA)).data for chunk_id in metadata.chunk_ids)
 
 
