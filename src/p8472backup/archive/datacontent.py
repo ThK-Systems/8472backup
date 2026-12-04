@@ -14,6 +14,7 @@ _DATA_SUBHEADER = Struct("<BQI")
 COMPRESSION_NONE = 0
 COMPRESSION_LZ4 = 1
 COMPRESSION_ZSTD = 2
+COMPRESSION_ALGORITHMS = {"none": COMPRESSION_NONE, "lz4": COMPRESSION_LZ4, "zstd": COMPRESSION_ZSTD}
 
 
 @dataclass(frozen=True)
@@ -34,17 +35,19 @@ class DataContent:
             raise ValueError("Data object exceeds the stored body size limit")
 
     def to_plaintext(self) -> bytes:
-        """Encode the subheader and chunk together for client-side encryption."""
+        """Encode the chunk and record compression only when it reduces the size."""
         data = self.data
-        if self.compression == COMPRESSION_LZ4:
+        compression = self.compression if data else COMPRESSION_NONE
+        if compression == COMPRESSION_LZ4:
             data = import_module("lz4.frame").compress(data)
-        elif self.compression == COMPRESSION_ZSTD:
+        elif compression == COMPRESSION_ZSTD:
             zstd = import_module("zstandard")
-            data = zstd.ZstdCompressor(write_content_size=bool(data)).compress(data)
+            data = zstd.ZstdCompressor(write_content_size=True).compress(data)
 
-        if _DATA_SUBHEADER.size + len(data) + len(self.padding) > MAX_OBJECT_BODY_SIZE:
-            raise ValueError("Data object exceeds the stored body size limit")
-        return _DATA_SUBHEADER.pack(self.compression, self.chunk_size, len(self.padding)) + data + self.padding
+        if len(data) >= self.chunk_size:
+            data = self.data
+            compression = COMPRESSION_NONE
+        return _DATA_SUBHEADER.pack(compression, self.chunk_size, len(self.padding)) + data + self.padding
 
     @classmethod
     def from_plaintext(cls, plaintext: bytes, compression: int | None = None) -> DataContent:

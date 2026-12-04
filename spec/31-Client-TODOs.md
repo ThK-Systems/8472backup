@@ -34,7 +34,7 @@ Derive 32-byte object IDs from plaintext using HMAC-SHA-256. Batch object-ID exi
 
 ## 7. Compression
 
-Use the existing LZ4 and Zstandard support. Decide the default algorithm, compression levels, and when to store a chunk uncompressed.
+Apply the validated `[compression].algorithm` setting when preparing missing data objects for encryption and upload. The data encoder already selects the smaller representation.
 
 ## 8. Encryption and key management
 

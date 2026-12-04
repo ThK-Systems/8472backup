@@ -10,11 +10,13 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import cast
 
+from p8472backup.archive.datacontent import COMPRESSION_ALGORITHMS
 from p8472backup.common.log import Log
 
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
+_DEFAULT_COMPRESSION = "zstd"
 
 
 def find_config_dir() -> Path | None:
@@ -172,7 +174,10 @@ def load_backup_set(path: Path, *, server: str | None = None) -> dict[str, objec
     if not isinstance(paths, list) or not paths or not all(isinstance(item, str) and item.strip() for item in paths):
         raise ValueError("common.paths must contain at least one non-empty string")
 
-    return {name: table if name == "common" else _section_for_server(name, table, server) for name, table in config.items()}
+    settings = {name: table if name == "common" else _section_for_server(name, table, server) for name, table in config.items()}
+    compression = cast("dict[str, object]", settings.setdefault("compression", {}))
+    compression.setdefault("algorithm", _DEFAULT_COMPRESSION)
+    return settings
 
 
 def _section_for_server(name: str, table: object, server: str | None) -> object:
@@ -198,7 +203,7 @@ def _section_for_server(name: str, table: object, server: str | None) -> object:
 
 
 def _validate_section(name: str, table: object) -> None:
-    if name not in ("exclusions", "cleanup", "retention", "ssh"):
+    if name not in ("exclusions", "cleanup", "retention", "ssh", "compression"):
         return
     if not isinstance(table, dict):
         raise ValueError(f"{name} must be a table")
@@ -213,6 +218,13 @@ def _validate_section(name: str, table: object) -> None:
     elif name == "cleanup":
         if not isinstance(table.get("auto-cleanup", False), bool):
             raise ValueError("cleanup.auto-cleanup must be a boolean")
+    elif name == "compression":
+        compression = cast("dict[str, object]", table)
+        if set(compression) - {"algorithm"}:
+            raise ValueError("compression supports only algorithm")
+        algorithm = compression.get("algorithm", _DEFAULT_COMPRESSION)
+        if not isinstance(algorithm, str) or algorithm not in COMPRESSION_ALGORITHMS:
+            raise ValueError("compression.algorithm must be none, lz4, or zstd")
     else:
         for unit, count in table.items():
             if unit not in ("hours", "days", "weeks", "months", "quarters", "years"):

@@ -11,6 +11,7 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 | Backup mode | Init and switching implemented | Persisted in the client state for each server and shared by all sets on that server. `init` defaults to `pull`. Pass `--push` to select `push`. `set-mode` updates the client state after the server acknowledges the change. |
 | Push retry interval | Planned | Client waits before retrying a push request when the server's concurrent backup-set limit is reached. Default: 60 seconds. Retry limits and cancellation remain open. |
 | Backup sets and source selection | Planned | One TOML file per set for selected paths, exclusions, and other set settings. Capture and validate one description per run. Later edits affect subsequent runs. |
+| Data compression | Config and codec implemented | Per set with `[compression].algorithm`. Accept `none`, `lz4`, and `zstd` with a default of `zstd`. Store the smaller representation. Connect the setting to the upload path. |
 | Requested retention | Planned | Per set. Select UTC calendar periods from hours through years under [chapter 12](10c-SnapshotsCommitAndRetention.md#12-retention-minimum-protection-and-garbage-collection). Server minimum protection always applies. |
 | `auto-cleanup` | Local server support | Per set, default `false`. Enabled backups clean up interrupted runs. Connect the client setting to the server's `auto_cleanup` input. |
 | Server connection | Init and mode switching implemented | The client uses the saved server IP and strict host-key verification. `client.toml` accepts a default SSH configuration file with server-specific overrides. |
@@ -42,12 +43,6 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 | Maintenance scheduling | Implemented for local repositories | Retired-scope cleanup and due compaction share operation capacity and the memory budget. They run asynchronously under each repository's exclusive lock. Contended repositories can retry in a later maintenance window. |
 | Logging verbosity | Candidate | Service diagnostics suitable for systemd/journald. Report completion, failure, and maintenance outcomes accurately. |
 | Trusted time sources and clock parameters | Candidate | Configure the HTTPS time-source list and trusted-clock parameters, including timeout, quorum spread, refresh interval, correction limit, suspend tolerance, and protection uncertainty margin. Initial defaults are defined centrally in Python; TOML integration is deferred. Validate source availability, freshness, accuracy, and infrastructure independence before production acceptance. The proposed correction limit, suspend detection, and protection margin require architectural review. |
-
-## Settings requiring a shared client/server decision
-
-| Setting | Status | Scope and current direction |
-| --- | --- | --- |
-| Compression algorithm and level | Candidate | LZ4 and Zstandard are candidates. The source performs compression. Selection ownership, supported levels, defaults, and the policy for incompressible content remain open. Stored objects must remain decodable after settings change. |
 
 Do not turn every implementation constant into an option. Add a setting when its use case, authority, validation, default, and effect on existing backups are understood.
 

@@ -176,6 +176,13 @@ def test_select_backup_sets_requires_one_valid_set(config_dir: Path) -> None:
     assert str(error.call_args.args[2]) == "Retention weeks must be a non-negative integer"
 
 
+def test_backup_set_defaults_to_zstd(config_dir: Path) -> None:
+    path = config_dir / "firstset.toml"
+    path.write_text(_SET_CONFIG, encoding="utf-8")
+
+    assert load_backup_set(path)["compression"] == {"algorithm": "zstd"}
+
+
 def test_load_backup_set_applies_server_overrides_to_each_section(config_dir: Path) -> None:
     path = config_dir / "firstset.toml"
     path.write_text(
@@ -197,6 +204,13 @@ auto-cleanup = true
 [cleanup.server."backup-b.example.net"]
 auto-cleanup = false
 
+[compression]
+algorithm = "zstd"
+[compression.server."backup-a.example.net"]
+algorithm = "lz4"
+[compression.server."backup-b.example.net"]
+algorithm = "none"
+
 [scripts]
 before = ["default-preparation"]
 [scripts.server."backup-a.example.net"]
@@ -210,6 +224,7 @@ after = ["server-specific-cleanup"]
         "retention": {"days": 7},
         "exclusions": {"exclusions": ["*.tmp"], "exclusions_files": ["/source/ignore"]},
         "cleanup": {"auto-cleanup": True},
+        "compression": {"algorithm": "zstd"},
         "scripts": {"before": ["default-preparation"]},
     }
 
@@ -218,10 +233,12 @@ after = ["server-specific-cleanup"]
     assert load_backup_set(path, server="backup-a.example.net") == defaults | {
         "retention": {"months": 12},
         "exclusions": {"exclusions": ["*.cache"]},
+        "compression": {"algorithm": "lz4"},
         "scripts": {"after": ["server-specific-cleanup"]},
     }
     assert load_backup_set(path, server="backup-b.example.net") == defaults | {
         "cleanup": {"auto-cleanup": False},
+        "compression": {"algorithm": "none"},
         "scripts": {},
     }
 
@@ -233,6 +250,10 @@ after = ["server-specific-cleanup"]
         ('[cleanup.server."backup-b.example.net"]\nauto-cleanup = "yes"', "cleanup.auto-cleanup must be a boolean"),
         ('[exclusions.server."backup-b.example.net"]\nexclusions = [123]', "exclusions.exclusions must be a list"),
         ('[exclusions.servers."backup-b.example.net"]\nexclusions = ["*.cache"]', r"Use exclusions\.server for server overrides"),
+        ("[[compression]]", "compression must be a table"),
+        ("[compression]\nlevel = 8", "compression supports only algorithm"),
+        ("[compression]\nalgorithm = 2", r"compression\.algorithm must be none, lz4, or zstd"),
+        ('[compression.server."backup-b.example.net"]\nalgorithm = "gzip"', r"compression\.algorithm must be none, lz4, or zstd"),
         ("[scripts]\nserver = []", "scripts.server must be a table"),
         ('[scripts.server]\nbackup = "example"', "scripts.server entries need a server name and a table"),
     ],

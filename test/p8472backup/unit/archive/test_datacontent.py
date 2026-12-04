@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import pytest
 
 from p8472backup.archive.datacontent import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD, DataContent
@@ -27,13 +29,48 @@ class TestDataContent:
     @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
     def test_compressed_plaintext(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
-        for chunk in (b"", b"8472backup" * 128):
-            obj = DataContent(compression=codec, chunk_size=len(chunk), data=chunk)
-            plaintext = obj.to_plaintext()
-            assert plaintext[0] == codec
-            assert DataContent.from_plaintext(plaintext, compression=codec) == obj
-            with pytest.raises(ValueError, match="expected compression"):
-                DataContent.from_plaintext(plaintext, compression=COMPRESSION_NONE)
-            for invalid in (plaintext[:-1], plaintext + b"x", plaintext[:1] + (len(chunk) + 1).to_bytes(8, "little") + plaintext[9:]):
-                with pytest.raises(ValueError):
-                    DataContent.from_plaintext(invalid)
+        chunk = b"8472backup" * 128
+        obj = DataContent(compression=codec, chunk_size=len(chunk), data=chunk)
+        plaintext = obj.to_plaintext()
+        assert plaintext[0] == codec
+        assert len(plaintext) < len(DataContent(COMPRESSION_NONE, len(chunk), chunk).to_plaintext())
+        assert DataContent.from_plaintext(plaintext, compression=codec) == obj
+        with pytest.raises(ValueError, match="expected compression"):
+            DataContent.from_plaintext(plaintext, compression=COMPRESSION_NONE)
+        for invalid in (plaintext[:-1], plaintext + b"x", plaintext[:1] + (len(chunk) + 1).to_bytes(8, "little") + plaintext[9:]):
+            with pytest.raises(ValueError):
+                DataContent.from_plaintext(invalid)
+
+    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+    def test_incompressible_chunk_is_stored_uncompressed(self, codec: int, module: str) -> None:
+        pytest.importorskip(module)
+        obj = DataContent(codec, 1, b"a", b"padding")
+        expected = DataContent(COMPRESSION_NONE, 1, b"a", b"padding")
+        plaintext = obj.to_plaintext()
+
+        assert plaintext == expected.to_plaintext()
+        assert DataContent.from_plaintext(plaintext) == expected
+
+    def test_equal_size_frame_is_stored_uncompressed(self) -> None:
+        obj = DataContent(COMPRESSION_LZ4, 3, b"raw", b"padding")
+        expected = DataContent(COMPRESSION_NONE, 3, b"raw", b"padding")
+
+        with patch("p8472backup.archive.datacontent.import_module") as codec:
+            codec.return_value.compress.return_value = b"zip"
+            assert obj.to_plaintext() == expected.to_plaintext()
+
+    @pytest.mark.parametrize("codec", (COMPRESSION_LZ4, COMPRESSION_ZSTD))
+    def test_empty_chunk_is_stored_uncompressed(self, codec: int) -> None:
+        assert DataContent(codec, 0, b"").to_plaintext() == bytes(13)
+
+    @pytest.mark.parametrize(
+        ("codec", "module", "frame"),
+        ((COMPRESSION_LZ4, "lz4.frame", "04224d1860408200000000"), (COMPRESSION_ZSTD, "zstandard", "28b52ffd0000010000")),
+    )
+    def test_reads_existing_compressed_empty_chunks(self, codec: int, module: str, frame: str) -> None:
+        pytest.importorskip(module)
+        plaintext = bytes((codec,)) + bytes(12) + bytes.fromhex(frame)
+
+        assert DataContent.from_plaintext(plaintext) == DataContent(codec, 0, b"")
+        with pytest.raises(ValueError):
+            DataContent.from_plaintext(plaintext + b"x")

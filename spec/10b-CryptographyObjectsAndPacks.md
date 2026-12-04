@@ -106,7 +106,7 @@ source bytes -> content-defined chunks -> keyed plaintext identifiers
 
 The server can identify existing objects without knowing plaintext. Stable IDs do not require deterministic encryption.
 
-Compression algorithm and level remain OPEN. Prefer a suitable Python standard-library option. LZ4 and Zstandard are candidates only; they are not approved runtime dependencies and require explicit justification and review before adoption.
+The client uses the backup set's compression preference for new data objects. It keeps the compressed representation only if it is smaller than the original chunk and records the actual compression in the object. The initial codecs use the existing Debian-packaged `python3-lz4` and `python3-zstandard` implementations with their default levels. See the [backup-set configuration](10d-CommunicationConfigurationAndOperations.md#15-backup-descriptions-and-configuration).
 
 ### 8.2 Small files and chunking
 
@@ -209,7 +209,7 @@ The client encrypts and authenticates the 13-byte subheader, chunk data, and pad
 | 13 | Chunk data | Bytes up to the trailing padding. For uncompressed data the length must equal `chunk_size`. |
 | After chunk data | Padding | Exactly `padding_length` bytes. |
 
-The client rejects unknown compression identifiers and checks that decoding produces exactly `chunk_size` bytes. A compressed chunk contains one complete frame. A Zstandard frame includes its content size for a nonempty chunk and omits it for an empty chunk to work around a decoder limitation in Debian Trixie. The common header's size limit applies to the entire stored body, including cryptographic overhead.
+The client rejects unknown compression identifiers and checks that decoding produces exactly `chunk_size` bytes. A compressed chunk contains one complete frame. Zstandard frames for nonempty chunks include their content size. The client stores empty chunks uncompressed and can still read existing empty Zstandard frames without a content size. The common header's size limit applies to the entire stored body, including cryptographic overhead.
 
 The provisional code constants for encryption are 1 (AES-256-GCM) and 2 (AES-256-OCB). The stored envelope encoding remains open.
 

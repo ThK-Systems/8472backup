@@ -173,6 +173,8 @@ The optional `client.toml` setting `[backup].max_in_flight_batches` limits the n
 
 Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
 
+The backup-set setting `[compression].algorithm` accepts `none`, `lz4`, or `zstd` and defaults to `zstd`. It selects the preferred algorithm for new data objects. Each stored data object records the actual algorithm so it can be decoded after the preference changes.
+
 - Descriptions can change between runs.
 - Read and validate one fixed configuration version per run.
 - Changes during a run take effect on the next run.
