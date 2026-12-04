@@ -39,6 +39,7 @@ from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
+from p8472backup.server.admission import reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
@@ -894,6 +895,75 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
 
     assert state_path.read_bytes() == original
     assert f"Prune completed client_id={state.client_id} backup_sets=3" in caplog.messages
+
+
+def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    first, photos = state.backup_sets["first"], uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {first: state.default_key_id, photos: state.default_key_id}, backup_set_names={first: "first", photos: "photos"})
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    dead, shared = Object(TYPE_DATA, b"d" * 32, 4096), Object(TYPE_DATA, b"s" * 32, 128)
+    old_root, photos_root, new_root = (Object(TYPE_SNAPSHOT, byte * 32, 1) for byte in (b"o", b"p", b"n"))
+    directory = repository.packs_root / str(state.default_key_id)
+    old_pack = directory / "1.pack"
+    socket_path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        high_threshold = ServerFacade(tmp_path, server_fqdn="backup.example.net", compact_threshold_percent=100)
+        async with open_unix_socket(socket_path, facade=high_threshold):
+            assert await _run_client(version_environment, "compact") == (0, b"", b"")
+            assert old_pack.is_file()
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Compacting the repository is not authorized"):
+                await ClientConnection.exchange(Action.COMPACT, 0, command=[connector])
+            with pytest.raises(ValueError, match="Backup repository not found"):
+                await ClientConnection.exchange(Action.COMPACT, 0, command=[connector, str(uuid4())])
+            with pytest.raises(asyncio.IncompleteReadError):
+                await ClientConnection.exchange(Action.COMPACT, 0, payload=photos.bytes, command=[connector, str(state.client_id)])
+            with reserve_operation("backup"):
+                assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: Repository maintenance is busy; retry later\n")
+            with patch.object(clock, "now", side_effect=TrustedTimeError("Trusted time expired")):
+                assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: Trusted server time is unavailable\n")
+            catalogue.rename(saved_catalogue)
+            assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: Repository compaction failed\n")
+            saved_catalogue.rename(catalogue)
+            assert old_pack.is_file()
+            bytes_before = sum(pack.stat().st_size for pack in directory.glob("*.pack"))
+            assert await _run_client(version_environment, "compact", "--server", "192.0.2.42") == (0, b"", b"")
+            assert not old_pack.exists()
+            assert sum(pack.stat().st_size for pack in directory.glob("*.pack")) < bytes_before
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = instant
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
+        older = facade.backup(state.client_id, first, iter(((dead, BytesIO(bytes(dead.length))), (shared, BytesIO(b"s" * shared.length)), (old_root, BytesIO(b"o")))), prune="1d")
+        clock.now.return_value += timedelta(days=1)
+        protected = facade.backup(state.client_id, photos, iter(((shared, BytesIO(b"s" * shared.length)), (photos_root, BytesIO(b"p")))), prune="")
+        clock.now.return_value = instant + timedelta(days=8)
+        newer = facade.backup(state.client_id, first, iter(((new_root, BytesIO(b"n")),)), prune="1d")
+        assert not repository.snapshot_file(first, older.snapshot_id).exists()
+        (listed_photos,) = facade.list(state.client_id, backup_set_name="photos").backup_sets[0].snapshots
+        assert listed_photos.protected
+        catalogue = repository.snapshot_file(photos, protected.snapshot_id).with_suffix(".catalog")
+        original_catalogue = catalogue.read_bytes()
+        saved_catalogue = catalogue.with_suffix(".offline")
+        asyncio.run(check())
+
+        assert catalogue.read_bytes() == original_catalogue
+        assert RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots == {newer, protected}
+        with facade.restore(state.client_id, photos, protected.snapshot_id) as reader:
+            output = BytesIO()
+            assert reader.read_object(shared.object_id, output) == shared
+            assert output.getvalue() == b"s" * shared.length
+        facade.check(state.client_id)
+
+    assert f"Compaction completed client_id={state.client_id} packs_reclaimed=1 threshold_percent=25" in caplog.messages
 
 
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

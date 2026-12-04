@@ -276,6 +276,33 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     response_sub_action, payload = await asyncio.to_thread(_prune_snapshots, facade, data, authenticated_id)
+            case header.Action.COMPACT:
+                from p8472backup.server.trusted_time import TrustedTimeError
+
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
+                    raise ValueError("Invalid compact request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if dev or authenticated_id is None:
+                    Log.warning("Compaction denied request_id=%d", request.request_id)
+                    payload = b"Compacting the repository is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Compaction requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    try:
+                        await asyncio.to_thread(facade.compact, authenticated_id)
+                    except FileNotFoundError:
+                        payload = b"Backup repository not found on the server"
+                    except BlockingIOError:
+                        payload = b"Repository maintenance is busy; retry later"
+                    except TrustedTimeError as error:
+                        Log.warning("Compaction failed client_id=%s reason=%s", authenticated_id, error)
+                        payload = b"Trusted server time is unavailable"
+                    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+                        payload = b"Repository compaction failed"
+                    else:
+                        response_sub_action = header.NO_SUB_ACTION
+                        payload = b""
             case header.Action.BACKUP:
                 await _receive_backup(reader, writer, request, facade, None if dev else authenticated_id)
                 return

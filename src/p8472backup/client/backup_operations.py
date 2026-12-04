@@ -463,3 +463,10 @@ class BackupOperations:
         with locked_client_state(server, dev=False) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         asyncio.run(ClientConnection.exchange(Action.PRUNE, 0, payload=payload, command=command, timeout=None))
+
+    @staticmethod
+    def compact(*, server: str | None) -> None:
+        """Reclaim unused pack space in the selected server's repository."""
+        with locked_client_state(server, dev=False) as (_, state, _):
+            command = ClientConnection.ssh_command_for_state(state)
+        asyncio.run(ClientConnection.exchange(Action.COMPACT, 0, command=command, timeout=None))

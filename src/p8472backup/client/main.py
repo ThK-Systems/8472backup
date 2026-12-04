@@ -46,6 +46,7 @@ def main(argv: list[str] | None = None) -> None:
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
+    commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
     restore_options = argparse.ArgumentParser(add_help=False, parents=[server_options])
     restore_options.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
     restore_options.add_argument("--snapshot", type=UUID, metavar="UUID", help="Select a snapshot by UUID (default: newest in the selected set)")
@@ -93,6 +94,8 @@ def main(argv: list[str] | None = None) -> None:
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "prune":
                 BackupOperations.prune(server=args.server, name=args.set_name)
+            case "compact":
+                BackupOperations.compact(server=args.server)
             case "recover":
                 asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
             case "restore":

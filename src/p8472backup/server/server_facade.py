@@ -15,17 +15,18 @@ from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
 from p8472backup.server.snapshot_reader import SnapshotReader
-from p8472backup.server.snapshot_service import SnapshotService, backup_temporary_prefix, configured_protection_duration
+from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, SnapshotService, backup_temporary_prefix, configured_protection_duration
 from p8472backup.server.snapshot_writer import BackupRecords
 
 
 class ServerFacade:
     """Provide the server facade for operations on client repositories."""
 
-    def __init__(self, storage_root: Path, *, server_fqdn: str, protection_duration: timedelta | None = None) -> None:
+    def __init__(self, storage_root: Path, *, server_fqdn: str, protection_duration: timedelta | None = None, compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT) -> None:
         if not server_fqdn or not server_fqdn.isprintable():
             raise ValueError("A server FQDN is required")
         self._protection_duration = configured_protection_duration(protection_duration)
+        self._compact_threshold_percent = compact_threshold_percent
         self._storage_root = storage_root.resolve(strict=True)
         self._server_fqdn = server_fqdn
 
@@ -176,6 +177,11 @@ class ServerFacade:
                 removed.extend(snapshots.prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration))
         Log.info("Prune completed client_id=%s backup_sets=%d", client_id, len(backup_sets))
         return tuple(removed)
+
+    def compact(self, client_id: UUID) -> None:
+        """Reclaim unused pack space under the repository lock."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="compact", kind="maintenance") as (repository, lock):
+            SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent)
 
     def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None) -> SnapshotListing:
         """List published snapshots for the verified client."""

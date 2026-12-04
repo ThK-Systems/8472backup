@@ -81,6 +81,8 @@ Action `9` (`GET_PROTECTED_KEY`) uses sub-action `0` and sends the 16-byte backu
 
 `8472backup prune [--set <name>] [--server <fqdn-or-ip>]` sends action `12` (`PRUNE`), sub-action `0`, and a UTF-8 JSON object of at most 4096 bytes over SSH. The optional `name` selects a unique active set by its exact name in the authenticated client's repository. An empty object selects all active sets. The server applies each set's stored retention rule and enforces minimum protection. In an all-set request, a missing rule preserves all published snapshots in that set. A successful response is empty and the client prints nothing. An error response uses sub-action `3` and carries a UTF-8 message.
 
+`8472backup compact [--server <fqdn-or-ip>]` sends action `13` (`COMPACT`), sub-action `0`, and an empty payload over SSH. `ServerFacade.compact(client_id)` runs pack compaction for the authenticated client's repository under the maintenance admission limit and repository lock. It uses the server's compaction threshold and preserves objects referenced by published snapshots. A successful response is empty and the client prints nothing. An error response uses sub-action `3` and carries a UTF-8 message.
+
 On the local Unix socket, an authenticated connector prefixes the request with action `2` (`INIT`), sub-action `1` (`IDENTIFY`), and request ID `0`. The payload starts with the 16-byte client UUID. When OpenSSH supplies `SSH_CONNECTION`, the connector appends its client IP as 4 packed bytes for IPv4 or 16 for IPv6. The server logs that address as `client_ip` with the request. Authorization uses the authenticated client UUID.
 
 - Version the protocol and negotiate supported capabilities.
@@ -110,7 +112,7 @@ OPEN: capability negotiation and a wire-level wait response for backup admission
 
 The server service façade is the common entry point for operations between the server and its clients. It addresses each client by its stable `client_id` UUID and resolves the repository from the authorized server context. The Unix-socket handler and pull scheduler both call the façade. The socket handler is a separate entry point, and the SSH relay to that socket is a later increment. The scheduler supplies the registered client and set for a due pull job. Both callers use the common backup session and snapshot commit path.
 
-The façade covers `init_repository`, `add_backup_set`, `remove_backup_set`, `remove_repository`, `backup`, `prune`, `list`, `restore`, `recover`, `mount`, `set_mode`, `cleanup`, `check`, and `version`. Adding a set registers it in the existing repository under that client's mode. Chapter 12 defines prune, retirement, and reclamation.
+The façade covers `init_repository`, `add_backup_set`, `remove_backup_set`, `remove_repository`, `backup`, `prune`, `compact`, `list`, `restore`, `recover`, `mount`, `set_mode`, `cleanup`, `check`, and `version`. Adding a set registers it in the existing repository under that client's mode. Chapter 12 defines prune, retirement, and reclamation.
 
 `ServerFacade.list(client_id, *, backup_set_id=None)` returns a `SnapshotListing` for the verified client's repository. Under the repository lock it reads the published register entries and snapshot JSON for the requested sets. It reads trusted server time once and applies the effective protection rule from chapter 12 to each row. The façade requires a configured `server_fqdn` at construction. The result uses the address `<fqdn>:8472backup/<client_id>`.
 

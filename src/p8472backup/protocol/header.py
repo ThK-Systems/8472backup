@@ -38,6 +38,7 @@ class Action(IntEnum):
     RECOVER = 10
     RESTORE = 11
     PRUNE = 12
+    COMPACT = 13
 
 
 class InitSubAction(IntEnum):

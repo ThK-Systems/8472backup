@@ -13,14 +13,13 @@ from p8472backup.common.ssh_keys import SERVER_SSH_IDENTITY, check_private_key, 
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import has_capacity
 from p8472backup.server.repository_service import RepositoryService
-from p8472backup.server.snapshot_service import configured_protection_duration
+from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, configured_protection_duration
 
 
 DEFAULT_PULL_START = time(2)
 DEFAULT_PULL_PAUSE_SECONDS = 5 * 60
 DEFAULT_COMPACT_PAUSE_SECONDS = 30 * 60
 DEFAULT_COMPACT_START: Literal[0] = 0
-DEFAULT_COMPACT_THRESHOLD_PERCENT = 25
 _CHECK_INTERVAL_SECONDS = 30
 
 

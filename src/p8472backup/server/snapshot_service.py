@@ -34,6 +34,7 @@ from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, 
 
 
 DEFAULT_PROTECTION_DURATION = timedelta(days=7)
+DEFAULT_COMPACT_THRESHOLD_PERCENT = 25
 SNAPSHOT_REGISTRY_NAME = "snapshot-registry.json"
 SNAPSHOT_REGISTRY_VERSION = 1
 _RUN_MARKER_PREFIX = ".in-progress-"
