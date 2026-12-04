@@ -77,7 +77,7 @@ async def _run_server() -> None:
                         Log.info("Development server started version=%s socket=%s storage_root=%s", VERSION, DEFAULT_SOCKET_PATH, storage_root)
                     else:
                         Log.info("Server started version=%s socket=%s", VERSION, DEFAULT_SOCKET_PATH)
-                        tasks.append(asyncio.create_task(Scheduler().run(), name="scheduler"))
+                        tasks.append(asyncio.create_task(Scheduler(pull_storage_root=storage_root).run(), name="scheduler"))
                     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in tasks:
                         if task.done():

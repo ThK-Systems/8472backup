@@ -14,7 +14,7 @@ from pathlib import Path
 from socket import getfqdn
 
 from p8472backup.client.state import ClientState
-from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_directory, write_ssh_file
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_command, ssh_directory, write_ssh_file
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
@@ -39,7 +39,7 @@ async def prepare_ssh_connection(
 ) -> list[str]:
     """Prepare SSH authentication and ask the operator to authorize it."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
-    command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
+    command = ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     pin_alias = f"8472backup-server-{state.client_id}"
     command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, pin_alias=pin_alias)
     if ssh_config is None:
@@ -70,7 +70,7 @@ async def prepare_ssh_connection(
 def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None, preconfigured: bool = False) -> list[str]:
     """Use the registered identity and existing host trust for an SSH request."""
     server, host_alias, known_hosts = _server_host(state, server, preconfigured=preconfigured)
-    command = _ssh_command(host_alias, state.ip, ssh_config=ssh_config)
+    command = ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     if host_alias != server:
         command.extend(("-o", f'UserKnownHostsFile="{known_hosts}"'))
     if ssh_config is None and not preconfigured:
@@ -96,36 +96,6 @@ def _server_host(state: ClientState, server: str | None, *, preconfigured: bool 
             server = names[0]
             break
     return server, pin_alias if entries else server, known_hosts
-
-
-def _ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None) -> list[str]:
-    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
-        raise ValueError("Invalid SSH host key alias")
-    command = ["ssh"]
-    if ssh_config is not None:
-        command.extend(("-F", str(ssh_config)))
-    return [
-        *command,
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        "UpdateHostKeys=no",
-        "-o",
-        "FingerprintHash=sha256",
-        "-o",
-        "ClearAllForwardings=yes",
-        "-o",
-        "ControlPath=none",
-        "-o",
-        "ConnectTimeout=10",
-        "-o",
-        f"HostName={ip}",
-        "-o",
-        f"HostKeyAlias={host_alias}",
-    ]
 
 
 async def _verify_host_key(

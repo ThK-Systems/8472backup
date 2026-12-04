@@ -2,6 +2,8 @@
 
 import argparse
 import asyncio
+import sys
+from os import getenv
 
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
@@ -40,7 +42,13 @@ def main(argv: list[str] | None = None) -> None:
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments[:1] == ["pull"]:
+        pull = argparse.ArgumentParser(prog="8472backup pull", add_help=False)
+        pull.add_argument("server")
+        args = pull.parse_args(arguments[1:], namespace=argparse.Namespace(command="pull"))
+    else:
+        args = parser.parse_args(arguments)
 
     try:
         Log.configure(stdout_reserved=True)
@@ -66,6 +74,10 @@ def main(argv: list[str] | None = None) -> None:
                 operations.remove_repo(server=args.server)
             case "backup":
                 asyncio.run(BackupOperations.push(args.name, server=args.server))
+            case "pull":
+                if getenv("SSH_ORIGINAL_COMMAND") != "pull" or len((getenv("SSH_CONNECTION") or "").split()) != 4:
+                    raise ValueError("Pull requires the restricted SSH command")
+                asyncio.run(BackupOperations.pull(args.server))
             case "list":
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "version":

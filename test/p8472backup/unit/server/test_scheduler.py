@@ -47,7 +47,7 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
         main.main()
 
     assert scheduler.call_count == 2
-    scheduler.assert_called_with()
+    scheduler.assert_called_with(pull_storage_root=tmp_path if storage_configured else None)
     assert scheduler.return_value.run.await_count == 2
     identity = tmp_path / ".ssh" / "8472backup-server"
     assert S_IMODE(identity.stat().st_mode) == 0o600
@@ -86,13 +86,13 @@ def test_queued_pull_uses_one_slot_when_capacity_returns(tmp_path: Path, monkeyp
             await retry.wait()
             retry.clear()
 
-        async def pull(client: UUID, backup_set: UUID) -> None:
-            assert (client, backup_set) == (client_id, backup_set_id)
-            facade.backup(client, backup_set, iter(((root, BytesIO(b"r")),)), prune="")
+        async def pull(client: UUID) -> None:
+            assert client == client_id
+            facade.backup(client, backup_set_id, iter(((root, BytesIO(b"r")),)), prune="")
             pulled.set()
 
         scheduler = Scheduler()
-        monkeypatch.setattr(scheduler, "_pull_jobs", lambda: ((client_id, backup_set_id),))
+        monkeypatch.setattr(scheduler, "_pull_jobs", lambda: (client_id,))
         monkeypatch.setattr(scheduler, "_pull", pull)
         monkeypatch.setattr(asyncio, "sleep", wait_for_retry)
         with ExitStack() as operations, ExitStack() as last_operation:
@@ -123,7 +123,7 @@ def test_pull_retries_when_capacity_changes_during_dispatch(monkeypatch: pytest.
     scheduler = Scheduler()
     calls = 0
 
-    async def pull(_client: UUID, _backup_set: UUID) -> None:
+    async def pull(_client: UUID) -> None:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -133,7 +133,7 @@ def test_pull_retries_when_capacity_changes_during_dispatch(monkeypatch: pytest.
         if calls == 2:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: ((UUID(int=1), UUID(int=2)),))
+    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: (UUID(int=1),))
     monkeypatch.setattr(scheduler, "_pull", pull)
     monkeypatch.setattr(asyncio, "sleep", retry_once)
     with pytest.raises(asyncio.CancelledError):
@@ -147,10 +147,9 @@ def test_pull_continues_with_the_next_job_after_an_oversized_backup(monkeypatch:
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     scheduler = Scheduler()
     clients = (UUID(int=1), UUID(int=2))
-    backup_set = UUID(int=3)
     started: list[UUID] = []
 
-    async def pull(client: UUID, _backup_set: UUID) -> None:
+    async def pull(client: UUID) -> None:
         started.append(client)
         if client == clients[0]:
             raise MemoryLimitError("Operation exceeds the server memory budget")
@@ -159,12 +158,71 @@ def test_pull_continues_with_the_next_job_after_an_oversized_backup(monkeypatch:
         if len(started) == 2:
             raise asyncio.CancelledError
 
-    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: tuple((client, backup_set) for client in clients))
+    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: clients)
     monkeypatch.setattr(scheduler, "_pull", pull)
     monkeypatch.setattr(asyncio, "sleep", stop_after_batch)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(scheduler.run())
     assert started == list(clients)
+
+
+@pytest.mark.parametrize("exit_status", (0, 1))
+def test_scheduler_triggers_a_pull_once_for_all_registered_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exit_status: int) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    clock = Mock(spec=TrustedTime)
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    client_id, key_id = UUID(int=1), UUID(int=4)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {UUID(int=2): key_id, UUID(int=3): key_id})
+    facade.init_repository(UUID(int=5), {UUID(int=2): key_id}, mode="push")
+    ssh = tmp_path / ".ssh"
+    ssh.mkdir()
+    identity = ssh / "8472backup-server"
+    identity.touch(mode=0o600)
+    scheduler = Scheduler(pull_storage_root=tmp_path)
+    process = Mock(spec=asyncio.subprocess.Process)
+    process.wait.return_value = exit_status
+    process.returncode = exit_status
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    with (
+        patch("p8472backup.server.scheduler.scheduler.known_host_entries", return_value=[b"pinned"]) as pins,
+        patch.object(asyncio, "create_subprocess_exec", return_value=process) as run,
+    ):
+        asyncio.run(scheduler._run_pull_batch())
+        pins.assert_called_once_with(ssh / "known_hosts", str(client_id))
+        run.assert_awaited_once()
+        command = run.call_args.args
+        assert command[-3:] == ("--", str(client_id), "pull")
+        assert f"HostKeyAlias={client_id}" in command
+        assert "StrictHostKeyChecking=yes" in command
+        assert str(identity) in command
+        process.wait.assert_awaited_once()
+        facade.set_mode(client_id, "push")
+        asyncio.run(scheduler._pull(client_id))
+        assert run.await_count == 1
+
+    expected = f"Pull failed client_id={client_id} ssh_exit_status=1" if exit_status else f"Pull completed client_id={client_id}"
+    assert expected in caplog.messages
+
+
+def test_scheduled_pull_requires_the_clients_pinned_host_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(trusted_time, "server_clock", Mock(spec=TrustedTime), raising=False)
+    client_id = UUID(int=1)
+    ServerFacade(tmp_path, server_fqdn="backup.example.net").init_repository(client_id, {UUID(int=2): UUID(int=3)})
+    caplog.clear()
+
+    with patch.object(asyncio, "create_subprocess_exec") as run:
+        asyncio.run(Scheduler(pull_storage_root=tmp_path)._run_pull_batch())
+    run.assert_not_called()
+    assert caplog.messages == [f"Pull failed client_id={client_id} reason=ValueError detail='No pinned SSH host key for {client_id}'"]
+
+
+def test_scheduled_pull_warns_if_the_storage_root_is_unavailable(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    asyncio.run(Scheduler(pull_storage_root=tmp_path / "missing")._run_pull_batch())
+
+    assert caplog.messages == ["Pull could not list repositories reason=FileNotFoundError"]
 
 
 @pytest.fixture

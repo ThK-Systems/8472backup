@@ -25,6 +25,7 @@ from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state
+from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -239,16 +240,43 @@ class BackupOperations:
                 raise ValueError("The repository is marked as deleted")
             if state.mode != BackupMode.PUSH:
                 raise ValueError("The repository is not in push mode")
-            set_id = state.backup_sets.get(name)
-            if set_id is None or name in state.deleted_backup_sets:
-                raise ValueError(f"Unknown active backup set: {name}")
-            directory = find_config_dir()
-            if directory is None:
-                raise ValueError("No client configuration directory found")
-            set_file = backup_set_files(directory).get(name)
-            if set_file is None:
-                raise ValueError(f"No configuration for backup set: {name}")
-            command = ClientConnection.ssh_command_for_state(state, directory=directory, server=server)
+        return await BackupOperations._backup_set(name, state, server=server)
+
+    @staticmethod
+    async def pull(server: str) -> None:
+        """Run the active sets of one pull registration, returning failure if any set fails."""
+        with locked_client_state(server, dev=False) as (_, state, _):
+            if state.repository_deleted:
+                raise ValueError("The repository is marked as deleted")
+            if state.mode != BackupMode.PULL:
+                raise ValueError("The repository is not in pull mode")
+            names = sorted(state.backup_sets.keys() - state.deleted_backup_sets)
+            if not names:
+                raise ValueError("No active backup sets for this server")
+
+        failed = False
+        for name in names:
+            try:
+                await BackupOperations._backup_set(name, state, server=server)
+            except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError, SystemExit) as error:
+                Log.error("Pull backup failed server=%s set=%s reason=%s", server, name, str(error) or type(error).__name__)
+                failed = True
+        if failed:
+            raise SystemExit(1)
+
+    @staticmethod
+    async def _backup_set(name: str, state: ClientState, *, server: str | None) -> UUID:
+        """Back up one set using the common client upload path."""
+        set_id = state.backup_sets.get(name)
+        if set_id is None or name in state.deleted_backup_sets:
+            raise ValueError(f"Unknown active backup set: {name}")
+        directory = find_config_dir()
+        if directory is None:
+            raise ValueError("No client configuration directory found")
+        set_file = backup_set_files(directory).get(name)
+        if set_file is None:
+            raise ValueError(f"No configuration for backup set: {name}")
+        command = ClientConnection.ssh_command_for_state(state, directory=directory, server=server)
         client_config = read_client_config(directory / "client.toml")
         settings = load_backup_set(set_file, server=state.fqdn, server_ip=state.ip, client_config=client_config)
         window = backup_batch_window(directory, client_config=client_config)

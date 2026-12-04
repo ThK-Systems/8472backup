@@ -12,15 +12,15 @@ The client records the backup mode as `mode` in the `[server]` table of the stat
 
 At initial registration the client transmits the required operational configuration to the server, including identity/set associations, mode, and applicable scheduling inputs. The client sends the current retention rule at the start of each backup run, as described in section 13.5. The complete backup description, including source paths and exclusions, stays client-side and is stored client-encrypted with each snapshot. The server validates the host mode and records it as part of registration. A host registered with `mode = "push"` is never added to pull scheduling and is not contacted for pull backups; an omitted mode defaults to `pull` and the server schedules it. Once registered in push mode, switching to pull requires the dedicated client command described below. Registration must not expose backup decryption keys or passphrases to the server. Exact serialization, validation and operational fields remain OPEN.
 
-In pull mode the server schedules the host's backup sets. When a scheduled pull connects to the client, the client supplies its current mode from the validated state for that server. If it reports `mode = "push"`, the server removes that host from its pull scheduling list and records the push scheduling state persistently; it does not start the pull backup for that host. This changes scheduling only: the host remains registered and its repository, snapshots, retention, protection, and recovery access remain intact.
+In pull mode the server schedules one SSH trigger per client registration with active sets. It rechecks eligibility after waiting for capacity. The source client checks the selected registration's mode and runs all its active sets in sequence. It keeps processing the other sets after a set fails and reports a nonzero exit status for a failed run.
 
 Use `8472backup set-mode <push|pull> [--server <name|ip>]` to change the mode. The client selects the only existing state file automatically. With multiple state files, the operator selects a server by its saved name or address. If the requested mode matches the state, the command prints a message and exits successfully. Otherwise the client uses its established SSH identity to request the change. To switch to pull, the client installs the server's restricted pull key and the server pins or verifies the client's SSH host key before persisting the mode. With `--dev`, the command uses the development state directory and local connector. Missing, invalid, or unreadable state prevents a change.
 
-The local server service façade persists the requested mode for the whole client under the repository lock. When pull scheduling is connected, the façade will trigger reevaluation of that client's pull jobs after persistence and lock release. Admission checks the current mode before starting a new pull job.
+The local server service façade persists the requested mode for the whole client under the repository lock. Discovery and dispatch read the current repository mode.
 
 Section 11 defines the local server record for the backup mode. The server acknowledges the request after persisting the mode. The client then updates the state TOML atomically. If the acknowledgement is lost, the operator can retry the same target mode. Handling of already-running pull sessions remains OPEN.
 
-The server schedules hosts and sets, connects to a client through SSH, and invokes a restricted client operation. The client reads local configuration, processes source data, and returns encrypted objects and protocol metadata.
+For each pull client, the server account's OpenSSH configuration maps `Host <client-uuid>` to the source machine using `HostName` and, as needed, `User` and `Port`. The client host key is pinned under the same UUID. The scheduler requests the literal SSH command `pull` and waits for it to finish. The client's authorized key forces `8472backup pull <backup-server>`, which selects the local state for that server and checks `SSH_ORIGINAL_COMMAND=pull` and the SSH connection environment.
 
 The server's SSH private key remains on the server. Its public key is installed in the client's `authorized_keys` with a forced command and restrictions on unrelated SSH facilities.
 
@@ -38,7 +38,7 @@ The client can also connect to the server through SSH for init, set registration
 
 A client SSH key is separately authorized on the server through a restricted entry. Having a client-to-server key must not grant an arbitrary repository write API or deletion authority.
 
-Pull uses server-side scheduling and execution; push uses client-side scheduling and initiation. Both require server admission and the same protection rules. Whether a user can manually request backups in pull mode remains OPEN.
+Pull uses server-side scheduling and push uses client-side scheduling. The authenticated connector accepts the same upload for either mode. The `backup` CLI selects push-mode registrations, and the restricted pull entry selects pull-mode registrations. Repository admission and protection apply to both.
 
 The server admits up to ten concurrent repository operations and up to three concurrent backups per server process. Each backup uses one slot from both limits. Repository operations reserve their capacity before acquiring the exclusive repository lock. The operation releases capacity after closing the reader or finishing its storage work, including on failure. Maintenance uses the same repository capacity and starts while no backups hold slots. The limits use code defaults until server configuration is available.
 
@@ -102,7 +102,7 @@ Both existing and requested IDs join the snapshot membership. Each requested non
 
 The client uses pipelined groups of ID announcements and reads their replies in order before uploading the requested bodies. It charges pending plaintext by the uncompressed record length and caps each group at 32 MiB, allowing one larger record on its own. An upload frame can carry at most 32 MiB of records or a single larger record up to the object size limit. The server reads one body at a time in bounded blocks and uses a temporary file for bodies larger than the in-memory limit.
 
-OPEN: pull transport, capability negotiation and backup-run admission across repositories.
+OPEN: capability negotiation and a wire-level wait response for backup admission.
 
 ### 13.5 Push/pull boundary and common backup sessions
 
@@ -122,8 +122,8 @@ The text form starts with a `# Repository` heading containing the repository add
 Push/pull MUST have its own small, explicit boundary for mode-specific scheduling and invocation, connection establishment, and handoff to the common backup session:
 
 - Push: the source CLI starts SSH to the server. The restricted server-side helper relays the common protocol in both directions over the local Unix-domain socket to the running server service. The server requests data over the same SSH session.
-- Pull (default): the running server service starts SSH to the source host and invokes the restricted source CLI. The service exchanges the common protocol directly over the SSH subprocess's standard input/output.
-- Both paths provide a bidirectional byte stream and a server-validated host/set authorization context to the same backup protocol and archive logic. The detailed authorization handoff remains OPEN.
+- Pull (default): the running server service starts SSH to the source host to trigger a backup. The source CLI opens its own authenticated upload connection for each set using the same connector as push.
+- Both paths use the authenticated connector for a bidirectional backup session and a server-validated host/set authorization context. The trigger connection carries the remote command's run result.
 - At the start of the common backup session, the client sends the required operational fields extracted from the run's captured, validated configuration to the server. This exchange and server validation precede object-existence queries and source-data transfer in both push and pull. The complete backup description, including source paths and exclusions, stays client-side and is archived client-encrypted with the snapshot. The run uses the same fixed configuration version as specified in chapter 15.
 - Pass the selected backup set's prune rule as an explicit argument to the façade's `backup()` call in both modes. The server validates and stores the rule before accepting the objects. Both post-commit prune and the explicit `prune` command apply the latest accepted rule for that set.
 - Send the selected backup set's `auto-cleanup` setting with the other operational fields at backup start. The server applies the interrupted-run cleanup rules in chapter 11.3.

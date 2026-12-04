@@ -21,6 +21,38 @@ CLIENT_SSH_IDENTITY = "8472backup-client"
 SERVER_SSH_IDENTITY = "8472backup-server"
 
 
+def ssh_command(host_alias: str, ip: str | None = None, *, ssh_config: Path | None = None) -> list[str]:
+    """Build the common OpenSSH options for a restricted connection."""
+    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
+        raise ValueError("Invalid SSH host key alias")
+    command = ["ssh"]
+    if ssh_config is not None:
+        command.extend(("-F", str(ssh_config)))
+    command.extend(
+        (
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "StrictHostKeyChecking=yes",
+            "-o",
+            "UpdateHostKeys=no",
+            "-o",
+            "FingerprintHash=sha256",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ControlPath=none",
+            "-o",
+            "ConnectTimeout=10",
+        )
+    )
+    if ip is not None:
+        command.extend(("-o", f"HostName={ip}"))
+    command.extend(("-o", f"HostKeyAlias={host_alias}"))
+    return command
+
+
 def normalize_public_key(data: bytes) -> bytes:
     """Return one OpenSSH algorithm and public key blob without its comment."""
     data = data.strip()

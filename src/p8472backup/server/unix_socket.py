@@ -367,7 +367,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 asyncio.run_coroutine_threadsafe(_backup_error(writer, current, error), loop).result()
                 raise BackupInputClosedError() from error
 
-        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, auto_cleanup=auto_cleanup, mode="push")
+        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, auto_cleanup=auto_cleanup)
         await _reply(writer, current, current.sub_action, snapshot.snapshot_id.bytes)
     except BackupInputClosedError:
         return

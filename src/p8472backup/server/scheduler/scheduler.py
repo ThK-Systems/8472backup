@@ -1,14 +1,15 @@
 """Run the daily pull and maintenance jobs."""
 
 import asyncio
-from collections.abc import Iterable
+from contextlib import suppress
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from p8472backup.common.error import MemoryLimitError, ServerBusyError
+from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
+from p8472backup.common.ssh_keys import SERVER_SSH_IDENTITY, check_private_key, known_host_entries, ssh_command, ssh_directory
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import has_capacity
 from p8472backup.server.repository_service import RepositoryService
@@ -31,12 +32,14 @@ class Scheduler:
         *,
         compact_start: Literal[0] | time = DEFAULT_COMPACT_START,
         storage_root: Path | None = None,
+        pull_storage_root: Path | None = None,
         compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT,
         protection_duration: timedelta | None = None,
     ) -> None:
         if not 0 <= compact_threshold_percent <= 100:
             raise ValueError("Compaction threshold must be between 0 and 100 percent")
         self._storage_root = storage_root
+        self._pull_storage_root = pull_storage_root
         self._compact_start = compact_start
         self._compact_threshold_percent = compact_threshold_percent
         self._protection_duration = configured_protection_duration(protection_duration)
@@ -73,30 +76,91 @@ class Scheduler:
             await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
 
     async def _run_pull_batch(self) -> None:
-        for index, (client_id, backup_set_id) in enumerate(self._pull_jobs()):
+        clients = await asyncio.to_thread(self._pull_jobs)
+        for index, client_id in enumerate(clients):
             if index:
                 await asyncio.sleep(DEFAULT_PULL_PAUSE_SECONDS)
             while True:
                 trusted_time.server_clock.now()
                 if has_capacity("backup"):
                     try:
-                        await self._pull(client_id, backup_set_id)
+                        await self._pull(client_id)
                     except ServerBusyError:
                         # The facade can lose the slot to a concurrent operation.
                         pass
                     except MemoryLimitError:
                         # The facade has reported the rejected backup.
                         break
+                    except (OSError, ValueError, InconsistentStateError) as error:
+                        Log.warning("Pull failed client_id=%s reason=%s detail=%.500r", client_id, type(error).__name__, str(error))
+                        break
                     else:
                         break
                 await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
 
-    def _pull_jobs(self) -> Iterable[tuple[UUID, UUID]]:
-        """Return the client and set IDs for registered pull jobs."""
-        return ()
+    def _pull_jobs(self) -> tuple[UUID, ...]:
+        """Discover each client with active pull sets once."""
+        storage_root = self._pull_storage_root
+        if storage_root is None:
+            return ()
+        try:
+            jobs = RepositoryService().list_pull_jobs(storage_root)
+        except OSError as error:
+            Log.warning("Pull could not list repositories reason=%s", type(error).__name__)
+            return ()
+        return tuple(dict.fromkeys(client_id for client_id, _ in jobs))
 
-    async def _pull(self, _client_id: UUID, _backup_set_id: UUID) -> None:
-        """Run a pull job once the backup operation is available."""
+    def _pull_is_current(self, client_id: UUID) -> bool:
+        """Recheck eligibility after waiting for capacity."""
+        if self._pull_storage_root is None:
+            return False
+        with RepositoryService().locked_repository(self._pull_storage_root, client_id) as (repository, _):
+            return repository.mode == "pull" and not repository.deleted and any(not backup_set.deleted for backup_set in repository.backup_sets.values())
+
+    async def _pull(self, client_id: UUID) -> None:
+        """Trigger a client backup over its pinned SSH alias and await completion."""
+        if not await asyncio.to_thread(self._pull_is_current, client_id):
+            return
+        alias = str(client_id)
+        directory = ssh_directory()
+        identity = directory / SERVER_SSH_IDENTITY
+        known_hosts = directory / "known_hosts"
+        if not await asyncio.to_thread(known_host_entries, known_hosts, alias):
+            raise ValueError(f"No pinned SSH host key for {alias}")
+        check_private_key(identity)
+        command = [
+            *ssh_command(alias),
+            "-o",
+            f'UserKnownHostsFile="{known_hosts}"',
+            "-o",
+            "GlobalKnownHostsFile=none",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "ServerAliveInterval=30",
+            "-i",
+            str(identity),
+            "--",
+            alias,
+            "pull",
+        ]
+        Log.info("Pull started client_id=%s", client_id)
+        process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL)
+        try:
+            status = await process.wait()
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        if status:
+            Log.warning("Pull failed client_id=%s ssh_exit_status=%d", client_id, status)
+        else:
+            Log.info("Pull completed client_id=%s", client_id)
 
     async def _compact(self) -> None:
         """Process due maintenance one repository at a time while idle."""

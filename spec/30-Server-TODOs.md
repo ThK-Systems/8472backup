@@ -10,7 +10,7 @@ Load server settings from TOML, including the state directory and memory budget,
 
 `RepositoryService.list_pull_jobs()` selects active backup sets in registered pull repositories using repository metadata under lock. A busy or invalid repository is logged and skipped for that scan.
 
-Connect discovery and execution to the scheduler. Recheck the repository mode and set state before execution and define retries for jobs deferred by contention. Translate capacity exhaustion into a push wait response in the client protocol. See the [configuration roadmap](70-ConfigurationRoadmap.md).
+The scheduler groups discovery results per client and starts one SSH trigger per pull client. Define retries for jobs deferred by contention and translate capacity exhaustion into a wait response in the client protocol. See the [configuration roadmap](70-ConfigurationRoadmap.md).
 
 ## 3. Client transport
 

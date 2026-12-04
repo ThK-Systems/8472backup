@@ -14,7 +14,7 @@ Support the per-set `auto-cleanup` setting, default `false`, and send it with th
 
 ## 3. CLI and SSH
 
-The `backup` command starts SSH to the server for a registered push set. Connect scheduled pull mode by invoking the restricted source command over SSH and using the same backup workflow. Provide CLI commands for restore and mounting, with clear exit codes and useful diagnostics for automation.
+The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration. Provide CLI commands for restore and mounting, with clear exit codes and useful diagnostics for automation.
 
 Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
 

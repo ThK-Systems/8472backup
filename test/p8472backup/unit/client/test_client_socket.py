@@ -387,6 +387,60 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("fail_first", (False, True))
+def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    state = replace(state, mode=BackupMode.PULL, backup_sets=state.backup_sets | {"second": uuid4(), "retired": uuid4()}, deleted_backup_sets=frozenset({"retired"}))
+    state_path.write_text(state.to_toml(), encoding="utf-8")
+    other_state_path = state_path.with_name("other.example.net.toml")
+    other = replace(state, fqdn="other.example.net", ip="192.0.2.43", client_id=uuid4(), mode=BackupMode.PUSH)
+    other_state_path.write_text(other.to_toml(), encoding="utf-8")
+    other_state_path.chmod(0o600)
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(
+        state.client_id,
+        {set_id: state.default_key_id for set_id in state.backup_sets.values()},
+        mode="pull",
+        backup_set_names={set_id: name for name, set_id in state.backup_sets.items()},
+        protected_keys={state.default_key_id: protected},
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    facade.remove_backup_set(state.client_id, state.backup_sets["retired"])
+
+    directory = Path(version_environment["8472BACKUP_CONFIG_DIR"])
+    for name in ("first", "second"):
+        (directory / f"{name}.toml").write_text(f'[common]\npaths = ["{name}.txt"]\n', encoding="utf-8")
+        if name != "first" or not fail_first:
+            (directory / f"{name}.txt").write_text(name, encoding="utf-8")
+
+    async def check() -> None:
+        local = {key: value for key, value in version_environment.items() if not key.startswith("SSH_")}
+        trigger = local | {"SSH_CONNECTION": "192.0.2.42 12345 192.0.2.5 22", "SSH_ORIGINAL_COMMAND": "pull"}
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(local, "pull", "backup.example.net") == (1, b"", b"ERROR Pull failed: Pull requires the restricted SSH command\n")
+            assert await _run_client(trigger | {"SSH_ORIGINAL_COMMAND": "backup"}, "pull", "backup.example.net") == (1, b"", b"ERROR Pull failed: Pull requires the restricted SSH command\n")
+            assert await _run_client(trigger, "pull", "other.example.net") == (1, b"", b"ERROR Pull failed: The repository is not in pull mode\n")
+            assert await _run_client(local, "backup", "first", "--server", "backup.example.net") == (1, b"", b"ERROR Backup failed: The repository is not in push mode\n")
+            if not fail_first:
+                status, output, _ = await _run_client(local, "--help")
+                assert status == 0 and b"pull" not in output
+            result = await _run_client(trigger, "pull", "backup.example.net")
+            if fail_first:
+                assert result[:2] == (1, b"")
+                assert b"Pull backup failed server=backup.example.net set=first" in result[2]
+            else:
+                assert result == (0, b"", b"")
+
+    asyncio.run(check())
+    counts = {backup_set.name: len(backup_set.snapshots) for backup_set in facade.list(state.client_id).backup_sets}
+    assert counts == {"first": int(not fail_first), "second": 1, "retired": 0}
+
+
 def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
