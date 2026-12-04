@@ -53,7 +53,7 @@ class TestMetaContent:
             MetaContent.from_plaintext(plaintext[:-1])
 
     def test_directory_children_preserve_linux_name_bytes_and_sort_deterministically(self) -> None:
-        attributes = {"type": "directory", "path_b64": "c3J2"}
+        attributes: dict[str, object] = {"type": "directory", "path_b64": "c3J2"}
         children = {b"docs": b"a" * 32, b"report-\xff.txt": b"b" * 32}
         obj = MetaContent(attributes, children=children)
         plaintext = obj.to_plaintext()

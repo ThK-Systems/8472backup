@@ -47,7 +47,7 @@ def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path,
     chunk = source.read_bytes()
 
     data_id, file_id, docs_id, srv_id, hosts_id, root_id = b"d" * 32, b"f" * 32, b"o" * 32, b"s" * 32, b"h" * 32, b"r" * 32
-    description = {"backup_config": {"common": {"paths": ["/srv", "/etc/hosts"]}}}
+    description: dict[str, object] = {"backup_config": {"common": {"paths": ["/srv", "/etc/hosts"]}}}
     report = MetaContent({"type": "file", "path_b64": "c3J2L2RvY3MvcmVwb3J0LnR4dA==", "size": len(chunk)}, (data_id,))
     docs = MetaContent({"type": "directory", "path_b64": "c3J2L2RvY3M="}, children={b"report.txt": file_id})
     srv = MetaContent({"type": "directory", "path_b64": "c3J2"}, children={b"docs": docs_id})

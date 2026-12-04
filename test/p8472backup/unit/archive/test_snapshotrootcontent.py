@@ -7,7 +7,7 @@ from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_ZSTD
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 
 
-_DESCRIPTION = {"backup_config": {"common": {"paths": ["/srv/docs", "/etc/hosts"]}, "compression": {"algorithm": "zstd"}}}
+_DESCRIPTION: dict[str, object] = {"backup_config": {"common": {"paths": ["/srv/docs", "/etc/hosts"]}, "compression": {"algorithm": "zstd"}}}
 
 
 class TestSnapshotRootContent:
@@ -53,7 +53,7 @@ class TestSnapshotRootContent:
     @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
     def test_compressed_description_preserves_root_ids_and_padding(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
-        description = {"backup_config": {"common": {"paths": [f"/srv/reports/monthly-{index}" for index in range(32)]}}}
+        description: dict[str, object] = {"backup_config": {"common": {"paths": [f"/srv/reports/monthly-{index}" for index in range(32)]}}}
         root = SnapshotRootContent(description, (b"a" * 32, b"b" * 32), b"padding")
         plaintext = root.to_plaintext(codec)
 
