@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Generator
 from contextlib import closing
 from hmac import digest
 from itertools import islice
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from stat import S_ISREG
 from uuid import UUID
@@ -15,10 +15,11 @@ from p8472backup.archive.objects import ObjectId
 from p8472backup.client.config import backup_batch_window
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
-from p8472backup.client.state import locked_client_state
+from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, read_object_ids
-from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
@@ -26,6 +27,24 @@ _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
 
 class BackupOperations:
     """Run client operations for backup snapshots."""
+
+    @staticmethod
+    async def unlock_key(state: ClientState, backup_set_id: UUID) -> bytes:
+        """Fetch and unlock a set's key-domain key in client memory."""
+        from cryptography.exceptions import InvalidTag
+
+        from p8472backup.client.encryption import unprotect_key
+
+        command = ClientConnection.ssh_command_for_state(state)
+        response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
+        try:
+            protected_key = ProtectedKey.from_record(loads(response))
+        except ValueError:
+            raise ValueError(f"Invalid protected key response for key domain {state.default_key_id}") from None
+        try:
+            return unprotect_key(protected_key, state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
+        except InvalidTag:
+            raise ValueError(f"Could not unlock key domain {state.default_key_id}: wrong passphrase or damaged protected key") from None
 
     @staticmethod
     def backup(set_file: Path, *, server: str | None = None) -> Generator[tuple[Path, bytes]]:

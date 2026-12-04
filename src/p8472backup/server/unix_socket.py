@@ -262,6 +262,28 @@ async def _handle_connection(
             case header.Action.BACKUP:
                 await _announce_backup(reader, writer, request, facade, None if dev else authenticated_id)
                 return
+            case header.Action.GET_PROTECTED_KEY:
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
+                    raise ValueError("Invalid protected key request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if dev or authenticated_id is None:
+                    Log.warning("Protected key request denied request_id=%d", request.request_id)
+                    payload = b"Retrieving a protected key is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Protected key retrieval requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    async with asyncio.timeout(10):
+                        set_id = UUID(bytes=await reader.readexactly(header.UUID_BYTES))
+                    try:
+                        protected_key = await asyncio.to_thread(facade.get_protected_key, authenticated_id, set_id)
+                    except (FileNotFoundError, ValueError, InconsistentStateError) as error:
+                        payload = str(error).encode("utf-8")
+                    except OSError, MemoryLimitError:
+                        payload = b"Protected key retrieval failed"
+                    else:
+                        response_sub_action = header.NO_SUB_ACTION
+                        payload = json.dumps(protected_key.to_record()).encode("ascii")
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         await _reply(writer, request, response_sub_action, payload)

@@ -86,6 +86,13 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="set_mode") as (repository, lock):
             service.set_mode(repository, mode, lock, client_host_key=client_host_key)
 
+    def get_protected_key(self, client_id: UUID, backup_set_id: UUID) -> ProtectedKey:
+        """Return the protected key of a set in the verified client's repository."""
+        service = RepositoryService()
+        with service.locked_repository(self._storage_root, client_id, operation="get_protected_key", backup_set_id=backup_set_id) as (repository, lock):
+            key_id = repository.get_backup_set(backup_set_id).key_id
+            return service.read_protected_key(repository, key_id, lock)
+
     def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False, mode: BackupMode | None = None) -> Snapshot:
         """Commit records and prune, passing the open writer to a callable source."""
         repository_service = RepositoryService()

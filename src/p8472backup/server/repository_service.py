@@ -199,10 +199,23 @@ class RepositoryService:
                 if not entries or any(entry.lstrip().startswith(b"@") or b" ".join(entry.split()[1:3]) != client_host_key for entry in entries):
                     raise InconsistentStateError(f"SSH host key for {current.client_id} differs from the pinned key")
             for key_id in key_ids:
-                ProtectedKey.from_record(read_json(current.protected_key_file(key_id), lock, workspace="protected key"))
+                self.read_protected_key(current, key_id, lock)
             # Metadata may already be visible after an interrupted directory sync.
             sync_directory(current.path)
             return current
+
+    @staticmethod
+    def read_protected_key(repository: Repository, key_id: UUID, lock: RepositoryLock) -> ProtectedKey:
+        """Read and validate the protected record under the held repository lock."""
+        path = repository.protected_key_file(key_id)
+        if lock.require_held_for(path) != path:
+            raise InconsistentStateError(f"Unexpected protected key path for key domain {key_id}")
+        try:
+            return ProtectedKey.from_record(read_json(path, lock, workspace="protected key"))
+        except FileNotFoundError:
+            raise FileNotFoundError(f"Protected key for key domain {key_id} is missing") from None
+        except ValueError, RecursionError:
+            raise InconsistentStateError(f"Invalid protected key for key domain {key_id}") from None
 
     @staticmethod
     def _pin_client_host_key(repository: Repository, lock: RepositoryLock, key: bytes) -> None:

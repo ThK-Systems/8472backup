@@ -21,10 +21,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from p8472backup.archive.objects import TYPE_DATA, TYPE_SNAPSHOT, Object
-from p8472backup.client import connection, main as client_main, repository_operations
+from p8472backup.client import connection, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.encryption import unprotect_key
+from p8472backup.client.encryption import protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
@@ -209,6 +209,43 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
     for logger, level, message in caplog.record_tuples:
         assert (logger, level) == ("p8472backup", logging.INFO)
         assert re.fullmatch(r"Unix socket request protocol_version=1 action=VERSION request_id=\d+ client_ip=192\.0\.2\.5", message)
+
+
+def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_ENV", "8472BACKUP_CONFIG_DIR"):
+        monkeypatch.setenv(name, version_environment[name])
+    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", Path(version_environment["TEST_STATE_ROOT"]))
+    with client_state.locked_client_state(None, dev=False) as (_, state, _):
+        set_id = state.backup_sets["first"]
+
+    original_key = bytes(range(KEY_SIZE))
+    key_id = state.default_key_id
+    protected_key = protect_key(original_key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, mode="push", protected_keys={key_id: protected_key})
+    key_file = repository.protected_key_file(key_id)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await BackupOperations.unlock_key(state, set_id) == original_key
+            with pytest.raises(ValueError, match="Backup set is not registered"):
+                await BackupOperations.unlock_key(state, uuid4())
+            with pytest.raises(ValueError, match=rf"Could not unlock key domain {key_id}"):
+                await BackupOperations.unlock_key(replace(state, passphrase=state.passphrase + "?"), set_id)
+            key_file.write_bytes(b"{}")
+            with pytest.raises(ValueError, match=rf"Invalid protected key for key domain {key_id}"):
+                await BackupOperations.unlock_key(state, set_id)
+            key_file.unlink()
+            with pytest.raises(ValueError, match=rf"Protected key for key domain {key_id} is missing"):
+                await BackupOperations.unlock_key(state, set_id)
+            key_file.mkdir()
+            with pytest.raises(ValueError, match="Protected key retrieval failed"):
+                await BackupOperations.unlock_key(state, set_id)
+        async with open_unix_socket(tmp_path / "server.sock"):
+            with pytest.raises(ValueError, match="P8472BACKUP_STORAGE_ROOT is not configured"):
+                await BackupOperations.unlock_key(state, set_id)
+
+    asyncio.run(check())
 
 
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:

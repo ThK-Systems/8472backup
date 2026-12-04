@@ -46,6 +46,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(1, 5, 0, 0, "REMOVE_SET", "Invalid remove-set request header", id="remove-set-payload"),
         pytest.param(1, 6, 0, 1, "REMOVE_REPO", "Invalid remove-repo request header", id="remove-repo-payload"),
         pytest.param(1, 7, 0, 4097, "LIST", "Invalid list request header", id="list-payload"),
+        pytest.param(1, Action.GET_PROTECTED_KEY, 0, 0, "GET_PROTECTED_KEY", "Invalid protected key request header", id="protected-key-payload"),
     ),
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
@@ -124,6 +125,7 @@ def test_ssh_pull_key_request_reports_missing_server_settings(tmp_path: Path, au
         (Action.LIST, True, b'{"client_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid list request"),
         (Action.LIST, True, b"[]", ERROR_SUB_ACTION, b"Invalid list request"),
         (Action.LIST, True, b'{"newest":null}', ERROR_SUB_ACTION, b"Invalid list request"),
+        (Action.GET_PROTECTED_KEY, False, bytes(CLIENT_ID_BYTES), ERROR_SUB_ACTION, b"Retrieving a protected key is not authorized on this connection"),
     ],
 )
 def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Path, action: Action, authenticated: bool, payload: bytes, response_sub_action: int, error: bytes) -> None:
@@ -153,6 +155,7 @@ def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Pa
     facade.remove_backup_set.assert_not_called()
     facade.remove_repository.assert_not_called()
     facade.list.assert_not_called()
+    facade.get_protected_key.assert_not_called()
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:
