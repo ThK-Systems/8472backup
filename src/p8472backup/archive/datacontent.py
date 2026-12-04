@@ -5,7 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from struct import Struct
 
-from p8472backup.archive.compression import COMPRESSION_ALGORITHMS as COMPRESSION_ALGORITHMS, COMPRESSION_LZ4 as COMPRESSION_LZ4, COMPRESSION_NONE as COMPRESSION_NONE, COMPRESSION_ZSTD as COMPRESSION_ZSTD, compress, decompress
+from p8472backup.archive.compression import (
+    COMPRESSION_ALGORITHMS as COMPRESSION_ALGORITHMS,
+    COMPRESSION_LZ4 as COMPRESSION_LZ4,
+    COMPRESSION_NONE as COMPRESSION_NONE,
+    COMPRESSION_ZSTD as COMPRESSION_ZSTD,
+    compress,
+    decompress,
+    object_padding,
+)
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE
 
 
@@ -30,10 +38,13 @@ class DataContent:
         if len(self.padding) > 0xFFFFFFFF or _DATA_SUBHEADER.size + len(self.data) + len(self.padding) > MAX_OBJECT_BODY_SIZE:
             raise ValueError("Data object exceeds the stored body size limit")
 
-    def to_plaintext(self) -> bytes:
+    def to_plaintext(self, *, pad: bool = False) -> bytes:
         """Encode the chunk and record compression only when it reduces the size."""
         compression, data = compress(self.data, self.compression)
-        return _DATA_SUBHEADER.pack(compression, self.chunk_size, len(self.padding)) + data + self.padding
+        padding = self.padding
+        if pad and not padding:
+            padding = object_padding(_DATA_SUBHEADER.size + len(data), _DATA_SUBHEADER.size + self.chunk_size)
+        return _DATA_SUBHEADER.pack(compression, self.chunk_size, len(padding)) + data + padding
 
     @classmethod
     def from_plaintext(cls, plaintext: bytes, compression: int | None = None) -> DataContent:

@@ -1,11 +1,15 @@
+from io import BytesIO
 from json import dumps
 from os import scandir
 from pathlib import Path
+from typing import IO
 from unittest.mock import patch
 
 import pytest
 
+from p8472backup.client.config import load_backup_set
 from p8472backup.client.source_selection import iter_backup_entries
+from p8472backup.client.source_selection.selection import iter_backup_sources
 
 
 def _set_file(directory: Path, paths: list[str], rules: list[str] | None = None, rule_files: list[str] | None = None) -> Path:
@@ -99,6 +103,47 @@ def test_uses_effective_server_exclusions(tmp_path: Path) -> None:
 
     assert list(iter_backup_entries(set_file)) == [source]
     assert list(iter_backup_entries(set_file, server="backup.example.net")) == []
+
+
+def test_exclude_if_present_skips_the_directory_before_scanning(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    blocked = source / "blocked"
+    blocked.mkdir(parents=True)
+    (blocked / ".skip").touch()
+    (blocked / "keep").touch()
+    set_file = _set_file(tmp_path, ["source"], ["+ **/keep"])
+    with set_file.open("a", encoding="utf-8") as file:
+        file.write('exclude_if_present = [".missing", ".skip"]\n')
+
+    with patch("p8472backup.client.source_selection.selection.scandir", wraps=scandir) as scan:
+        assert list(iter_backup_entries(set_file)) == [source]
+    scan.assert_called_once_with(source)
+
+
+def test_one_file_system_keeps_explicit_mount_sources_separate(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    mounted = source / "bound path"
+    mounted.mkdir(parents=True)
+    file = mounted / "file"
+    file.touch()
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source", "source/bound path"]\n', encoding="utf-8")
+    client = tmp_path / "client.toml"
+    client.write_text("[common]\none_file_system = true\n", encoding="utf-8")
+    mount_info = f"1 0 0:1 / / rw - tmpfs tmpfs rw\n2 1 0:1 /data {str(mounted).replace(' ', r'\040')} rw - tmpfs tmpfs rw\n".encode()
+    real_open = Path.open
+
+    def open_path(path: Path, mode: str = "r", *, encoding: str | None = None, errors: str | None = None, newline: str | None = None) -> IO[str] | IO[bytes]:
+        if path == Path("/proc/self/mountinfo"):
+            return BytesIO(mount_info)
+        return real_open(path, mode, encoding=encoding, errors=errors, newline=newline)
+
+    with patch.object(Path, "open", open_path):
+        assert [list(entries) for entries in iter_backup_sources(set_file, load_backup_set(set_file))] == [[source], [mounted, file]]
+        set_file.write_text('[common]\npaths = ["source"]\n', encoding="utf-8")
+        assert list(iter_backup_entries(set_file)) == [source]
+        set_file.write_text('[common]\npaths = ["source"]\none_file_system = false\n', encoding="utf-8")
+        assert list(iter_backup_entries(set_file)) == [source, mounted, file]
 
 
 def test_missing_rule_file_fails_before_first_entry(tmp_path: Path) -> None:

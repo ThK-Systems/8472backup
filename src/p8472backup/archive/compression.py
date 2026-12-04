@@ -3,6 +3,8 @@
 from importlib import import_module
 from struct import Struct
 
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE
+
 
 COMPRESSION_NONE = 0
 COMPRESSION_LZ4 = 1
@@ -10,6 +12,23 @@ COMPRESSION_ZSTD = 2
 COMPRESSION_ALGORITHMS = {"none": COMPRESSION_NONE, "lz4": COMPRESSION_LZ4, "zstd": COMPRESSION_ZSTD}
 
 _BLOCK_HEADER = Struct("<BQ")
+BLOCK_HEADER_SIZE = _BLOCK_HEADER.size
+
+
+def padme_size(size: int) -> int:
+    """Round up to a Padmé size class."""
+    exponent = max(0, size.bit_length() - 1)
+    class_width = 1 << (exponent - exponent.bit_length())
+    return ((size + class_width - 1) // class_width) * class_width
+
+
+def object_padding(stored_size: int, uncompressed_size: int) -> bytes:
+    """Pad the encrypted body length when both encoded and decoded sizes allow it."""
+    body_size = stored_size + ENCRYPTED_BODY_OVERHEAD
+    size = padme_size(body_size) - body_size
+    if max(body_size, uncompressed_size) + size > MAX_OBJECT_BODY_SIZE:
+        return b""
+    return bytes(size)
 
 
 def compress(data: bytes, algorithm: int) -> tuple[int, bytes]:

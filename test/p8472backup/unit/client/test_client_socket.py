@@ -24,12 +24,12 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.archive.compression import COMPRESSION_NONE
+from p8472backup.archive.compression import COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import backup_operations as backup_client, connection, main as client_main, repository_operations, state as client_state
+from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
@@ -250,6 +250,7 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
     monkeypatch.setattr(backup_client, "MAX_ANNOUNCED_OBJECTS", 1)
     monkeypatch.setattr(backup_client, "MAX_UPLOAD_BATCH_BYTES", 1024)
     monkeypatch.setattr(unix_socket, "MAX_UPLOAD_BATCH_BYTES", 1024)
+    monkeypatch.setattr(encryption, "_MAX_SESSION_OBJECTS", 1)
     client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
     facade.init_repository(client_id, {set_id: key_id}, mode="push")
@@ -263,7 +264,7 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
         (source / name).write_bytes(name.encode())
     (source / "large").write_bytes(b"abc" * 1024)
     set_file = tmp_path / "set.toml"
-    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
     command = [str(tmp_path / "8472backup-connector"), str(client_id)]
 
     announced: set[FrameHeader] = set()
@@ -406,6 +407,10 @@ def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_pa
     changed.write_bytes(b"first version")
     (source / "stable").write_bytes(b"unchanged bytes")
     set_file = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    (set_file.parent / "client.toml").write_text(
+        '[compression]\npadding = true\n[cleanup]\nauto-cleanup = false\n[cleanup.server."backup.example.net"]\nauto-cleanup = true\n',
+        encoding="utf-8",
+    )
     set_file.write_text(
         """[common]
 paths = ["../source"]
@@ -415,10 +420,6 @@ algorithm = "none"
 days = 2
 [retention.server."backup.example.net"]
 months = 1
-[cleanup]
-auto-cleanup = false
-[cleanup.server."backup.example.net"]
-auto-cleanup = true
 """,
         encoding="utf-8",
     )
@@ -432,6 +433,7 @@ auto-cleanup = true
 
     def observe_objects(request: FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Iterator[tuple[Object, BinaryIO]]:
         for obj, body in receive_objects(request, snapshot, read):
+            assert obj.length == padme_size(obj.length)
             uploaded.append(obj)
             yield obj, body
 
@@ -518,6 +520,12 @@ auto-cleanup = true
 
         root = read(reader.root_id, TYPE_SNAPSHOT)
         assert isinstance(root, SnapshotRootContent)
+        assert root.description["backup_config"] == {
+            "common": {"paths": ["../source"]},
+            "compression": {"algorithm": "none", "padding": True},
+            "retention": {"months": 1},
+            "cleanup": {"auto-cleanup": True},
+        }
         (directory_id,) = root.metadata_ids
         directory = read(directory_id, TYPE_METADATA)
         assert isinstance(directory, MetaContent)

@@ -62,7 +62,7 @@ Back up real files twice, change part of the source data between runs, and verif
 
 ## 14. Size obfuscation
 
-Choose an optional padding strategy for data, metadata, and snapshot root content. Evaluate the protection against size-based fingerprinting and the storage overhead. Generate padding before encryption, keep object IDs independent of padding, and account for the object body size limit.
+Measure the storage overhead and impact on size-based fingerprinting of optional Padmé padding for data, metadata, and snapshot root content.
 
 ## 15. Logging
 

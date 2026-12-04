@@ -178,7 +178,13 @@ The optional `client.toml` setting `[backup].max_in_flight_batches` limits the n
 
 Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
 
-The backup-set setting `[compression].algorithm` accepts `none`, `lz4`, or `zstd` and defaults to `zstd`. It selects the preferred algorithm for new chunks, metadata blocks, and snapshot descriptions. Each stores the actual algorithm so it can be decoded after the preference changes.
+Both files may define `[common].one_file_system`, `[cleanup].auto-cleanup`, and `[compression]`. Resolve server overrides within each file, preferring the saved FQDN over the saved IP address. Then apply the set values over the client defaults per key. A set's `[exclusions]` or `[retention]` table replaces the corresponding client table in full, including when the set table is empty. Source paths belong to the backup-set file.
+
+`[common].one_file_system` defaults to `false`. When enabled, recursion skips nested mounts in the current Linux mount namespace. An explicitly selected mount starts a separate source. `[exclusions].exclude_if_present` lists marker file names. A directory containing a regular marker file is excluded with its contents.
+
+`[compression].algorithm` accepts `none`, `lz4`, or `zstd` and defaults to `zstd`. It selects the preferred algorithm for newly written chunks, metadata blocks, and snapshot descriptions. Each stores the actual algorithm so it can be decoded after the preference changes. `[compression].padding` defaults to `false` and enables padding after the compression step for all three object types, including with `algorithm = "none"`.
+
+The `[scripts]` table in either local file accepts ordered lists of executable paths. Relative paths start at the configuration directory. The source client runs `before-backup` before reading sources, first from `client.toml`, then from the set. It runs `after-backup` in the reverse order, including after a failed attempt. On failure it then runs `on-error` in the same order as cleanup. The first failure determines the run's result. Script output goes to stderr, and the client reports the snapshot ID if cleanup fails after a confirmed commit.
 
 - Descriptions can change between runs.
 - Read and validate one fixed configuration version per run.

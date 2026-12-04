@@ -1,5 +1,6 @@
 from contextlib import nullcontext
 from pathlib import Path
+from tomllib import loads
 from unittest.mock import patch
 
 import pytest
@@ -212,9 +213,9 @@ algorithm = "lz4"
 algorithm = "none"
 
 [scripts]
-before = ["default-preparation"]
+before-backup = ["default-preparation"]
 [scripts.server."backup-a.example.net"]
-after = ["server-specific-cleanup"]
+after-backup = ["server-specific-cleanup"]
 [scripts.server."backup-b.example.net"]
 """,
         encoding="utf-8",
@@ -225,7 +226,7 @@ after = ["server-specific-cleanup"]
         "exclusions": {"exclusions": ["*.tmp"], "exclusions_files": ["/source/ignore"]},
         "cleanup": {"auto-cleanup": True},
         "compression": {"algorithm": "zstd"},
-        "scripts": {"before": ["default-preparation"]},
+        "scripts": {"before-backup": ["default-preparation"]},
     }
 
     assert load_backup_set(path) == defaults
@@ -234,13 +235,107 @@ after = ["server-specific-cleanup"]
         "retention": {"months": 12},
         "exclusions": {"exclusions": ["*.cache"]},
         "compression": {"algorithm": "lz4"},
-        "scripts": {"after": ["server-specific-cleanup"]},
+        "scripts": {"after-backup": ["server-specific-cleanup"]},
     }
     assert load_backup_set(path, server="backup-b.example.net") == defaults | {
         "cleanup": {"auto-cleanup": False},
         "compression": {"algorithm": "none"},
         "scripts": {},
     }
+
+
+def test_backup_set_inherits_client_defaults_and_replaces_whole_tables(config_dir: Path) -> None:
+    client = config_dir / "client.toml"
+    client.write_text(
+        """
+[common]
+one_file_system = true
+[exclusions]
+exclusions = ["*.tmp"]
+exclusions_files = ["client.ignore"]
+exclude_if_present = [".nobackup"]
+[exclusions.server."backup.example.net"]
+exclude_if_present = [".skip-client"]
+[retention]
+days = 14
+months = 2
+[cleanup]
+auto-cleanup = true
+[compression]
+algorithm = "lz4"
+[compression.server."192.0.2.42"]
+algorithm = "zstd"
+padding = true
+[scripts]
+before-backup = ["client-before"]
+after-backup = ["client-after"]
+on-error = ["client-error"]
+""",
+        encoding="utf-8",
+    )
+    path = config_dir / "firstset.toml"
+    default = load_backup_set(path)
+    assert default["common"] == {"paths": ["/source"], "one_file_system": True}
+    assert default["exclusions"] == {"exclusions": ["*.tmp"], "exclusions_files": ["client.ignore"], "exclude_if_present": [".nobackup"]}
+    assert default["retention"] == {"days": 14, "months": 2}
+    assert default["cleanup"] == {"auto-cleanup": True}
+    assert load_backup_set(path, server="backup.example.net")["exclusions"] == {"exclude_if_present": [".skip-client"]}
+
+    path.write_text(
+        _SET_CONFIG
+        + """
+one_file_system = false
+[exclusions]
+[retention]
+days = 3
+[cleanup]
+auto-cleanup = false
+[compression]
+algorithm = "none"
+[scripts.server."backup.example.net"]
+before-backup = ["set-before"]
+after-backup = ["set-after"]
+on-error = ["set-error"]
+""",
+        encoding="utf-8",
+    )
+    assert load_backup_set(path, server="backup.example.net", server_ip="192.0.2.42") == {
+        "common": {"paths": ["/source"], "one_file_system": False},
+        "exclusions": {},
+        "retention": {"days": 3},
+        "cleanup": {"auto-cleanup": False},
+        "compression": {"algorithm": "none", "padding": True},
+        "scripts": {"before-backup": ["client-before", "set-before"], "after-backup": ["set-after", "client-after"], "on-error": ["set-error", "client-error"]},
+    }
+
+
+def test_saving_ssh_override_preserves_backup_defaults_and_script_overrides(config_dir: Path) -> None:
+    path = config_dir / "client.toml"
+    text = r"""
+[backup]
+max_in_flight_batches = 3
+[common]
+one_file_system = true
+[exclusions]
+exclusions_files = ["my rules"]
+[retention]
+days = 7
+[cleanup]
+auto-cleanup = true
+[compression]
+padding = false
+[scripts]
+before-backup = ["prepare"]
+after-backup = ["clean up"]
+[scripts.server."backup.example.net"]
+on-error = ["melden 🛠", "marker\u007f"]
+[scripts.server."192.0.2.42"]
+"""
+    path.write_text(text, encoding="utf-8")
+    ssh_config = config_dir / "ssh config"
+    save_server_ssh_config(config_dir, "backup.example.net", "192.0.2.42", ssh_config)
+
+    assert loads(path.read_text(encoding="utf-8")) == loads(text) | {"ssh": {"server": {"backup.example.net": {"config": str(ssh_config)}}}}
 
 
 @pytest.mark.parametrize(
@@ -254,6 +349,11 @@ after = ["server-specific-cleanup"]
         ("[compression]\nlevel = 8", "compression supports only algorithm"),
         ("[compression]\nalgorithm = 2", r"compression\.algorithm must be none, lz4, or zstd"),
         ('[compression.server."backup-b.example.net"]\nalgorithm = "gzip"', r"compression\.algorithm must be none, lz4, or zstd"),
+        ('[compression]\npadding = "on"', r"compression\.padding must be a boolean"),
+        ("one_file_system = 1", r"common\.one_file_system must be a boolean"),
+        ('[exclusions]\nexclude_if_present = ["nested/.skip"]', r"exclusions\.exclude_if_present must contain file names"),
+        ('[scripts]\nbefore-backup = "script"', r"scripts\.before-backup must be a list"),
+        ("[scripts]\nwhen = []", "Unknown script phase: when"),
         ("[scripts]\nserver = []", "scripts.server must be a table"),
         ('[scripts.server]\nbackup = "example"', "scripts.server entries need a server name and a table"),
     ],

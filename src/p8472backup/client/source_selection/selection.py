@@ -3,11 +3,11 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from glob import translate
-from os import scandir
+from os import fsdecode, scandir
 from os.path import abspath
 from pathlib import Path
-from re import Pattern, compile
-from stat import S_ISDIR
+from re import Pattern, compile, sub
+from stat import S_ISDIR, S_ISREG
 from typing import cast
 
 from p8472backup.client.config import load_backup_set
@@ -81,23 +81,51 @@ def _load_rules(set_file: Path, exclusions: dict[str, list[str]]) -> list[_Rule]
     return rules
 
 
-def _walk(path: Path, relative: str, is_directory: bool, rules: list[_Rule], inherited: int, pending: list[Path]) -> Iterator[Path]:
+def _mount_points() -> set[Path]:
+    """Read mount points in the current Linux mount namespace."""
+    points: set[Path] = set()
+    with Path("/proc/self/mountinfo").open("rb") as stream:
+        for line in stream:
+            mount_point = line.split(b" ", 5)[4]
+            unescaped = sub(rb"\\([0-7]{3})", lambda match: bytes((int(match[1], 8),)), mount_point)
+            points.add(Path(fsdecode(unescaped)))
+    return points
+
+
+def _has_marker(path: Path, markers: list[str]) -> bool:
+    """Check for a regular marker file without following symlinks."""
+    for marker in markers:
+        try:
+            if S_ISREG((path / marker).lstat().st_mode):
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def _walk(path: Path, relative: str, is_directory: bool, rules: list[_Rule], inherited: int, pending: list[Path], markers: list[str], boundaries: set[Path]) -> Iterator[Path]:
     """Walk selected entries and emit excluded parents only for kept descendants."""
     matching = next((index for index in range(inherited) if rules[index].matches(path, relative, is_directory)), inherited)
-    if matching == len(rules) or rules[matching].include:
+    selected = matching == len(rules) or rules[matching].include
+    if not selected and (not is_directory or not any(rule.can_include_below(path, relative) for rule in rules[:matching])):
+        return
+    if is_directory and markers and _has_marker(path, markers):
+        return
+    if selected:
         yield from pending
         pending.clear()
         yield path
-    elif not is_directory or not any(rule.can_include_below(path, relative) for rule in rules[:matching]):
-        return
     else:
         pending.append(path)
 
     if is_directory:
         with scandir(path) as entries:
             for entry in entries:
+                child_path = Path(entry.path)
+                if child_path in boundaries:
+                    continue
                 child = f"{relative}/{entry.name}" if relative else entry.name
-                yield from _walk(Path(entry.path), child, entry.is_dir(follow_symlinks=False), rules, matching, pending)
+                yield from _walk(child_path, child, entry.is_dir(follow_symlinks=False), rules, matching, pending, markers, boundaries)
         if pending and pending[-1] == path:
             pending.pop()
 
@@ -111,14 +139,30 @@ def iter_backup_entries(set_file: Path, *, server: str | None = None, settings: 
     """
     if settings is None:
         settings = load_backup_set(set_file, server=server)
+    for entries in iter_backup_sources(set_file, settings):
+        yield from entries
+
+
+def iter_backup_sources(set_file: Path, settings: dict[str, object]) -> Iterator[Iterator[Path]]:
+    """Yield the entries of each selected source independently."""
     exclusions = cast("dict[str, list[str]]", settings.get("exclusions", {}))
     rules = _load_rules(set_file, exclusions)
-    common = cast("dict[str, list[str]]", settings["common"])
-    paths = dict.fromkeys(Path(abspath(set_file.parent / Path(location).expanduser())) for location in common["paths"])
+    markers = exclusions.get("exclude_if_present", [])
+    common = cast("dict[str, object]", settings["common"])
+    paths = dict.fromkeys(Path(abspath(set_file.parent / Path(location).expanduser())) for location in cast("list[str]", common["paths"]))
     roots = {path: S_ISDIR(path.lstat().st_mode) for path in paths}
+    boundaries: set[Path] = set()
+    if common.get("one_file_system", False):
+        mounts = _mount_points()
+        for root, is_directory in roots.items():
+            if is_directory:
+                resolved = root.resolve()
+                boundaries.update(root / mount.relative_to(resolved) for mount in mounts if mount != resolved and mount.is_relative_to(resolved))
     for path, is_directory in roots.items():
         covering_root = next((parent for parent in path.parents if roots.get(parent)), None)
-        if covering_root is not None and not any(parent.is_symlink() for parent in path.parents if parent.is_relative_to(covering_root)):
-            continue
+        if covering_root is not None:
+            parents = (parent for parent in path.parents if parent.is_relative_to(covering_root) and parent != covering_root)
+            if path not in boundaries and not any(parent in boundaries or parent.is_symlink() for parent in parents):
+                continue
         inherited = next((index for index, rule in enumerate(rules) if rule.absolute and any(rule.matches(parent, "", True) for parent in path.parents)), len(rules))
-        yield from _walk(path, "" if is_directory else path.name, is_directory, rules, inherited, [])
+        yield _walk(path, "" if is_directory else path.name, is_directory, rules, inherited, [], markers, boundaries)

@@ -8,7 +8,7 @@ from json import dumps, loads
 from struct import Struct
 from typing import cast
 
-from p8472backup.archive.compression import COMPRESSION_NONE, decode_block, encode_block
+from p8472backup.archive.compression import BLOCK_HEADER_SIZE, COMPRESSION_NONE, decode_block, encode_block, object_padding
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, Object, ObjectId
 
 
@@ -41,13 +41,16 @@ class MetaContent:
                 raise ValueError("Invalid directory child name")
             Object.validate_object_id(child_id)
 
-    def to_plaintext(self, compression: int = COMPRESSION_NONE) -> bytes:
+    def to_plaintext(self, compression: int = COMPRESSION_NONE, *, pad: bool = False) -> bytes:
         """Encode attributes and children followed by ordered binary chunk IDs."""
         children = {b64encode(name).decode("ascii"): child_id.hex() for name, child_id in self.children.items()}
         document = dumps({"metadata": self.metadata, "children": children}, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        available = MAX_OBJECT_BODY_SIZE - _META_SUBHEADER.size - len(self.chunk_ids) * OBJECT_ID_SIZE - len(self.padding)
-        block = encode_block(document, compression, available)
-        return b"".join((_META_SUBHEADER.pack(len(block), len(self.padding)), block, *self.chunk_ids, self.padding))
+        fixed_size = _META_SUBHEADER.size + len(self.chunk_ids) * OBJECT_ID_SIZE
+        padding = self.padding
+        block = encode_block(document, compression, MAX_OBJECT_BODY_SIZE - fixed_size - len(padding))
+        if pad and not padding:
+            padding = object_padding(fixed_size + len(block), fixed_size + BLOCK_HEADER_SIZE + len(document))
+        return b"".join((_META_SUBHEADER.pack(len(block), len(padding)), block, *self.chunk_ids, padding))
 
     @classmethod
     def from_plaintext(cls, plaintext: bytes) -> MetaContent:

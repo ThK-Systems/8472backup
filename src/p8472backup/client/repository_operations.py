@@ -95,7 +95,7 @@ class RepositoryOperations:
             set_config = backup_set_files(directory).get(name)
             if set_config is None:
                 raise ValueError(f"Unknown backup set: {name}")
-            load_backup_set(set_config, server=state.fqdn or state.ip)
+            load_backup_set(set_config, server=state.fqdn, server_ip=state.ip)
             if name in state.backup_sets:
                 return
 

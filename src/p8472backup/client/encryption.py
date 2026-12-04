@@ -100,16 +100,16 @@ class WriteSession:
         """Return the public identifier needed to derive this session's key."""
         return self._session_id
 
-    def encrypt_content(self, content: ArchiveContent, id_key: bytes, *, compression: int = COMPRESSION_NONE, identity: tuple[int, ObjectId] | None = None) -> tuple[Object, bytes]:
+    def encrypt_content(self, content: ArchiveContent, id_key: bytes, *, compression: int = COMPRESSION_NONE, pad: bool = False, identity: tuple[int, ObjectId] | None = None) -> tuple[Object, bytes]:
         """Identify the content, build its final header, and seal the stored body."""
         if identity is None:
             object_type, object_id, _ = identify_archive_content(id_key, content)
         else:
             object_type, object_id = identity
         if isinstance(content, DataContent):
-            plaintext = replace(content, compression=compression).to_plaintext()
+            plaintext = replace(content, compression=compression).to_plaintext(pad=pad)
         else:
-            plaintext = content.to_plaintext(compression)
+            plaintext = content.to_plaintext(compression, pad=pad)
         header = Object(object_type, object_id, len(plaintext) + ENCRYPTED_BODY_OVERHEAD)
         nonce, ciphertext = self.encrypt(header, plaintext)
         return header, b"".join((self.session_id, nonce, ciphertext))

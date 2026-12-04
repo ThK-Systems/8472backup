@@ -1,10 +1,14 @@
+import asyncio
 import os
+import sys
 from base64 import b64decode
 from collections import defaultdict
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
+from json import dumps
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import Mock, patch
@@ -16,13 +20,101 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import encryption
+from p8472backup.client import backup_operations as backup_client, encryption
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.chunker import iter_chunks
+from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
+from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
+
+
+@pytest.mark.parametrize("failure", ("", "client-before", "transfer", "set-after"))
+def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, failure: str, capfd: pytest.CaptureFixture[str]) -> None:
+    trace = tmp_path / "trace"
+    for scope in ("client", "set"):
+        for phase in ("before", "after", "error"):
+            name = f"{scope}-{phase}"
+            script = tmp_path / name
+            status = 7 if name == failure or (failure == "transfer" and name in ("set-after", "client-after", "set-error")) else 0
+            script.write_text(
+                f"#!{sys.executable}\nfrom pathlib import Path\nwith Path('trace').open('a') as log:\n    print({name!r}, file=log)\nprint({name!r})\nraise SystemExit({status})\n",
+                encoding="utf-8",
+            )
+            script.chmod(0o700)
+        path = tmp_path / ("client.toml" if scope == "client" else "myset.toml")
+        common = '[common]\npaths = ["source"]\n' if scope == "set" else ""
+        path.write_text(
+            common + f"[scripts]\nbefore-backup = {dumps([scope + '-before'])}\nafter-backup = {dumps([scope + '-after'])}\non-error = {dumps([scope + '-error'])}\n",
+            encoding="utf-8",
+        )
+
+    snapshot_id = uuid4()
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH)
+
+    async def upload(*args: object, **kwargs: object) -> UUID:
+        with trace.open("a", encoding="utf-8") as log:
+            log.write("transfer\n")
+        if failure == "transfer":
+            raise OSError("Backup transfer interrupted")
+        return snapshot_id
+
+    with (
+        patch.object(backup_client, "locked_client_state", return_value=nullcontext((tmp_path, state, None))),
+        patch.object(backup_client, "find_config_dir", return_value=tmp_path),
+        patch.object(ClientConnection, "ssh_command_for_state", return_value=["ssh"]),
+        patch.object(BackupOperations, "unlock_key", return_value=bytes(32)),
+        patch.object(BackupOperations, "upload_backup", side_effect=upload),
+    ):
+        if failure == "transfer":
+            with pytest.raises(OSError, match="Backup transfer interrupted"):
+                asyncio.run(BackupOperations.push("myset", server=None))
+        elif failure:
+            with pytest.raises(ValueError, match=rf"{failure}.*exit status 7") as error:
+                asyncio.run(BackupOperations.push("myset", server=None))
+            if failure == "set-after":
+                assert f"Snapshot {snapshot_id} was committed" in str(error.value)
+        else:
+            assert asyncio.run(BackupOperations.push("myset", server=None)) == snapshot_id
+
+    preparation = ["client-before"] if failure == "client-before" else ["client-before", "set-before", "transfer"]
+    expected = preparation + ["set-after", "client-after"]
+    if failure:
+        expected += ["set-error", "client-error"]
+    assert trace.read_text(encoding="utf-8").splitlines() == expected
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert all(step in captured.err for step in expected if step != "transfer")
+
+
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    (
+        ("repo-deleted", "repository is marked as deleted"),
+        ("pull", "repository is not in push mode"),
+        ("set-deleted", "Unknown active backup set"),
+        ("no-config", "No client configuration directory"),
+        ("no-set-file", "No configuration for backup set"),
+    ),
+)
+def test_push_rejects_unavailable_configurations_before_opening_ssh(tmp_path: Path, invalid: str, message: str) -> None:
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH)
+    if invalid == "repo-deleted":
+        state = replace(state, repository_deleted=True)
+    elif invalid == "pull":
+        state = replace(state, mode=BackupMode.PULL)
+    elif invalid == "set-deleted":
+        state = replace(state, deleted_backup_sets=frozenset({"myset"}))
+    with (
+        patch.object(backup_client, "locked_client_state", return_value=nullcontext((tmp_path, state, None))),
+        patch.object(backup_client, "find_config_dir", return_value=None if invalid == "no-config" else tmp_path),
+        patch.object(ClientConnection, "ssh_command_for_state") as ssh,
+        pytest.raises(ValueError, match=message),
+    ):
+        asyncio.run(BackupOperations.push("myset", server=None))
+    ssh.assert_not_called()
 
 
 def test_backup_chunks_only_selected_regular_files(tmp_path: Path) -> None:

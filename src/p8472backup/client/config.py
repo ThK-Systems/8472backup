@@ -17,6 +17,9 @@ from p8472backup.common.log import Log
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
 _DEFAULT_COMPRESSION = "zstd"
+_BACKUP_DEFAULTS = ("common", "exclusions", "cleanup", "retention", "compression")
+_SCRIPT_PHASES = ("before-backup", "after-backup", "on-error")
+_EXCLUSION_KEYS = ("exclusions", "exclusions_files", "exclude_if_present")
 RETENTION_SUFFIXES = {"hours": "h", "days": "d", "weeks": "w", "months": "M", "quarters": "q", "years": "y"}
 
 
@@ -45,14 +48,16 @@ def ssh_config_for_server(directory: Path | None, fqdn: str | None, ip: str) -> 
     if directory is None:
         return None
     path = directory / "client.toml"
-    settings = _read_client_config(path).get("ssh", {})
+    settings = read_client_config(path).get("ssh", {})
     selected = _ssh_config_for_server(settings, fqdn, ip)
     return ssh_config_path(selected, directory) if selected is not None else None
 
 
-def backup_batch_window(directory: Path) -> int:
+def backup_batch_window(directory: Path, *, client_config: dict[str, dict[str, object]] | None = None) -> int:
     """Return the configured number of outstanding backup announcements."""
-    settings = _read_client_config(directory / "client.toml").get("backup", {})
+    if client_config is None:
+        client_config = read_client_config(directory / "client.toml")
+    settings = client_config.get("backup", {})
     return cast("int", settings.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES))
 
 
@@ -62,31 +67,29 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
     directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         flock(directory_fd, LOCK_EX)
-        client_config = _read_client_config(path)
-        settings = client_config.get("ssh", {})
+        client_config = read_client_config(path)
+        settings = client_config.setdefault("ssh", {})
         current = _ssh_config_for_server(settings, fqdn, ip)
         if (current is None and config is None) or (current is not None and config == ssh_config_path(current, directory, check=False)):
             return
         overrides = cast("dict[str, dict[str, str]]", settings.setdefault("server", {}))
         overrides[fqdn or ip] = {} if config is None else {"config": str(config)}
-        lines = ["[ssh]"]
-        if "config" in settings:
-            lines.append(f"config = {dumps(settings['config'], ensure_ascii=False)}")
-        for server, override in overrides.items():
-            lines.extend(("", f"[ssh.server.{dumps(server, ensure_ascii=False)}]"))
-            if "config" in override:
-                lines.append(f"config = {dumps(override['config'], ensure_ascii=False)}")
-        if (backup := client_config.get("backup")) is not None:
-            lines.extend(("", "[backup]"))
-            if "max_in_flight_batches" in backup:
-                lines.append(f"max_in_flight_batches = {backup['max_in_flight_batches']}")
+        lines: list[str] = []
+        for name, section in client_config.items():
+            lines.append(f"[{name}]")
+            lines.extend(f"{key} = {dumps(value, ensure_ascii=False)}" for key, value in section.items() if key != "server")
+            lines.append("")
+            for server, override in cast("dict[str, dict[str, object]]", section.get("server", {})).items():
+                lines.append(f"[{name}.server.{dumps(server, ensure_ascii=False)}]")
+                lines.extend(f"{key} = {dumps(value, ensure_ascii=False)}" for key, value in override.items())
+                lines.append("")
         try:
             mode = stat.S_IMODE(path.stat().st_mode)
         except FileNotFoundError:
             mode = 0o600
         with NamedTemporaryFile(dir=path.parent, prefix=".client-config-", delete_on_close=False) as output:
             os.fchmod(output.fileno(), mode)
-            output.write(("\n".join(lines) + "\n").encode("utf-8"))
+            output.write(("\n".join(lines) + "\n").replace("\x7f", r"\u007f").encode("utf-8"))
             output.flush()
             os.fsync(output.fileno())
             os.replace(output.name, path)
@@ -95,18 +98,30 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
         os.close(directory_fd)
 
 
-def _read_client_config(path: Path) -> dict[str, dict[str, object]]:
+def read_client_config(path: Path) -> dict[str, dict[str, object]]:
+    """Read the client settings and validate its defaults and overrides."""
     try:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
     except FileNotFoundError:
         return {}
-    if set(config) - {"ssh", "backup"}:
-        raise ValueError(f"{path} supports only the ssh and backup tables")
+    if unknown := set(config) - {"ssh", "backup", "scripts", *_BACKUP_DEFAULTS}:
+        raise ValueError(f"{path}: unsupported tables: {', '.join(sorted(unknown))}")
     sections: dict[str, dict[str, object]] = {}
     for name, settings in config.items():
         if not isinstance(settings, dict):
             raise ValueError(f"{path}: {name} must be a table")
+        if name == "common":
+            if settings.keys() - {"one_file_system"}:
+                raise ValueError(f"{path}: common supports only one_file_system")
+            _validate_section(name, settings)
+        elif name != "backup":
+            _section_for_server(name, settings, None)
+            allowed = {"exclusions": set(_EXCLUSION_KEYS), "cleanup": {"auto-cleanup"}}.get(name)
+            if allowed is not None:
+                overrides = cast("dict[str, dict[str, object]]", settings.get("server", {}))
+                if settings.keys() - allowed - {"server"} or any(override.keys() - allowed for override in overrides.values()):
+                    raise ValueError(f"{path}: unsupported {name} option")
         sections[name] = settings
     if backup := sections.get("backup"):
         if set(backup) != {"max_in_flight_batches"}:
@@ -118,11 +133,7 @@ def _read_client_config(path: Path) -> dict[str, dict[str, object]]:
 
 
 def _ssh_config_for_server(settings: dict[str, object], fqdn: str | None, ip: str) -> str | None:
-    overrides = settings.get("server", {})
-    if not isinstance(overrides, dict):
-        raise ValueError("ssh.server must be a table")
-    server = fqdn if fqdn in overrides else ip
-    effective = cast("dict[str, str]", _section_for_server("ssh", settings, server))
+    effective = cast("dict[str, str]", _section_for_server("ssh", settings, fqdn, server_ip=ip))
     return effective.get("config")
 
 
@@ -150,7 +161,7 @@ def select_backup_sets(directory: Path, selections: list[str] | None = None) -> 
     valid_sets: list[str] = []
     for name in names:
         try:
-            load_backup_set(files[name])
+            load_backup_set(files[name], client_config={})
         except (OSError, ValueError) as error:
             Log.error("Invalid backup set %s: %s", files[name], error)
         else:
@@ -160,7 +171,7 @@ def select_backup_sets(directory: Path, selections: list[str] | None = None) -> 
     return tuple(valid_sets)
 
 
-def load_backup_set(path: Path, *, server: str | None = None) -> dict[str, object]:
+def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | None = None, client_config: dict[str, dict[str, object]] | None = None) -> dict[str, object]:
     """Validate all sections and return the effective settings for the requested server."""
     with path.open("rb") as stream:
         config = tomllib.load(stream)
@@ -174,14 +185,30 @@ def load_backup_set(path: Path, *, server: str | None = None) -> dict[str, objec
     paths = common.get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(item, str) and item.strip() for item in paths):
         raise ValueError("common.paths must contain at least one non-empty string")
+    _validate_section("common", common)
 
-    settings = {name: table if name == "common" else _section_for_server(name, table, server) for name, table in config.items()}
+    if client_config is None:
+        client_config = read_client_config(path.with_name("client.toml"))
+    settings = {name: table if name == "common" else _section_for_server(name, table, server, server_ip=server_ip) for name, table in config.items()}
+    for name in _BACKUP_DEFAULTS:
+        if name not in client_config or (name in ("exclusions", "retention") and name in settings):
+            continue
+        defaults = cast("dict[str, object]", _section_for_server(name, client_config[name], server, server_ip=server_ip))
+        settings[name] = defaults | cast("dict[str, object]", settings.get(name, {}))
+    if "scripts" in client_config:
+        client_scripts = cast("dict[str, list[str]]", _section_for_server("scripts", client_config["scripts"], server, server_ip=server_ip))
+        set_scripts = cast("dict[str, list[str]]", settings.get("scripts", {}))
+        scripts = set_scripts.copy()
+        for phase, commands in client_scripts.items():
+            set_commands = set_scripts.get(phase, [])
+            scripts[phase] = commands + set_commands if phase == "before-backup" else set_commands + commands
+        settings["scripts"] = scripts
     compression = cast("dict[str, object]", settings.setdefault("compression", {}))
     compression.setdefault("algorithm", _DEFAULT_COMPRESSION)
     return settings
 
 
-def _section_for_server(name: str, table: object, server: str | None) -> object:
+def _section_for_server(name: str, table: object, server: str | None, *, server_ip: str | None = None) -> object:
     if not isinstance(table, dict):
         _validate_section(name, table)
         return table
@@ -200,32 +227,45 @@ def _section_for_server(name: str, table: object, server: str | None) -> object:
             _validate_section(name, override)
         except ValueError as error:
             raise ValueError(f"{name}.server.{target}: {error}") from error
-    return servers.get(server, defaults)
+    return servers.get(server, servers.get(server_ip, defaults))
 
 
 def _validate_section(name: str, table: object) -> None:
-    if name not in ("exclusions", "cleanup", "retention", "ssh", "compression"):
+    if name not in ("ssh", "scripts", *_BACKUP_DEFAULTS):
         return
     if not isinstance(table, dict):
         raise ValueError(f"{name} must be a table")
-    if name == "ssh":
+    if name == "common":
+        if not isinstance(table.get("one_file_system", False), bool):
+            raise ValueError("common.one_file_system must be a boolean")
+    elif name == "ssh":
         if table and (set(table) != {"config"} or not isinstance(config := table["config"], str) or not config.strip()):
             raise ValueError("ssh.config must be a non-empty path")
     elif name == "exclusions":
-        for key in ("exclusions", "exclusions_files"):
+        for key in _EXCLUSION_KEYS:
             items = table.get(key, [])
             if not isinstance(items, list) or not all(isinstance(item, str) and item.strip() for item in items):
                 raise ValueError(f"exclusions.{key} must be a list of non-empty strings")
+        if any("/" in marker or "\0" in marker or marker in (".", "..") for marker in cast("list[str]", table.get("exclude_if_present", []))):
+            raise ValueError("exclusions.exclude_if_present must contain file names")
     elif name == "cleanup":
         if not isinstance(table.get("auto-cleanup", False), bool):
             raise ValueError("cleanup.auto-cleanup must be a boolean")
     elif name == "compression":
         compression = cast("dict[str, object]", table)
-        if set(compression) - {"algorithm"}:
-            raise ValueError("compression supports only algorithm")
+        if set(compression) - {"algorithm", "padding"}:
+            raise ValueError("compression supports only algorithm and padding")
         algorithm = compression.get("algorithm", _DEFAULT_COMPRESSION)
         if not isinstance(algorithm, str) or algorithm not in COMPRESSION_ALGORITHMS:
             raise ValueError("compression.algorithm must be none, lz4, or zstd")
+        if not isinstance(compression.get("padding", False), bool):
+            raise ValueError("compression.padding must be a boolean")
+    elif name == "scripts":
+        for phase, commands in table.items():
+            if phase not in _SCRIPT_PHASES:
+                raise ValueError(f"Unknown script phase: {phase}")
+            if not isinstance(commands, list) or not all(isinstance(script, str) and script.strip() and "\0" not in script for script in commands):
+                raise ValueError(f"scripts.{phase} must be a list of non-empty script paths")
     else:
         for unit, count in table.items():
             if unit not in RETENTION_SUFFIXES:

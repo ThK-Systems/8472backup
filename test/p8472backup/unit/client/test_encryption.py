@@ -5,10 +5,10 @@ from uuid import UUID
 import pytest
 from cryptography.exceptions import InvalidTag
 
-from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD
+from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD, object_padding, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import encryption
 from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, decrypt_object, derive_id_key, derive_protection_key, protect_key, unprotect_key
@@ -173,15 +173,20 @@ def test_round_trips_all_encrypted_contents_with_stable_ids(object_type: int, co
     header, body = first.encrypt_content(content, id_key)
     padded = replace(content, padding=b"padding")
     padded_header, padded_body = second.encrypt_content(padded, id_key)
+    rounded_header, rounded_body = second.encrypt_content(content, id_key, pad=True)
 
     assert header.object_type == padded_header.object_type == object_type
     assert header.object_id == padded_header.object_id
+    assert rounded_header.object_id == header.object_id
+    assert len(rounded_body) == rounded_header.length == padme_size(header.length)
     assert header.length == len(body) == len(content.to_plaintext()) + 52
     assert body[:24] == first.session_id and padded_body[:24] == second.session_id
     assert body[24:36] == padded_body[24:36] == bytes(12)
     for obj, ciphertext, expected in ((header, body, content), (padded_header, padded_body, padded)):
         decoded = decrypt_content(_ENCRYPTION_KEY, id_key, obj, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=header.object_id, expected_type=object_type)
         assert decoded == expected
+    rounded = decrypt_content(_ENCRYPTION_KEY, id_key, rounded_header, rounded_body, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=header.object_id, expected_type=object_type)
+    assert rounded == replace(content, padding=bytes(rounded_header.length - header.length))
 
 
 @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
@@ -199,11 +204,22 @@ def test_encrypted_compression_preserves_the_object_id(codec: int, module: str, 
     session = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
     original, _ = session.encrypt_content(content, id_key)
     compressed, ciphertext = session.encrypt_content(content, id_key, compression=codec)
+    padded_header, padded_body = session.encrypt_content(content, id_key, compression=codec, pad=True)
 
     assert compressed.object_id == original.object_id
     assert compressed.length == len(ciphertext) < original.length
     decoded = decrypt_content(_ENCRYPTION_KEY, id_key, compressed, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=original.object_id, expected_type=original.object_type)
     assert decoded == (replace(content, compression=codec) if isinstance(content, DataContent) else content)
+    assert padded_header.object_id == original.object_id
+    assert padded_header.length == padme_size(compressed.length)
+    padded = decrypt_content(_ENCRYPTION_KEY, id_key, padded_header, padded_body, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=original.object_id, expected_type=original.object_type)
+    assert padded == replace(decoded, padding=bytes(padded_header.length - compressed.length))
+
+
+def test_padme_classes_and_object_size_limit() -> None:
+    assert [padme_size(size) for size in (0, 1, 64, 65, 123, 128, 129, 1000)] == [0, 1, 64, 72, 128, 128, 144, 1024]
+    assert object_padding(129 - ENCRYPTED_BODY_OVERHEAD, 129) == bytes(15)
+    assert object_padding(129 - ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE - 14) == b""
 
 
 def test_rejects_tampered_body_and_unexpected_object_reference() -> None:

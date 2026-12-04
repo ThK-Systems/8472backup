@@ -6,7 +6,7 @@ import asyncio
 import os
 from base64 import b64encode
 from collections.abc import AsyncGenerator, Collection, Generator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from io import BytesIO
 from itertools import islice
 from json import dumps, loads
@@ -15,15 +15,17 @@ from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
 from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
-from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE
+from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, find_config_dir, load_backup_set
+from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
+from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state
+from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, BackupSubAction, FrameHeader
@@ -78,6 +80,33 @@ async def _read_missing_ids(connection: ClientConnection, request: FrameHeader, 
     return missing
 
 
+async def _run_scripts(directory: Path, phase: str, scripts: list[str]) -> ValueError | None:
+    """Run local scripts in order and try every cleanup or error script."""
+    first_error = None
+    for script in scripts:
+        try:
+            path = (directory / Path(script).expanduser()).absolute()
+            process = await asyncio.create_subprocess_exec(path, cwd=directory, stdin=asyncio.subprocess.DEVNULL, stdout=2)
+            try:
+                status = await process.wait()
+            except asyncio.CancelledError:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+                raise
+            if status != 0:
+                raise ValueError(f"exit status {status}")
+        except (OSError, RuntimeError, ValueError) as error:
+            failure = ValueError(f"{phase} script {script!r} failed: {error}")
+            if phase == "before-backup":
+                raise failure from error
+            if first_error is None:
+                first_error = failure
+            else:
+                Log.error("%s", failure)
+    return first_error
+
+
 class BackupOperations:
     """Run client operations for backup snapshots."""
 
@@ -121,16 +150,18 @@ class BackupOperations:
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
         settings = load_backup_set(set_file, server=server)
-        compression = COMPRESSION_ALGORITHMS[cast("dict[str, str]", settings["compression"])["algorithm"]]
+        compression_settings = cast("dict[str, object]", settings["compression"])
+        compression = COMPRESSION_ALGORITHMS[cast("str", compression_settings["algorithm"])]
+        pad = cast("bool", compression_settings.get("padding", False))
         id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
         with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key)) as contents:
             for identity, content, _ in contents:
                 try:
-                    obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                    obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
                 except OverflowError:
                     session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
-                    obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                    obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
                 yield obj, BytesIO(body)
 
     @staticmethod
@@ -162,41 +193,42 @@ class BackupOperations:
             path, metadata, children = directories.pop()
             return entry_record(path, MetaContent(metadata, children=children))
 
-        for path in iter_backup_entries(set_file, settings=settings):
-            # Selection visits parents first. Close each directory after its last child.
-            while directories and directories[-1][0] != path.parent:
+        for entries in iter_backup_sources(set_file, settings):
+            for path in entries:
+                # Selection visits parents first. Close each directory after its last child.
+                while directories and directories[-1][0] != path.parent:
+                    yield finish_directory()
+                info = path.lstat()
+                if S_ISDIR(info.st_mode):
+                    directories.append((path, _entry_metadata(path, info, "directory"), {}))
+                    continue
+                if S_ISLNK(info.st_mode):
+                    metadata = _entry_metadata(path, info, "symlink")
+                    metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
+                    yield entry_record(path, MetaContent(metadata))
+                    continue
+                if not S_ISREG(info.st_mode):
+                    raise ValueError(f"Unsupported backup source type: {path}")
+
+                chunk_ids: list[ObjectId] = []
+                size = 0
+                with _open_regular_file(path) as (source, opened):
+                    if not os.path.samestat(info, opened):
+                        raise ValueError(f"Backup source was replaced before reading: {path}")
+                    for chunk in iter_chunks(source, buffer=buffer):
+                        size += len(chunk)
+                        identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
+                        chunk_ids.append(identity[1])
+                        yield identity, content, record_size
+                    after = os.fstat(source.fileno())
+                    if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
+                        raise ValueError(f"Backup source changed while reading: {path}")
+                metadata = _entry_metadata(path, opened, "file")
+                metadata["size"] = size
+                yield entry_record(path, MetaContent(metadata, tuple(chunk_ids)))
+
+            while directories:
                 yield finish_directory()
-            info = path.lstat()
-            if S_ISDIR(info.st_mode):
-                directories.append((path, _entry_metadata(path, info, "directory"), {}))
-                continue
-            if S_ISLNK(info.st_mode):
-                metadata = _entry_metadata(path, info, "symlink")
-                metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
-                yield entry_record(path, MetaContent(metadata))
-                continue
-            if not S_ISREG(info.st_mode):
-                raise ValueError(f"Unsupported backup source type: {path}")
-
-            chunk_ids: list[ObjectId] = []
-            size = 0
-            with _open_regular_file(path) as (source, opened):
-                if not os.path.samestat(info, opened):
-                    raise ValueError(f"Backup source was replaced before reading: {path}")
-                for chunk in iter_chunks(source, buffer=buffer):
-                    size += len(chunk)
-                    identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
-                    chunk_ids.append(identity[1])
-                    yield identity, content, record_size
-                after = os.fstat(source.fileno())
-                if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
-                    raise ValueError(f"Backup source changed while reading: {path}")
-            metadata = _entry_metadata(path, opened, "file")
-            metadata["size"] = size
-            yield entry_record(path, MetaContent(metadata, tuple(chunk_ids)))
-
-        while directories:
-            yield finish_directory()
         yield identified(SnapshotRootContent({"backup_config": settings}, tuple(roots)))
 
     @staticmethod
@@ -217,16 +249,47 @@ class BackupOperations:
             if set_file is None:
                 raise ValueError(f"No configuration for backup set: {name}")
             command = ClientConnection.ssh_command_for_state(state, directory=directory, server=server)
-        encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
-        return await BackupOperations.upload_backup(set_file, set_id, encryption_key, client_id=state.client_id, key_id=state.default_key_id, server=state.fqdn or state.ip, command=command)
+        client_config = read_client_config(directory / "client.toml")
+        settings = load_backup_set(set_file, server=state.fqdn, server_ip=state.ip, client_config=client_config)
+        window = backup_batch_window(directory, client_config=client_config)
+        scripts = cast("dict[str, list[str]]", settings.get("scripts", {}))
+        snapshot_id = None
+        try:
+            await _run_scripts(directory, "before-backup", scripts.get("before-backup", []))
+            encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
+            snapshot_id = await BackupOperations.upload_backup(set_file, set_id, encryption_key, client_id=state.client_id, key_id=state.default_key_id, command=command, settings=settings, batch_window=window)
+            return snapshot_id
+        finally:
+            cleanup_error = await _run_scripts(directory, "after-backup", scripts.get("after-backup", []))
+            if snapshot_id is None or cleanup_error is not None:
+                if error := await _run_scripts(directory, "on-error", scripts.get("on-error", [])):
+                    Log.error("%s", error)
+            if cleanup_error is not None:
+                if snapshot_id is not None:
+                    raise ValueError(f"{cleanup_error}. Snapshot {snapshot_id} was committed.") from cleanup_error
+                Log.error("%s", cleanup_error)
 
     @staticmethod
-    async def upload_backup(set_file: Path, backup_set_id: UUID, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None, command: list[str] | None = None) -> UUID:
+    async def upload_backup(
+        set_file: Path,
+        backup_set_id: UUID,
+        encryption_key: bytes,
+        *,
+        client_id: UUID,
+        key_id: UUID,
+        server: str | None = None,
+        command: list[str] | None = None,
+        settings: dict[str, object] | None = None,
+        batch_window: int | None = None,
+    ) -> UUID:
         """Announce plaintext IDs, upload requested bodies and wait for the commit."""
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
-        settings = load_backup_set(set_file, server=server)
-        compression = COMPRESSION_ALGORITHMS[cast("dict[str, str]", settings["compression"])["algorithm"]]
+        if settings is None:
+            settings = load_backup_set(set_file, server=server)
+        compression_settings = cast("dict[str, object]", settings["compression"])
+        compression = COMPRESSION_ALGORITHMS[cast("str", compression_settings["algorithm"])]
+        pad = cast("bool", compression_settings.get("padding", False))
         retention = cast("dict[str, int]", settings.get("retention", {}))
         prune = "".join(f"{count}{RETENTION_SUFFIXES[unit]}" for unit, count in retention.items() if count)
         auto_cleanup = cast("dict[str, bool]", settings.get("cleanup", {})).get("auto-cleanup", False)
@@ -237,13 +300,15 @@ class BackupOperations:
         def seal(identity: tuple[int, ObjectId], content: ArchiveContent) -> tuple[bytes, bytes]:
             nonlocal session
             try:
-                obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
             except OverflowError:
                 session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
-                obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
             return obj.to_header(), body
 
-        window = min(backup_batch_window(set_file.parent), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
+        if batch_window is None:
+            batch_window = backup_batch_window(set_file.parent)
+        window = min(batch_window, _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
         batch_budget = MAX_UPLOAD_BATCH_BYTES // window
         pending: list[tuple[FrameHeader, dict[ObjectId, tuple[int, ArchiveContent]]]] = []
         batch: dict[ObjectId, tuple[int, ArchiveContent]] = {}
@@ -287,6 +352,8 @@ class BackupOperations:
                         return UUID(bytes=receipt)
                     if object_id in batch:
                         continue
+                    if pad:
+                        size = HEADER_SIZE + padme_size(size - HEADER_SIZE)
                     if batch and (len(batch) == MAX_ANNOUNCED_OBJECTS or batch_size + size > batch_budget):
                         await announce_batch()
                     if pending and buffered + size > MAX_UPLOAD_BATCH_BYTES:
