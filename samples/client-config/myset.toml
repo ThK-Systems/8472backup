@@ -1,0 +1,36 @@
+[common]
+paths = ["/srv/myapp", "/etc/myapp"]
+one_file_system = true # overrides client.toml
+
+[exclusions] # overrides client.toml
+exclusions = ["**/*.tmp", "**/.cache/"]
+exclusions_files = ["myset.ignore"]
+exclude_if_present = [".nobackup", ".skip-myset"]
+
+[retention] # overrides client.toml
+hours = 0
+days = 14
+weeks = 8
+months = 12
+quarters = 0
+years = 2
+
+[cleanup]
+auto-cleanup = true # overrides client.toml
+
+[compression]
+algorithm = "lz4" # overrides client.toml
+padding = true # overrides client.toml
+
+[scripts]
+before-backup = ["/usr/local/lib/8472backup/myset-prepare"] # additionally to client.toml
+after-backup = ["/usr/local/lib/8472backup/myset-cleanup"] # additionally to client.toml
+on-error = ["/usr/local/lib/8472backup/myset-report-error"] # additionally to client.toml
+
+[retention.server."backup-dr.example.net"] # backup server specific retentions; overrides [retention] for this server
+days = 7
+weeks = 4
+months = 3
+
+[compression.server."backup-dr.example.net"]
+algorithm = "lz4" # backup server specific compression-algo; overrides [compression].algorithm for this server

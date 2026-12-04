@@ -1,0 +1,31 @@
+[ssh]
+config = "ssh_config"
+
+[backup]
+max_in_flight_batches = 2
+
+[common]
+one_file_system = false
+
+[exclusions]
+exclude_if_present = [".nobackup"]
+
+[retention]
+hours = 0
+days = 7
+weeks = 4
+months = 6
+quarters = 0
+years = 1
+
+[compression]
+algorithm = "zstd"
+padding = false
+
+[scripts]
+before-backup = ["/usr/local/lib/8472backup/client-prepare"]
+after-backup = ["/usr/local/lib/8472backup/client-cleanup"]
+on-error = ["/usr/local/lib/8472backup/client-report-error"]
+
+[ssh.server."backup-dr.example.net"]
+config = "ssh_config_dr"
