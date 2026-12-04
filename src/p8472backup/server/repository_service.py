@@ -271,11 +271,13 @@ class RepositoryService:
         write_json(path, lock, {"prune": prune_rule}, temporary_prefix=temporary_prefix)
         sync_directory(repository.path)
 
-    def read_prune_rule(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock) -> str:
+    def read_prune_rule(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, default: str | None = None) -> str:
         """Read the prune rule most recently saved for a set."""
         try:
             data = read_json(repository.backup_set_file(backup_set.backup_set_id), lock)
         except FileNotFoundError as error:
+            if default is not None:
+                return default
             raise ValueError(f"No prune rule has been stored for backup set {backup_set.backup_set_id}") from error
 
         if not is_json_object(data) or not isinstance(prune_rule := data.get("prune"), str):

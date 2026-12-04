@@ -79,6 +79,8 @@ Action `3` is `SET_MODE` and uses sub-action `0`. The client sends a UTF-8 JSON 
 
 Action `9` (`GET_PROTECTED_KEY`) uses sub-action `0` and sends the 16-byte backup-set UUID. The server resolves the registered set and its key domain under the authenticated client's repository lock. The reply returns the protected key record as at most 256 bytes of UTF-8 JSON. An error reply uses sub-action `3`. The client authenticates and unlocks the record in memory using its passphrase, client UUID, and expected key-domain UUID. A backup can retrieve and unlock the key before opening its write session.
 
+`8472backup prune [--set <name>] [--server <fqdn-or-ip>]` sends action `12` (`PRUNE`), sub-action `0`, and a UTF-8 JSON object of at most 4096 bytes over SSH. The optional `name` selects a unique active set by its exact name in the authenticated client's repository. An empty object selects all active sets. The server applies each set's stored retention rule and enforces minimum protection. In an all-set request, a missing rule preserves all published snapshots in that set. A successful response is empty and the client prints nothing. An error response uses sub-action `3` and carries a UTF-8 message.
+
 On the local Unix socket, an authenticated connector prefixes the request with action `2` (`INIT`), sub-action `1` (`IDENTIFY`), and request ID `0`. The payload starts with the 16-byte client UUID. When OpenSSH supplies `SSH_CONNECTION`, the connector appends its client IP as 4 packed bytes for IPv4 or 16 for IPv6. The server logs that address as `client_ip` with the request. Authorization uses the authenticated client UUID.
 
 - Version the protocol and negotiate supported capabilities.

@@ -39,10 +39,10 @@ class ClientConnection:
         return registered_ssh_command(state, server=server, ssh_config=ssh_config)
 
     @staticmethod
-    async def exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str] | None = None) -> bytes:
+    async def exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str] | None = None, timeout: float | None = 10) -> bytes:
         """Send one framed request via the connector and validate its response."""
         async with ClientConnection.open(command) as connection:
-            return await connection.request(action, max_response, payload=payload, sub_action=sub_action, close_input=True)
+            return await connection.request(action, max_response, payload=payload, sub_action=sub_action, close_input=True, timeout=timeout)
 
     @classmethod
     @asynccontextmanager

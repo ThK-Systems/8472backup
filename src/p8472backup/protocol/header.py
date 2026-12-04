@@ -37,6 +37,7 @@ class Action(IntEnum):
     GET_PROTECTED_KEY = 9
     RECOVER = 10
     RESTORE = 11
+    PRUNE = 12
 
 
 class InitSubAction(IntEnum):

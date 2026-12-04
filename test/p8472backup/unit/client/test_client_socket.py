@@ -834,6 +834,68 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
     assert f"Snapshot listing filtered client_id={client_id} newest=168h" in caplog.messages
 
 
+def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = client_state._read_state(state_path)
+    sets = {"empty": uuid4(), "first": state.backup_sets["first"], "photos": uuid4(), "retired": uuid4()}
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, dict.fromkeys(sets.values(), state.default_key_id), backup_set_names={set_id: name for name, set_id in sets.items()})
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+
+    def published() -> dict[str, set[UUID]]:
+        return {entry.name: {snapshot.snapshot_id for snapshot in entry.snapshots} for entry in facade.list(state.client_id).backup_sets}
+
+    async def check() -> None:
+        socket_path = tmp_path / "server.sock"
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Pruning snapshots is not authorized"):
+                await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", command=[connector])
+            with pytest.raises(ValueError, match="Invalid prune request"):
+                await ClientConnection.exchange(Action.PRUNE, 0, payload=b'{"name":null}', command=[connector, str(state.client_id)])
+            with pytest.raises(asyncio.IncompleteReadError):
+                await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", sub_action=1, command=[connector, str(state.client_id)])
+            assert await _run_client(version_environment, "prune", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Prune failed: Prune request exceeds the maximum size\n")
+            assert await _run_client(version_environment, "prune", "--set", "Photos") == (1, b"", b"ERROR Prune failed: Backup repository or set not found on the server\n")
+            assert await _run_client(version_environment, "prune", "--set", "retired") == (1, b"", b"ERROR Prune failed: Snapshot pruning failed\n")
+            with RepositoryLock(repository.path):
+                assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: Backup repository is busy; retry later\n")
+            with patch.object(clock, "bounds", side_effect=TrustedTimeError("Trusted time expired")):
+                assert await _run_client(version_environment, "prune", "--set", "photos") == (1, b"", b"ERROR Prune failed: Trusted server time is unavailable\n")
+
+            assert await _run_client(version_environment, "prune", "--set", "photos") == (0, b"", b"")
+            assert published() == {"empty": set(), **{name: {older[name], newer[name]} for name in older}}
+
+            clock.now.return_value += timedelta(microseconds=1)
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--server", "192.0.2.42") == (0, b"", b"")
+            assert published() == {"empty": set(), "first": {older["first"], newer["first"]}, "photos": {newer["photos"]}, "retired": {older["retired"], newer["retired"]}}
+
+            assert await _run_client(version_environment, "prune") == (0, b"", b"")
+            assert published() == {"empty": set(), "first": {newer["first"]}, "photos": {newer["photos"]}, "retired": {older["retired"], newer["retired"]}}
+            facade.remove_repository(state.client_id)
+            assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: Snapshot pruning failed\n")
+
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        active = {name: set_id for name, set_id in sets.items() if name != "empty"}
+        clock.now.return_value = instant
+        clock.bounds.side_effect = lambda: (clock.now.return_value,) * 2
+        older = {name: facade.backup(state.client_id, set_id, iter(((root, BytesIO(b"r")),)), prune="1d").snapshot_id for name, set_id in active.items()}
+        clock.now.return_value += timedelta(days=1)
+        newer = {name: facade.backup(state.client_id, set_id, iter(((root, BytesIO(b"r")),)), prune="1d").snapshot_id for name, set_id in active.items()}
+        facade.remove_backup_set(state.client_id, sets["retired"])
+        clock.now.return_value = instant + timedelta(days=7)
+        asyncio.run(check())
+
+    assert state_path.read_bytes() == original
+    assert f"Prune completed client_id={state.client_id} backup_sets=3" in caplog.messages
+
+
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setenv("PATH", connector_environment["PATH"])
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])

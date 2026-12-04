@@ -156,13 +156,26 @@ class ServerFacade:
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="cleanup", backup_set_id=backup_set_id) as (repository, lock):
             return SnapshotService().cleanup(repository, repository.get_backup_set(backup_set_id), lock)
 
-    def prune(self, client_id: UUID, backup_set_id: UUID) -> tuple[UUID, ...]:
-        """Prune one backup set using its stored rule and return the removed snapshot IDs."""
+    def prune(self, client_id: UUID, backup_set_id: UUID | str | None = None) -> tuple[UUID, ...]:
+        """Prune the selected set or all active sets using their stored rules."""
         repository_service = RepositoryService()
-        with repository_service.locked_repository(self._storage_root, client_id, operation="prune", backup_set_id=backup_set_id) as (repository, lock):
-            backup_set = repository.get_active_backup_set(backup_set_id)
-            rule = repository_service.read_prune_rule(repository, backup_set, lock)
-            return SnapshotService().prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration)
+        snapshots = SnapshotService()
+        set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
+        with repository_service.locked_repository(self._storage_root, client_id, operation="prune", backup_set_id=set_id) as (repository, lock):
+            if repository.deleted:
+                raise ValueError(f"Repository is deleted: {client_id}")
+            if isinstance(backup_set_id, str):
+                set_id = repository.get_backup_set_by_name(backup_set_id).backup_set_id
+            if set_id is None:
+                backup_sets = tuple(backup_set for backup_set in repository.backup_sets.values() if not backup_set.deleted)
+            else:
+                backup_sets = (repository.get_active_backup_set(set_id),)
+            removed: list[UUID] = []
+            for backup_set in backup_sets:
+                rule = repository_service.read_prune_rule(repository, backup_set, lock, default="" if set_id is None else None)
+                removed.extend(snapshots.prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration))
+        Log.info("Prune completed client_id=%s backup_sets=%d", client_id, len(backup_sets))
+        return tuple(removed)
 
     def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None) -> SnapshotListing:
         """List published snapshots for the verified client."""
