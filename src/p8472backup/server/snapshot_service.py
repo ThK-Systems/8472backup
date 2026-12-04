@@ -353,8 +353,8 @@ class SnapshotService:
         # A shorter destination month keeps the time of day on its last day.
         return timestamp.replace(year=year, month=month, day=min(timestamp.day, monthrange(year, month)[1]))
 
-    def check(self, repository: Repository, lock: RepositoryLock) -> None:
-        """Verify published snapshots and indexed packs without modifying repository data."""
+    def check(self, repository: Repository, lock: RepositoryLock) -> dict[UUID, UUID]:
+        """Verify the repository read-only and return the checked snapshot-to-set mapping."""
         registry = self._check_registry(repository, lock)
         findings: list[str] = []
         for key_id, snapshots in self._snapshots_by_key(repository, registry).items():
@@ -362,6 +362,7 @@ class SnapshotService:
         if findings:
             raise InconsistentStateError("\n".join(findings))
         Log.info("Repository check completed client_id=%s snapshots_checked=%d", repository.client_id, len(registry.snapshots))
+        return registry.snapshots
 
     def repair_snapshot_metadata(self, repository: Repository, lock: RepositoryLock) -> int:
         """Restore verified snapshot metadata from the current recovery generation."""

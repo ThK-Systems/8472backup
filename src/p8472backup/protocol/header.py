@@ -39,6 +39,7 @@ class Action(IntEnum):
     RESTORE = 11
     PRUNE = 12
     COMPACT = 13
+    CHECK = 14
 
 
 class InitSubAction(IntEnum):
@@ -65,6 +66,16 @@ class RecoverSubAction(IntEnum):
     SELECT = 0
     START = 1
     OBJECT = 2
+
+
+class CheckSubAction(IntEnum):
+    """Define repository checks and the authenticated snapshot reads that follow."""
+
+    REPOSITORY = NO_SUB_ACTION
+    START = RecoverSubAction.START
+    OBJECT = RecoverSubAction.OBJECT
+    SNAPSHOTS = 4
+    CONTAINS = 5
 
 
 @dataclass(frozen=True)

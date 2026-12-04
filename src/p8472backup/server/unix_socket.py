@@ -306,8 +306,20 @@ async def _handle_connection(
             case header.Action.BACKUP:
                 await _receive_backup(reader, writer, request, facade, None if dev else authenticated_id)
                 return
-            case header.Action.RECOVER | header.Action.RESTORE:
-                await _serve_recovery(reader, writer, request, facade, None if dev else authenticated_id)
+            case header.Action.CHECK if request.sub_action in (header.CheckSubAction.REPOSITORY, header.CheckSubAction.SNAPSHOTS):
+                if request.payload_length != 0:
+                    raise ValueError("Invalid check request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if dev or authenticated_id is None:
+                    Log.warning("Check denied request_id=%d", request.request_id)
+                    payload = b"Checking the repository is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Check requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                else:
+                    response_sub_action, payload = await asyncio.to_thread(_check_repository, facade, authenticated_id, request.sub_action)
+            case header.Action.RECOVER | header.Action.RESTORE | header.Action.CHECK:
+                await _serve_snapshot(reader, writer, request, facade, None if dev else authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
@@ -382,22 +394,24 @@ def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: by
     return sets[0].backup_set_id.bytes + sets[0].snapshots[0].snapshot_id.bytes
 
 
-async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
-    """Serve a selection request or a locked catalogue-reading session."""
+async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
+    """Serve a recovery selection or a locked catalogue-reading session."""
     from p8472backup.server.trusted_time import TrustedTimeError
 
+    checking = request.action == header.Action.CHECK
+    operation = "Check" if checking else "Recovery"
     current = request
     streaming = False
     try:
         if client_id is None or facade is None:
-            raise ValueError("Recovery is not authorized on this connection")
-        if request.sub_action == header.RecoverSubAction.SELECT and 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+            raise ValueError(f"{operation} is not authorized on this connection")
+        if not checking and request.sub_action == header.RecoverSubAction.SELECT and 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
             data = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
             selection = await asyncio.to_thread(_select_recovery_snapshot, facade, client_id, data)
             await _reply(writer, request, request.sub_action, selection)
             return
         if request.sub_action != header.RecoverSubAction.START or request.payload_length != 2 * header.UUID_BYTES:
-            raise ValueError("Invalid recovery start request")
+            raise ValueError(f"Invalid {operation.lower()} start request")
         selection = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
         set_id = UUID(bytes=selection[: header.UUID_BYTES])
         snapshot_id = UUID(bytes=selection[header.UUID_BYTES :])
@@ -409,7 +423,13 @@ async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
         def serve() -> None:
             nonlocal current, streaming
-            open_snapshot = facade.restore if request.action == header.Action.RESTORE else facade.recover
+            match request.action:
+                case header.Action.RESTORE:
+                    open_snapshot = facade.restore
+                case header.Action.CHECK:
+                    open_snapshot = facade.check_snapshot
+                case _:
+                    open_snapshot = facade.recover
             with open_snapshot(client_id, set_id, snapshot_id) as snapshot:
                 response = replace(request, payload_length=OBJECT_ID_SIZE)
                 asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
@@ -420,8 +440,18 @@ async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         if error.partial:
                             raise
                         return
-                    if (current.protocol_version, current.action, current.sub_action, current.payload_length) != (header.PROTOCOL_VERSION, request.action, header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
-                        raise ValueError("Invalid recovery object request")
+                    if (current.protocol_version, current.action) != (header.PROTOCOL_VERSION, request.action):
+                        raise ValueError(f"Invalid {operation.lower()} object request")
+                    if checking and current.sub_action == header.CheckSubAction.CONTAINS:
+                        if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
+                            raise ValueError("Invalid check object ID batch length")
+                        ids = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(current.payload_length), 60), loop).result()
+                        presence = bytes(snapshot.contains_object(object_id) for object_id in read_object_ids(ids))
+                        response = replace(current, payload_length=len(presence))
+                        asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
+                        continue
+                    if (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
+                        raise ValueError(f"Invalid {operation.lower()} object request")
                     object_id = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(OBJECT_ID_SIZE), 60), loop).result()
                     with TemporaryFile() as body:
                         obj = snapshot.read_object(object_id, body)
@@ -435,13 +465,20 @@ async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
         await asyncio.to_thread(serve)
     except ConnectionError, asyncio.IncompleteReadError:
-        Log.warning("Recovery connection interrupted request_id=%d", current.request_id)
+        Log.warning("%s connection interrupted request_id=%d", operation, current.request_id)
     except (OSError, ValueError, InconsistentStateError, MemoryLimitError, TrustedTimeError) as error:
-        Log.warning("Recovery request failed request_id=%d reason=%s", current.request_id, type(error).__name__)
-        message = str(error) if isinstance(error, ValueError) else "Snapshot or object is unavailable for recovery"
+        Log.warning("%s request failed request_id=%d reason=%s", operation, current.request_id, type(error).__name__)
+        if checking and isinstance(error, FileNotFoundError) and error.filename is None:
+            message = str(error)
+        elif checking and isinstance(error, BlockingIOError):
+            message = "Backup repository is busy; retry later"
+        elif isinstance(error, ValueError):
+            message = str(error)
+        else:
+            message = f"Snapshot or object is unavailable for {operation.lower()}"
         payload = message.encode("utf-8")
         if not message.isprintable() or len(payload) > header.MAX_ERROR_BYTES:
-            payload = b"Recovery failed"
+            payload = f"{operation} failed".encode("ascii")
         if not streaming:
             with suppress(ConnectionError):
                 await _reply(writer, current, header.ERROR_SUB_ACTION, payload)
@@ -779,3 +816,23 @@ def _prune_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUI
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
         return header.ERROR_SUB_ACTION, b"Snapshot pruning failed"
     return header.NO_SUB_ACTION, b""
+
+
+def _check_repository(facade: ServerFacade, client_id: UUID, sub_action: int) -> tuple[int, bytes]:
+    """Return repository findings or the published snapshots checked under the lock."""
+    try:
+        snapshots = facade.check(client_id, include_snapshots=sub_action == header.CheckSubAction.SNAPSHOTS)
+    except InconsistentStateError as error:
+        report: dict[str, object] = {"findings": str(error).splitlines(), "snapshots": []}
+    except FileNotFoundError:
+        return header.ERROR_SUB_ACTION, b"Backup repository not found on the server"
+    except BlockingIOError:
+        return header.ERROR_SUB_ACTION, b"Backup repository is busy; retry later"
+    except OSError, MemoryLimitError:
+        return header.ERROR_SUB_ACTION, b"Repository check could not be completed"
+    else:
+        report = {"findings": [], "snapshots": [[str(set_id), str(snapshot_id)] for snapshot_id, set_id in (snapshots or {}).items()]}
+    payload = json.dumps(report).encode("utf-8")
+    if len(payload) > header.MAX_LIST_BYTES:
+        return header.ERROR_SUB_ACTION, b"Repository check report exceeds the maximum response size"
+    return sub_action, payload

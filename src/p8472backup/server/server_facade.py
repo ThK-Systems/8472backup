@@ -193,13 +193,19 @@ class ServerFacade:
             groups = SnapshotService().list_snapshot_entries(repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest)
             return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups)
 
-    def check(self, client_id: UUID) -> None:
-        """Verify repository consistency under the usual exclusive lock."""
+    def check(self, client_id: UUID, *, include_snapshots: bool = False) -> dict[UUID, UUID] | None:
+        """Check repository consistency and optionally return the checked snapshot IDs."""
         try:
             with RepositoryService().locked_repository(self._storage_root, client_id, operation="check") as (repository, lock):
-                SnapshotService().check(repository, lock)
+                snapshots = SnapshotService().check(repository, lock)
         except ValueError as error:
             raise InconsistentStateError(f"repository.json: {error}") from error
+        return snapshots if include_snapshots else None
+
+    @contextmanager
+    def check_snapshot(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader]:
+        """Open a published snapshot for client-side integrity checks."""
+        yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="check")
 
     def rebuild_index(self, client_id: UUID, backup_set_id: UUID) -> None:
         """Rebuild and validate the location index for the set's key domain."""

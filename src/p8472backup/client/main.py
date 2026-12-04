@@ -7,6 +7,7 @@ from os import getenv
 from uuid import UUID
 
 from p8472backup.client.backup_operations import BackupOperations
+from p8472backup.client.check_operations import check
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import recover, restore
@@ -47,6 +48,10 @@ def main(argv: list[str] | None = None) -> None:
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
     commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
+    check_command = commands.add_parser("check", parents=[server_options], help="Verify repository and snapshot integrity")
+    check_mode = check_command.add_mutually_exclusive_group()
+    check_mode.add_argument("--repository-only", action="store_true", help="Run only the server-side repository check")
+    check_mode.add_argument("--verify-data", action="store_true", help="Also authenticate and verify all referenced file chunks")
     restore_options = argparse.ArgumentParser(add_help=False, parents=[server_options])
     restore_options.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
     restore_options.add_argument("--snapshot", type=UUID, metavar="UUID", help="Select a snapshot by UUID (default: newest in the selected set)")
@@ -96,6 +101,8 @@ def main(argv: list[str] | None = None) -> None:
                 BackupOperations.prune(server=args.server, name=args.set_name)
             case "compact":
                 BackupOperations.compact(server=args.server)
+            case "check":
+                asyncio.run(check(server=args.server, repository_only=args.repository_only, verify_data=args.verify_data))
             case "recover":
                 asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
             case "restore":

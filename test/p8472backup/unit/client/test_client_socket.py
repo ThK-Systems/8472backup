@@ -31,18 +31,20 @@ from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT,
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
+from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
-from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader, RecoverSubAction
+from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotService
 from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
@@ -964,6 +966,139 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
         facade.check(state.client_id)
 
     assert f"Compaction completed client_id={state.client_id} packs_reclaimed=1 threshold_percent=25" in caplog.messages
+
+
+@pytest.mark.parametrize(
+    ("damage", "normal_error", "deep_error"),
+    (
+        ("none", None, None),
+        ("missing", "referenced chunk", "Object is not in the snapshot catalogue"),
+        ("data", None, "Object authentication failed"),
+        ("metadata", "Object authentication failed", "Object authentication failed"),
+        ("size", None, "chunk sizes total"),
+    ),
+)
+def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_environment: dict[str, str], damage: str, normal_error: str | None, deep_error: str | None) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id, key = state.backup_sets["first"], state.default_key_id, bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    session = WriteSession(key, client_id=state.client_id, key_id=key_id)
+    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
+    source = b"data"
+    chunk, chunk_body = session.encrypt_content(DataContent(COMPRESSION_NONE, len(source), source), id_key)
+    size = len(source) + int(damage == "size")
+    file_entry, file_body = session.encrypt_content(MetaContent({"type": "file", "size": size}, (chunk.object_id,)), id_key)
+    directory, directory_body = session.encrypt_content(MetaContent({"type": "directory"}, children={b"file": file_entry.object_id}), id_key)
+    root, root_body = session.encrypt_content(SnapshotRootContent({"backup_config": {}}, (directory.object_id,)), id_key)
+    records: list[tuple[Object, BinaryIO]] = []
+    if damage != "missing":
+        if damage == "data":
+            chunk_body = chunk_body[:-1] + bytes((chunk_body[-1] ^ 1,))
+        records.append((chunk, BytesIO(chunk_body)))
+    if damage == "metadata":
+        file_body = file_body[:-1] + bytes((file_body[-1] ^ 1,))
+    records.extend(((file_entry, BytesIO(file_body)), (directory, BytesIO(directory_body)), (root, BytesIO(root_body))))
+
+    async def verify() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with patch.object(SnapshotReader, "read_object", autospec=True, side_effect=SnapshotReader.read_object) as read:
+                assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"")
+                read.assert_not_called()
+                normal = await _run_client(version_environment, "check")
+                assert chunk.object_id not in {call.args[1] for call in read.call_args_list}
+            deep = await _run_client(version_environment, "check", "--verify-data", "--server", "192.0.2.42")
+            if damage == "none":
+                command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
+                async with ClientConnection.open(command) as connector:
+                    await connector.request(Action.CHECK, 32, payload=set_id.bytes + snapshot.snapshot_id.bytes, sub_action=CheckSubAction.START)
+                    with pytest.raises(ValueError, match="Invalid check object ID batch length"):
+                        await connector.request(Action.CHECK, 1, payload=b"x", sub_action=CheckSubAction.CONTAINS)
+
+                original_state = state_path.read_bytes()
+                state_path.write_text(replace(state, passphrase=f"{state.passphrase}-incorrect").to_toml(), encoding="utf-8")
+                try:
+                    assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"")
+                    status, stdout, stderr = await _run_client(version_environment, "check")
+                    assert (status, stdout) == (1, b"")
+                    assert b"ERROR Check failed: set=first Could not unlock key domain " in stderr
+                finally:
+                    state_path.write_bytes(original_state)
+        for result, expected in ((normal, normal_error), (deep, deep_error)):
+            if expected is None:
+                assert result == (0, b"", b"")
+            else:
+                status, stdout, stderr = result
+                assert (status, stdout) == (1, b"")
+                assert f"ERROR Check failed: set=first snapshot={snapshot.snapshot_id} ".encode() in stderr
+                assert expected.encode() in stderr
+                if damage == "missing":
+                    assert chunk.object_id.hex().encode() in stderr
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.return_value = (clock.now.return_value,) * 2
+        snapshot = facade.backup(state.client_id, set_id, iter(records), prune="")
+        before = {path: sha256(path.read_bytes()).digest() for path in repository.path.rglob("*") if path.is_file()}
+        asyncio.run(verify())
+        assert before == {path: sha256(path.read_bytes()).digest() for path in repository.path.rglob("*") if path.is_file()}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    (
+        b"[" * header.MAX_SET_REQUEST_BYTES,
+        b"{}",
+        b'{"findings":true,"snapshots":[]}',
+        rb'{"findings":["\u001b[0m"],"snapshots":[]}',
+        b'{"findings":[],"snapshots":[[1,2]]}',
+    ),
+    ids=("invalid-json", "missing-fields", "invalid-findings", "control-character", "invalid-snapshot-pair"),
+)
+def test_client_check_rejects_malformed_reports(payload: bytes) -> None:
+    with pytest.raises(ValueError, match="Invalid"):
+        _read_check_report(payload)
+
+
+def test_client_check_reports_multiple_repo_findings_and_busy(tmp_path: Path, version_environment: dict[str, str]) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {set_id: key_id})
+    socket_path = tmp_path / "server.sock"
+
+    async def verify() -> None:
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Checking the repository is not authorized"):
+                await ClientConnection.exchange(Action.CHECK, 0, sub_action=CheckSubAction.REPOSITORY, command=[connector])
+            with pytest.raises(ValueError, match="Backup repository not found"):
+                await ClientConnection.exchange(Action.CHECK, 0, command=[connector, str(uuid4())])
+            with RepositoryLock(repository.path):
+                assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: Backup repository is busy; retry later\n")
+            status, stdout, stderr = await _run_client(version_environment, "check", "--repository-only")
+            assert (status, stdout) == (1, b"")
+            assert len(stderr.splitlines()) == len(packs) == 2
+            for path in packs:
+                assert f"ERROR Check failed: {path.relative_to(repository.path)}: Pack checksum mismatch".encode() in stderr
+            with patch.object(header, "MAX_LIST_BYTES", 1):
+                assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: Repository check report exceeds the maximum response size\n")
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.return_value = (clock.now.return_value,) * 2
+        for marker in (b"a", b"b"):
+            facade.backup(state.client_id, set_id, iter(((Object(TYPE_SNAPSHOT, marker * 32, 1), BytesIO(marker)),)), prune="")
+        packs = sorted((repository.packs_root / str(key_id)).glob("*.pack"))
+        for path in packs:
+            data = path.read_bytes()
+            path.write_bytes(data[:-1] + bytes((data[-1] ^ 1,)))
+        asyncio.run(verify())
 
 
 def test_version_requests_generate_new_ids(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

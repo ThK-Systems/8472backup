@@ -25,6 +25,7 @@ from p8472backup.protocol.header import MAX_SET_REQUEST_BYTES, UUID_BYTES, Actio
 
 if TYPE_CHECKING:
     from p8472backup.client.encryption import ArchiveContent
+    from p8472backup.client.state import ClientState
 
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
@@ -39,7 +40,7 @@ async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | N
 
 async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> None:
     """Select and unlock a snapshot, then verify and install the requested entries."""
-    from p8472backup.client.encryption import decrypt_content, derive_id_key
+    from p8472backup.client.encryption import derive_id_key
 
     overwrite = force
     if path is not None and not overwrite and _destination_exists(path):
@@ -73,9 +74,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
             expected_root_id = root_id
 
             async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
-                payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
-                obj = Object.from_header(payload[:HEADER_SIZE])
-                return decrypt_content(encryption_key, id_key, obj, payload[HEADER_SIZE:], client_id=state.client_id, key_id=state.default_key_id, expected_id=object_id, expected_type=object_type)
+                return await read_snapshot_object(connection, action, object_id, object_type, state=state, encryption_key=encryption_key, id_key=id_key)
 
             if entries is None:
                 root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
@@ -102,6 +101,15 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
             await connection.finish(action)
         _confirm_overwrite(existing, all_roots=True)
         overwrite = True
+
+
+async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, state: ClientState, encryption_key: bytes, id_key: bytes) -> ArchiveContent:
+    """Fetch and authenticate one object from the open snapshot."""
+    from p8472backup.client.encryption import decrypt_content
+
+    payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
+    obj = Object.from_header(payload[:HEADER_SIZE])
+    return decrypt_content(encryption_key, id_key, obj, payload[HEADER_SIZE:], client_id=state.client_id, key_id=state.default_key_id, expected_id=object_id, expected_type=object_type)
 
 
 def _archive_path(path: str) -> PurePosixPath:
