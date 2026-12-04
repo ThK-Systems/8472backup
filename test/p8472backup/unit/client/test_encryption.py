@@ -189,7 +189,7 @@ def test_round_trips_all_encrypted_contents_with_stable_ids(object_type: int, co
     assert rounded == replace(content, padding=bytes(rounded_header.length - header.length))
 
 
-@pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+@pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "compression.zstd")))
 @pytest.mark.parametrize(
     "content",
     (

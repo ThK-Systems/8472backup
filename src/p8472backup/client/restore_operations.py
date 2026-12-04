@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from base64 import b64decode
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from json import dumps
 from pathlib import Path, PurePosixPath
@@ -28,24 +28,23 @@ if TYPE_CHECKING:
 
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
-    """Read one snapshot and recreate the requested archive path under the current directory."""
+    """Recreate one archived path under the current directory."""
+    await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=_archive_path(path))
+
+
+async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
+    """Recreate all archived source roots under the current directory."""
+    await _restore_snapshot(Action.RESTORE, server=server, name=name, snapshot_id=snapshot_id, force=force, path=None)
+
+
+async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> None:
+    """Select and unlock a snapshot, then verify and install the requested entries."""
     from p8472backup.client.encryption import decrypt_content, derive_id_key
 
-    archive_path = PurePosixPath("/" + path.lstrip("/"))
-    if not path or ".." in archive_path.parts or "\0" in path:
-        raise ValueError("Invalid archive file or directory path")
-    destination = archive_path.name or "."
     overwrite = force
-    if not overwrite:
-        with suppress(FileNotFoundError), _destination_parent(archive_path, create=False) as parent:
-            os.stat(destination, dir_fd=parent, follow_symlinks=False)
-            try:
-                confirmed = input(f"Overwrite entries at {archive_path.relative_to('/')!s}? [y/N] ").strip().lower() in ("y", "yes")
-            except EOFError:
-                confirmed = False
-            if not confirmed:
-                raise ValueError("Recovery cancelled")
-            overwrite = True
+    if path is not None and not overwrite and _destination_exists(path):
+        _confirm_overwrite(path)
+        overwrite = True
 
     selection: dict[str, str] = {}
     if name is not None:
@@ -58,38 +57,72 @@ async def recover(path: str, *, server: str | None, name: str | None, snapshot_i
 
     with locked_client_state(server, dev=False) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state)
-    selected = await ClientConnection.exchange(Action.RECOVER, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
+    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
     encryption_key = await BackupOperations.unlock_key(state, UUID(bytes=selected[:UUID_BYTES]), command=command)
     id_key = derive_id_key(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
 
-    async with ClientConnection.open(command) as connection:
-        root_id = await connection.request(Action.RECOVER, OBJECT_ID_SIZE, payload=selected, sub_action=RecoverSubAction.START, timeout=60)
-        if len(root_id) != OBJECT_ID_SIZE:
-            raise ValueError("Invalid recovery root ID")
+    entries: list[tuple[PurePosixPath, MetaContent]] | None = None
+    expected_root_id: ObjectId | None = None
+    while True:
+        async with ClientConnection.open(command) as connection:
+            root_id = await connection.request(action, OBJECT_ID_SIZE, payload=selected, sub_action=RecoverSubAction.START, timeout=60)
+            if len(root_id) != OBJECT_ID_SIZE or (expected_root_id is not None and root_id != expected_root_id):
+                raise ValueError("Invalid recovery root ID")
+            expected_root_id = root_id
 
-        async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
-            payload = await connection.request(Action.RECOVER, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
-            obj = Object.from_header(payload[:HEADER_SIZE])
-            return decrypt_content(encryption_key, id_key, obj, payload[HEADER_SIZE:], client_id=state.client_id, key_id=state.default_key_id, expected_id=object_id, expected_type=object_type)
+            async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
+                payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
+                obj = Object.from_header(payload[:HEADER_SIZE])
+                return decrypt_content(encryption_key, id_key, obj, payload[HEADER_SIZE:], client_id=state.client_id, key_id=state.default_key_id, expected_id=object_id, expected_type=object_type)
 
-        root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
-        entry = await _find_entry(root, archive_path, read)
-        with _destination_parent(archive_path, create=True) as parent:
-            with TemporaryDirectory(dir=f"/proc/self/fd/{parent}", prefix=".8472backup-recover-") as directory:
-                staged = Path(directory) / "entry"
-                await _write_entry(entry, staged, read)
-                await connection.finish(Action.RECOVER)
-                _publish_entry(staged, parent, destination, overwrite=overwrite)
+            if entries is None:
+                root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
+                if path is None:
+                    entries = [item async for item in _source_roots(root, read)]
+                    entries.sort(key=lambda item: len(item[0].parts))
+                else:
+                    entries = [(path, await _find_entry(root, path, read))]
+
+            existing = None if overwrite or path is not None else next((target for target, _ in entries if _destination_exists(target)), None)
+            if existing is None:
+                for index, (target, entry) in enumerate(entries, start=1):
+                    with _destination_parent(target, create=True) as parent, TemporaryDirectory(dir=f"/proc/self/fd/{parent}", prefix=".8472backup-recover-") as directory:
+                        staged = Path(directory) / "entry"
+                        await _write_entry(entry, staged, read)
+                        if index == len(entries):
+                            await connection.finish(action)
+                        _publish_entry(staged, parent, target.name or ".", overwrite=overwrite)
+                if not entries:
+                    await connection.finish(action)
+                return
+
+            # Release the server's repository lock while waiting for confirmation.
+            await connection.finish(action)
+        _confirm_overwrite(existing, all_roots=True)
+        overwrite = True
+
+
+def _archive_path(path: str) -> PurePosixPath:
+    """Normalize an archive path and reject parent traversal."""
+    archive_path = PurePosixPath("/" + path.lstrip("/"))
+    if not path or ".." in archive_path.parts or "\0" in path:
+        raise ValueError("Invalid archive file or directory path")
+    return archive_path
+
+
+async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> AsyncIterator[tuple[PurePosixPath, MetaContent]]:
+    """Read the roots recorded after the snapshot's include and exclude rules were applied."""
+    for metadata_id in root.metadata_ids:
+        entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
+        yield _archive_path(_metadata_path(entry, "path_b64")), entry
 
 
 async def _find_entry(root: SnapshotRootContent, path: PurePosixPath, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> MetaContent:
     """Find the most specific source root and follow its directory references."""
     match: tuple[PurePosixPath, MetaContent] | None = None
-    for metadata_id in root.metadata_ids:
-        entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
-        source = PurePosixPath("/" + _metadata_path(entry, "path_b64").lstrip("/"))
+    async for source, entry in _source_roots(root, read):
         if path.is_relative_to(source) and (match is None or len(source.parts) > len(match[0].parts)):
             match = source, entry
     if match is None:
@@ -109,6 +142,25 @@ def _metadata_path(entry: MetaContent, field: str) -> str:
     if not isinstance(encoded, str):
         raise ValueError(f"Missing archived {field}")
     return os.fsdecode(b64decode(encoded, validate=True))
+
+
+def _destination_exists(path: PurePosixPath) -> bool:
+    """Check for an existing destination without following symlinks."""
+    with suppress(FileNotFoundError), _destination_parent(path, create=False) as parent:
+        os.stat(path.name or ".", dir_fd=parent, follow_symlinks=False)
+        return True
+    return False
+
+
+def _confirm_overwrite(path: PurePosixPath, *, all_roots: bool = False) -> None:
+    """Ask once before overwriting existing entries."""
+    target = f"in all snapshot roots (including {path.relative_to('/')!s})" if all_roots else f"at {path.relative_to('/')!s}"
+    try:
+        confirmed = input(f"Overwrite entries {target}? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        confirmed = False
+    if not confirmed:
+        raise ValueError("Recovery cancelled")
 
 
 @contextmanager

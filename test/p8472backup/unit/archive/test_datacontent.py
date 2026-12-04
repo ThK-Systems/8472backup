@@ -26,7 +26,7 @@ class TestDataContent:
         with pytest.raises(ValueError):
             DataContent.from_plaintext(plaintext)
 
-    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "compression.zstd")))
     def test_compressed_plaintext(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
         chunk = b"8472backup" * 128
@@ -41,7 +41,7 @@ class TestDataContent:
             with pytest.raises(ValueError):
                 DataContent.from_plaintext(invalid)
 
-    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "compression.zstd")))
     def test_incompressible_chunk_is_stored_uncompressed(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
         obj = DataContent(codec, 1, b"a", b"padding")
@@ -65,7 +65,7 @@ class TestDataContent:
 
     @pytest.mark.parametrize(
         ("codec", "module", "frame"),
-        ((COMPRESSION_LZ4, "lz4.frame", "04224d1860408200000000"), (COMPRESSION_ZSTD, "zstandard", "28b52ffd0000010000")),
+        ((COMPRESSION_LZ4, "lz4.frame", "04224d1860408200000000"), (COMPRESSION_ZSTD, "compression.zstd", "28b52ffd0000010000")),
     )
     def test_reads_existing_compressed_empty_chunks(self, codec: int, module: str, frame: str) -> None:
         pytest.importorskip(module)
@@ -74,3 +74,12 @@ class TestDataContent:
         assert DataContent.from_plaintext(plaintext) == DataContent(codec, 0, b"")
         with pytest.raises(ValueError):
             DataContent.from_plaintext(plaintext + b"x")
+
+    def test_reads_zstd_frame_written_by_the_previous_codec(self) -> None:
+        chunk = b"8472backup" * 128
+        frame = bytes.fromhex("28b52ffd6000048d000050383437326261636b75700100f3f42f48")
+        header = bytes((COMPRESSION_ZSTD,)) + len(chunk).to_bytes(8, "little") + bytes(4)
+
+        assert DataContent.from_plaintext(header + frame) == DataContent(COMPRESSION_ZSTD, len(chunk), chunk)
+        with pytest.raises(ValueError, match="Expected exactly one complete Zstandard frame"):
+            DataContent.from_plaintext(header + frame + frame)

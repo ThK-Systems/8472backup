@@ -14,7 +14,7 @@ Support the per-set `auto-cleanup` setting, default `false`, and send it with th
 
 ## 3. CLI and SSH
 
-The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration. Provide CLI commands for restore and mounting, with clear exit codes and useful diagnostics for automation.
+The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration. Provide a CLI command for mounting, with clear exit codes and useful diagnostics for automation.
 
 Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
 
@@ -50,7 +50,7 @@ Push sends the complete snapshot root as the final object and waits for the comm
 
 ## 11. Snapshot selection and direct restore
 
-The `recover` command opens a published snapshot over SSH and installs a selected file or directory tree under the working directory. Reuse its authenticated object reads and destination handling for full-snapshot `restore`. See the [restore spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
+The `recover` command opens a published snapshot over SSH and installs a selected file or directory tree under the working directory. The `restore` command uses the same authenticated object reads to install all source roots. See the [restore spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
 
 ## 12. Read-only mount
 

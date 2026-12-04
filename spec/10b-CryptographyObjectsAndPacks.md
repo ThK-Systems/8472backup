@@ -115,7 +115,7 @@ source bytes -> content-defined chunks -> keyed plaintext identifiers
 
 The server can identify existing objects without knowing plaintext. Stable IDs do not require deterministic encryption.
 
-The client uses the backup set's compression preference for new chunks, metadata blocks, and snapshot descriptions. It keeps the compressed representation only if it is smaller than the original bytes and records the actual compression in the object. The initial codecs use the existing Debian-packaged `python3-lz4` and `python3-zstandard` implementations with their default levels. See the [backup-set configuration](10d-CommunicationConfigurationAndOperations.md#15-backup-descriptions-and-configuration).
+The client uses the backup set's compression preference for new chunks, metadata blocks, and snapshot descriptions. It keeps the compressed representation only if it is smaller than the original bytes and records the actual compression in the object. LZ4 uses Debian's `python3-lz4` package and Zstandard uses Python's `compression.zstd` module, both with their default levels. See the [backup-set configuration](10d-CommunicationConfigurationAndOperations.md#15-backup-descriptions-and-configuration).
 
 ### 8.2 Small files and chunking
 

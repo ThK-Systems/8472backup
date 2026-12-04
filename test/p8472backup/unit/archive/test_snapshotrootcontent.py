@@ -50,7 +50,7 @@ class TestSnapshotRootContent:
         with pytest.raises(ValueError, match="backup_config"):
             SnapshotRootContent({})
 
-    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "compression.zstd")))
     def test_compressed_description_preserves_root_ids_and_padding(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
         description: dict[str, object] = {"backup_config": {"common": {"paths": [f"/srv/reports/monthly-{index}" for index in range(32)]}}}

@@ -9,7 +9,7 @@ from uuid import UUID
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.restore_operations import recover
+from p8472backup.client.restore_operations import recover, restore
 from p8472backup.client.state import BackupMode, locked_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
@@ -44,11 +44,13 @@ def main(argv: list[str] | None = None) -> None:
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
-    recovery = commands.add_parser("recover", parents=[server_options], help="Recover a file or directory from a published snapshot")
+    restore_options = argparse.ArgumentParser(add_help=False, parents=[server_options])
+    restore_options.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
+    restore_options.add_argument("--snapshot", type=UUID, metavar="UUID", help="Select a snapshot by UUID (default: newest in the selected set)")
+    restore_options.add_argument("--force", action="store_true", help="Overwrite existing entries without asking")
+    recovery = commands.add_parser("recover", parents=[restore_options], help="Recover a file or directory from a published snapshot")
     recovery.add_argument("path", help="File or directory path in the snapshot")
-    recovery.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
-    recovery.add_argument("--snapshot", type=UUID, metavar="UUID", help="Select a snapshot by UUID (default: newest in the selected set)")
-    recovery.add_argument("--force", action="store_true", help="Overwrite existing entries without asking")
+    commands.add_parser("restore", parents=[restore_options], help="Restore all source roots from a published snapshot")
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["pull"]:
         pull = argparse.ArgumentParser(prog="8472backup pull", add_help=False)
@@ -89,6 +91,8 @@ def main(argv: list[str] | None = None) -> None:
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "recover":
                 asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
+            case "restore":
+                asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:

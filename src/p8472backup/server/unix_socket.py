@@ -265,7 +265,7 @@ async def _handle_connection(
             case header.Action.BACKUP:
                 await _receive_backup(reader, writer, request, facade, None if dev else authenticated_id)
                 return
-            case header.Action.RECOVER:
+            case header.Action.RECOVER | header.Action.RESTORE:
                 await _serve_recovery(reader, writer, request, facade, None if dev else authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
@@ -368,7 +368,8 @@ async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
         def serve() -> None:
             nonlocal current, streaming
-            with facade.recover(client_id, set_id, snapshot_id) as snapshot:
+            open_snapshot = facade.restore if request.action == header.Action.RESTORE else facade.recover
+            with open_snapshot(client_id, set_id, snapshot_id) as snapshot:
                 response = replace(request, payload_length=OBJECT_ID_SIZE)
                 asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
                 while True:
@@ -378,7 +379,7 @@ async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         if error.partial:
                             raise
                         return
-                    if (current.protocol_version, current.action, current.sub_action, current.payload_length) != (header.PROTOCOL_VERSION, header.Action.RECOVER, header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
+                    if (current.protocol_version, current.action, current.sub_action, current.payload_length) != (header.PROTOCOL_VERSION, request.action, header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
                         raise ValueError("Invalid recovery object request")
                     object_id = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(OBJECT_ID_SIZE), 60), loop).result()
                     with TemporaryFile() as body:

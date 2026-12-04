@@ -88,7 +88,7 @@ class TestMetaContent:
         with pytest.raises(ValueError, match=message):
             MetaContent.from_plaintext(plaintext)
 
-    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "zstandard")))
+    @pytest.mark.parametrize(("codec", "module"), ((COMPRESSION_LZ4, "lz4.frame"), (COMPRESSION_ZSTD, "compression.zstd")))
     def test_compressed_directory_block_with_padding(self, codec: int, module: str) -> None:
         pytest.importorskip(module)
         children = {f"entry-{index:04}".encode(): index.to_bytes(32, "little") for index in range(32)}

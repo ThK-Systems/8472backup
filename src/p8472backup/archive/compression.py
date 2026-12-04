@@ -42,7 +42,9 @@ def compress(data: bytes, algorithm: int) -> tuple[int, bytes]:
     if algorithm == COMPRESSION_LZ4:
         encoded = import_module("lz4.frame").compress(data)
     else:
-        encoded = import_module("zstandard").ZstdCompressor(write_content_size=True).compress(data)
+        from compression import zstd
+
+        encoded = zstd.compress(data)
     if len(encoded) < len(data):
         return algorithm, encoded
     return COMPRESSION_NONE, data
@@ -68,21 +70,19 @@ def decompress(data: bytes, algorithm: int, size: int) -> bytes:
 
 
 def _decompress_zstd(data: bytes, size: int) -> bytes:
-    zstd = import_module("zstandard")
+    """Decode one complete Zstandard frame within the declared size."""
+    from compression import zstd
+
     try:
-        expected_frame_size = size if size else -1
-        if zstd.frame_content_size(data) != expected_frame_size:
+        # Older archives can contain an empty frame without a declared size.
+        if zstd.get_frame_info(data).decompressed_size != (size if size else None):
             raise ValueError("Invalid Zstandard frame content size")
         decoder = zstd.ZstdDecompressor()
-        decoded: bytes = decoder.decompress(data, max_output_size=max(1, size), allow_extra_data=False)
-        if not size and not decoded:
-            # python-zstandard 0.23 misses trailing input for frames without a content size.
-            frame = decoder.decompressobj()
-            frame.decompress(data)
-            if not frame.eof or frame.unused_data:
-                raise ValueError("Expected exactly one complete Zstandard frame")
+        decoded = decoder.decompress(data, max_length=size + 1)
     except zstd.ZstdError as error:
         raise ValueError("Invalid Zstandard frame") from error
+    if not decoder.eof or decoder.unused_data:
+        raise ValueError("Expected exactly one complete Zstandard frame")
     return decoded
 
 

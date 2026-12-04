@@ -36,6 +36,7 @@ class Action(IntEnum):
     BACKUP = 8
     GET_PROTECTED_KEY = 9
     RECOVER = 10
+    RESTORE = 11
 
 
 class InitSubAction(IntEnum):

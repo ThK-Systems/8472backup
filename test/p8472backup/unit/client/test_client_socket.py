@@ -701,6 +701,86 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     asyncio.run(check())
 
 
+def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(
+        state.client_id,
+        {set_id: key_id},
+        mode="push",
+        backup_set_names={set_id: "first"},
+        protected_keys={key_id: protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)},
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    config_directory = Path(version_environment["8472BACKUP_CONFIG_DIR"])
+    config = config_directory / "first.toml"
+    rules = config_directory / "first.ignore"
+    config.write_text('[common]\npaths = ["../docs", "../notes.txt"]\n[exclusions]\nexclusions_files = ["first.ignore"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    rules.write_text("skip.tmp\n", encoding="utf-8")
+    docs, notes = tmp_path / "docs", tmp_path / "notes.txt"
+    nested = docs / "nested"
+    nested.mkdir(parents=True)
+    report, skipped = nested / "report.txt", nested / "skip.tmp"
+    report.write_bytes(b"archived report")
+    skipped.write_bytes(b"excluded by the archived rules")
+    notes.write_bytes(b"archived notes")
+
+    recovered, restored = tmp_path / "recovered", tmp_path / "restored"
+    recovered.mkdir()
+    restored.mkdir()
+    report_path, notes_path = report.relative_to("/"), notes.relative_to("/")
+    docs_path, skipped_path = docs.relative_to("/"), skipped.relative_to("/")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            (snapshot,) = facade.list(state.client_id).backup_sets[0].snapshots
+            config.write_text('[common]\npaths = ["../new.txt"]\n[exclusions]\nexclusions = ["report.txt", "notes.txt"]\n', encoding="utf-8")
+            rules.unlink()
+            local = tmp_path / "new.txt"
+            local.write_bytes(b"added to the local config after the backup")
+            docs.rename(tmp_path / "offline-docs")
+            notes.rename(tmp_path / "offline-notes")
+
+            assert await _run_client(version_environment, "recover", str(docs), cwd=recovered) == (0, b"", b"")
+            assert (recovered / report_path).read_bytes() == b"archived report"
+            assert not (recovered / skipped_path).exists()
+            assert not (recovered / notes_path).exists()
+            assert await _run_client(version_environment, "recover", str(notes), cwd=recovered) == (0, b"", b"")
+            assert (recovered / notes_path).read_bytes() == b"archived notes"
+
+            assert await _run_client(version_environment, "restore", "--set", "first", cwd=restored) == (0, b"", b"")
+            assert (restored / report_path).read_bytes() == b"archived report"
+            assert (restored / notes_path).read_bytes() == b"archived notes"
+            assert not (restored / skipped_path).exists()
+            assert not (restored / local.relative_to("/")).exists()
+
+            (restored / report_path).write_bytes(b"local report")
+            (restored / notes_path).write_bytes(b"local notes")
+            extra = restored / docs_path / "keep.txt"
+            extra.write_bytes(b"unrelated file")
+            status, stdout, stderr = await _run_client(version_environment, "restore", cwd=restored, input_data=b"n\n")
+            assert status == 1 and stdout.count(b"[y/N]") == 1 and b"Recovery cancelled" in stderr
+            assert (restored / report_path).read_bytes() == b"local report"
+            assert (restored / notes_path).read_bytes() == b"local notes"
+            status, stdout, stderr = await _run_client(version_environment, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=restored, input_data=b"Y\n")
+            assert status == 0 and stdout.count(b"[y/N]") == 1 and not stderr
+            assert (restored / report_path).read_bytes() == b"archived report"
+            assert (restored / notes_path).read_bytes() == b"archived notes"
+            assert extra.read_bytes() == b"unrelated file"
+            (restored / notes_path).write_bytes(b"local notes")
+            assert await _run_client(version_environment, "restore", "--force", "--server", "192.0.2.42", cwd=restored) == (0, b"", b"")
+            assert (restored / notes_path).read_bytes() == b"archived notes"
+            assert extra.read_bytes() == b"unrelated file"
+
+    asyncio.run(check())
+
+
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()
