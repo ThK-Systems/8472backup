@@ -50,7 +50,7 @@ Push sends the complete snapshot root as the final object and waits for the comm
 
 ## 11. Snapshot selection and direct restore
 
-List published snapshots. Use `restore` for a complete snapshot and `recover` for a selected file or directory tree. Resolve selected paths in the decrypted directory tree, then fetch and verify the required objects. Define overwrite behavior, safe handling of paths and symlinks, and cleanup after an interrupted restore. See the [restore spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
+The `recover` command opens a published snapshot over SSH and installs a selected file or directory tree under the working directory. Reuse its authenticated object reads and destination handling for full-snapshot `restore`. See the [restore spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
 
 ## 12. Read-only mount
 

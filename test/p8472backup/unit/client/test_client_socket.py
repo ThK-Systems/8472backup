@@ -36,7 +36,7 @@ from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
-from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.lock import RepositoryLock
@@ -591,6 +591,116 @@ months = 1
             assert isinstance(chunk, DataContent) and chunk.data == expected
 
 
+def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    first, second = state.backup_sets["first"], uuid4()
+    key_id, key = state.default_key_id, bytes(range(KEY_SIZE))
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(
+        state.client_id,
+        {first: key_id, second: key_id},
+        backup_set_names={first: "first", second: "second"},
+        protected_keys={key_id: protected},
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    report = source / "report.txt"
+    report.write_bytes(b"old report")
+    report.chmod(0o640)
+    (source / "link").symlink_to(report.name)
+    config = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config.write_text('[common]\npaths = ["../source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
+    old = facade.backup(state.client_id, first, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    clock.now.return_value += timedelta(seconds=1)
+    report.write_bytes(b"latest report")
+    os.utime(report, ns=(1234567890, 1234567890))
+    facade.backup(state.client_id, first, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    source.rename(tmp_path / "offline-source")
+    config.unlink()
+
+    destination = tmp_path / "destination"
+    destination.mkdir()
+    recovered = destination / report.relative_to("/")
+    folder_destination = tmp_path / "folder-destination"
+    folder_destination.mkdir()
+    folder = folder_destination / source.relative_to("/")
+    redirected = tmp_path / "redirected"
+    redirected.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (redirected / report.relative_to("/").parts[0]).symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "recover", str(report), cwd=destination) == (1, b"", b"ERROR Recover failed: Multiple backup sets found; specify --set or --snapshot\n")
+            assert await _run_client(version_environment, "recover", str(report), "--snapshot", str(old.snapshot_id), "--set", "second", cwd=destination) == (
+                1,
+                b"",
+                b"ERROR Recover failed: Snapshot is not published in the selected backup set\n",
+            )
+            assert await _run_client(version_environment, "recover", str(report), "--snapshot", str(old.snapshot_id), cwd=destination) == (0, b"", b"")
+            assert recovered.read_bytes() == b"old report"
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", cwd=destination)
+            assert status == 1 and b"Overwrite entries" in stdout and b"Recovery cancelled" in stderr
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", cwd=destination, input_data=b"n\n")
+            assert status == 1 and b"Overwrite entries" in stdout and b"Recovery cancelled" in stderr
+            assert recovered.read_bytes() == b"old report"
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", "--server", "192.0.2.42", cwd=destination, input_data=b"Y\n")
+            assert status == 0 and b"Overwrite entries" in stdout and not stderr
+            assert recovered.read_bytes() == b"latest report"
+            assert recovered.stat().st_mode & 0o777 == 0o640
+            assert recovered.stat().st_mtime_ns == 1234567890
+
+            assert await _run_client(version_environment, "recover", str(source), "--set", "first", cwd=folder_destination) == (0, b"", b"")
+            assert (folder / "link").is_symlink()
+            keep = folder / "keep.txt"
+            keep.write_bytes(b"unrelated file")
+            assert await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination) == (0, b"", b"")
+            assert (folder / "report.txt").read_bytes() == b"old report"
+            assert (folder / "link").readlink() == Path("report.txt")
+            assert keep.read_bytes() == b"unrelated file"
+            status, _, stderr = await _run_client(version_environment, "recover", str(source / "absent.txt"), "--set", "first", cwd=destination)
+            assert status == 1 and b"Path is absent from the snapshot" in stderr
+            assert not (recovered.parent / "absent.txt").exists()
+
+            status, _, stderr = await _run_client(version_environment, "recover", "/unavailable-root/report.txt", "--set", "first", cwd=destination)
+            assert status == 1 and b"Path is absent from the snapshot" in stderr
+            status, _, stderr = await _run_client(version_environment, "recover", "../report.txt", "--force", cwd=destination)
+            assert status == 1 and b"Invalid archive file or directory path" in stderr
+
+            status, _, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", "--force", cwd=redirected)
+            assert status == 1 and b"Not a directory" in stderr
+            assert list(outside.iterdir()) == []
+
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Recovery is not authorized"):
+                await ClientConnection.exchange(Action.RECOVER, 32, payload=b"{}", sub_action=RecoverSubAction.SELECT, command=[connector])
+            command = [connector, str(state.client_id)]
+            for body, message in ((b"[]", "Invalid recovery selection"), (b'{"name":""}', "Invalid backup set name"), (b'{"snapshot":7}', "Invalid snapshot UUID"), (b'{"name":"second"}', "No published snapshots")):
+                with pytest.raises(ValueError, match=message):
+                    await ClientConnection.exchange(Action.RECOVER, 32, payload=body, sub_action=RecoverSubAction.SELECT, command=command)
+            with pytest.raises(ValueError, match="Invalid recovery start request"):
+                await ClientConnection.exchange(Action.RECOVER, 32, payload=first.bytes, sub_action=RecoverSubAction.START, command=command)
+            async with ClientConnection.open(command) as connection:
+                await connection.request(Action.RECOVER, 32, payload=first.bytes + old.snapshot_id.bytes, sub_action=RecoverSubAction.START)
+                with pytest.raises(ValueError, match="Invalid recovery object request"):
+                    await connection.request(Action.RECOVER, 32, payload=b"too short", sub_action=RecoverSubAction.OBJECT)
+            async with ClientConnection.open(command) as connection:
+                await connection.request(Action.RECOVER, 32, payload=first.bytes + old.snapshot_id.bytes, sub_action=RecoverSubAction.START)
+                with pytest.raises(ValueError, match="Snapshot or object is unavailable"):
+                    await connection.request(Action.RECOVER, 32, payload=bytes(32), sub_action=RecoverSubAction.OBJECT)
+
+    asyncio.run(check())
+
+
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -728,11 +838,11 @@ async def _run_init(env: dict[str, str], *, dev: bool, push: bool = False, ssh_c
     return await _run_client(env, *args, input_data=input_data)
 
 
-async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"") -> tuple[int, bytes, bytes]:
+async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"", cwd: Path | None = None) -> tuple[int, bytes, bytes]:
     entry = (
         "import os; from pathlib import Path; from p8472backup.client import main, ssh, state; state._STATE_DIRECTORY = Path(os.environ['TEST_STATE_ROOT']); ssh._LOCAL_HOST_PUBLIC_KEY = Path(os.environ['TEST_CLIENT_HOST_KEY']); main.main()"
     )
-    process = await asyncio.create_subprocess_exec(sys.executable, "-c", entry, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env)
+    process = await asyncio.create_subprocess_exec(sys.executable, "-c", entry, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd)
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(input_data), timeout=15)
         return await process.wait(), stdout, stderr

@@ -35,6 +35,7 @@ class Action(IntEnum):
     LIST = 7
     BACKUP = 8
     GET_PROTECTED_KEY = 9
+    RECOVER = 10
 
 
 class InitSubAction(IntEnum):
@@ -53,6 +54,14 @@ class BackupSubAction(IntEnum):
     ANNOUNCE_OBJECTS = 2
     UPLOAD_OBJECTS = 4
     FINISH = 5
+
+
+class RecoverSubAction(IntEnum):
+    """Define snapshot selection and catalogue reads."""
+
+    SELECT = 0
+    START = 1
+    OBJECT = 2
 
 
 @dataclass(frozen=True)

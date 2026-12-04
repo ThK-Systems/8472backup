@@ -19,7 +19,7 @@ from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
@@ -33,7 +33,7 @@ if TYPE_CHECKING:
 
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
-_UPLOAD_BLOCK_SIZE = 64 * 1024
+_OBJECT_IO_BLOCK_SIZE = 64 * 1024
 
 
 @asynccontextmanager
@@ -265,6 +265,9 @@ async def _handle_connection(
             case header.Action.BACKUP:
                 await _receive_backup(reader, writer, request, facade, None if dev else authenticated_id)
                 return
+            case header.Action.RECOVER:
+                await _serve_recovery(reader, writer, request, facade, None if dev else authenticated_id)
+                return
             case header.Action.GET_PROTECTED_KEY:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
                     raise ValueError("Invalid protected key request header")
@@ -306,6 +309,100 @@ async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_
     """Send the response with the request's correlation ID."""
     writer.write(replace(request, sub_action=sub_action, payload_length=len(payload)).to_bytes() + payload)
     await writer.drain()
+
+
+def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: bytes) -> bytes:
+    """Resolve the requested snapshot and set in the authenticated repository."""
+    from p8472backup.server.json_file import is_json_object
+
+    try:
+        options: object = json.loads(payload.decode("utf-8"))
+    except RecursionError as error:
+        raise ValueError("Invalid recovery selection") from error
+    if not is_json_object(options) or options.keys() - {"name", "snapshot"}:
+        raise ValueError("Invalid recovery selection")
+    name = options.get("name")
+    if name is not None and (not isinstance(name, str) or not name.strip() or not name.isprintable()):
+        raise ValueError("Invalid backup set name")
+    snapshot = options.get("snapshot")
+    if snapshot is not None and not isinstance(snapshot, str):
+        raise ValueError("Invalid snapshot UUID")
+    snapshot_id = None if snapshot is None else UUID(snapshot)
+    sets = facade.list(client_id, backup_set_name=name).backup_sets
+    if snapshot_id is not None:
+        for backup_set in sets:
+            if any(entry.snapshot_id == snapshot_id for entry in backup_set.snapshots):
+                return backup_set.backup_set_id.bytes + snapshot_id.bytes
+        raise ValueError("Snapshot is not published in the selected backup set")
+    if len(sets) > 1:
+        raise ValueError("Multiple backup sets found; specify --set or --snapshot")
+    if not sets or not sets[0].snapshots:
+        raise ValueError("No published snapshots in the selected backup set")
+    return sets[0].backup_set_id.bytes + sets[0].snapshots[0].snapshot_id.bytes
+
+
+async def _serve_recovery(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
+    """Serve a selection request or a locked catalogue-reading session."""
+    from p8472backup.server.trusted_time import TrustedTimeError
+
+    current = request
+    streaming = False
+    try:
+        if client_id is None or facade is None:
+            raise ValueError("Recovery is not authorized on this connection")
+        if request.sub_action == header.RecoverSubAction.SELECT and 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+            data = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
+            selection = await asyncio.to_thread(_select_recovery_snapshot, facade, client_id, data)
+            await _reply(writer, request, request.sub_action, selection)
+            return
+        if request.sub_action != header.RecoverSubAction.START or request.payload_length != 2 * header.UUID_BYTES:
+            raise ValueError("Invalid recovery start request")
+        selection = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
+        set_id = UUID(bytes=selection[: header.UUID_BYTES])
+        snapshot_id = UUID(bytes=selection[header.UUID_BYTES :])
+        loop = asyncio.get_running_loop()
+
+        async def send(data: bytes) -> None:
+            writer.write(data)
+            await asyncio.wait_for(writer.drain(), 60)
+
+        def serve() -> None:
+            nonlocal current, streaming
+            with facade.recover(client_id, set_id, snapshot_id) as snapshot:
+                response = replace(request, payload_length=OBJECT_ID_SIZE)
+                asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
+                while True:
+                    try:
+                        current = asyncio.run_coroutine_threadsafe(asyncio.wait_for(header.FrameHeader.read_from(reader), 60), loop).result()
+                    except asyncio.IncompleteReadError as error:
+                        if error.partial:
+                            raise
+                        return
+                    if (current.protocol_version, current.action, current.sub_action, current.payload_length) != (header.PROTOCOL_VERSION, header.Action.RECOVER, header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
+                        raise ValueError("Invalid recovery object request")
+                    object_id = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(OBJECT_ID_SIZE), 60), loop).result()
+                    with TemporaryFile() as body:
+                        obj = snapshot.read_object(object_id, body)
+                        body.seek(0)
+                        response = replace(current, payload_length=HEADER_SIZE + obj.length)
+                        streaming = True
+                        asyncio.run_coroutine_threadsafe(send(response.to_bytes() + obj.to_header()), loop).result()
+                        while block := body.read(_OBJECT_IO_BLOCK_SIZE):
+                            asyncio.run_coroutine_threadsafe(send(block), loop).result()
+                        streaming = False
+
+        await asyncio.to_thread(serve)
+    except ConnectionError, asyncio.IncompleteReadError:
+        Log.warning("Recovery connection interrupted request_id=%d", current.request_id)
+    except (OSError, ValueError, InconsistentStateError, MemoryLimitError, TrustedTimeError) as error:
+        Log.warning("Recovery request failed request_id=%d reason=%s", current.request_id, type(error).__name__)
+        message = str(error) if isinstance(error, ValueError) else "Snapshot or object is unavailable for recovery"
+        payload = message.encode("utf-8")
+        if not message.isprintable() or len(payload) > header.MAX_ERROR_BYTES:
+            payload = b"Recovery failed"
+        if not streaming:
+            with suppress(ConnectionError):
+                await _reply(writer, current, header.ERROR_SUB_ACTION, payload)
 
 
 async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
@@ -401,7 +498,7 @@ def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read
         with body:
             length = obj.length
             while length:
-                block = read(min(length, _UPLOAD_BLOCK_SIZE))
+                block = read(min(length, _OBJECT_IO_BLOCK_SIZE))
                 body.write(block)
                 length -= len(block)
             body.seek(0)
