@@ -1,6 +1,6 @@
 # 8472backup — Snapshots, Commit, and Retention
 
-Specification version: 0.71 — Prefer portable Python over peak performance, 2026-11-27
+Specification version: 0.72 — Plan the local server administration CLI, 2026-12-04
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 

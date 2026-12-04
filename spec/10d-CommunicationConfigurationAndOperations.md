@@ -1,6 +1,6 @@
 # 8472backup — Communication, Configuration, and Operations
 
-Specification version: 0.71 — Prefer portable Python over peak performance, 2026-11-27
+Specification version: 0.72 — Plan the local server administration CLI, 2026-12-04
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -211,3 +211,12 @@ Import of Borg history through a mount was discussed as feasible but is not comm
 - Keep normal configuration and deployment small. No web UI, SaaS dependency, or enterprise orchestration framework is required.
 
 OPEN: privilege model, service accounts, source filesystem privileges, schedules, retry limits, quotas, metrics, and package formats.
+
+### 17.1 Local server administration
+
+The planned `8472backup-admin` CLI runs on the backup server. Its entry point belongs in `src/p8472backup/server/admin.py`.
+
+- `list [<client-id>]` lists repositories and their client UUIDs. With a client UUID, it lists that repository's backup sets and published snapshots, including their UUIDs.
+- `check <client-id>` checks repository integrity in read-only mode, including snapshot catalogues, location indexes, and pack checksums, as described in section 13.5.
+- `rebuild-index <client-id> <set-id>` rebuilds the location index for the selected backup set's key domain from its packs.
+- `recover` is planned. Its scope remains open. The two options under consideration are repairing the snapshot register and metadata from the server's recovery copy, or restoring selected files and directories on the server host using client recovery keys as described in chapter 16.
