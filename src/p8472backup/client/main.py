@@ -35,6 +35,8 @@ def main(argv: list[str] | None = None) -> None:
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
+    backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for a registered set")
+    backup.add_argument("name", help="Registered backup-set name")
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
@@ -62,6 +64,8 @@ def main(argv: list[str] | None = None) -> None:
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":
                 operations.remove_repo(server=args.server)
+            case "backup":
+                asyncio.run(BackupOperations.push(args.name, server=args.server))
             case "list":
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "version":

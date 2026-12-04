@@ -10,6 +10,7 @@ from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE
 
 
 _DATA_SUBHEADER = Struct("<BQI")
+DATA_CONTENT_HEADER_SIZE = _DATA_SUBHEADER.size
 
 
 @dataclass(frozen=True)

@@ -39,6 +39,11 @@ class SnapshotWriter:
                 missing.append(object_id)
         return tuple(missing)
 
+    def requires_object(self, object_id: ObjectId) -> bool:
+        """Check whether an announced object is still needed for this snapshot."""
+        self._require_open()
+        return object_id in self._pending_ids
+
     def missing_records(self, records: BackupRecords) -> Generator[tuple[Object, BinaryIO]]:
         """Yield records for pack writing through the complete final root.
 

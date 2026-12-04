@@ -1,34 +1,40 @@
 """Implement client commands for backup snapshots."""
 
+from __future__ import annotations
+
 import asyncio
 import os
 from base64 import b64encode
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Collection, Generator
 from contextlib import closing, contextmanager
 from io import BytesIO
 from itertools import islice
 from json import dumps, loads
 from pathlib import Path
 from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
-from typing import BinaryIO, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
 from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, Object, ObjectId, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client.config import backup_batch_window, load_backup_set
+from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, find_config_dir, load_backup_set
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
-from p8472backup.client.state import ClientState, locked_client_state
+from p8472backup.client.state import BackupMode, ClientState, locked_client_state
 from p8472backup.common.retention import parse_newest
-from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, read_object_ids
-from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
+from p8472backup.protocol.header import MAX_LIST_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, BackupSubAction, FrameHeader
 from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
+
+
+if TYPE_CHECKING:
+    from p8472backup.client.encryption import ArchiveContent
 
 
 @contextmanager
@@ -57,17 +63,33 @@ def _entry_metadata(path: Path, info: os.stat_result, entry_type: str) -> dict[s
     }
 
 
+def _backup_start(backup_set_id: UUID, prune: str, auto_cleanup: bool) -> bytes:
+    payload = dumps({"backup_set_id": str(backup_set_id), "prune": prune, "auto_cleanup": auto_cleanup}).encode("utf-8")
+    if len(payload) > MAX_SET_REQUEST_BYTES:
+        raise ValueError("Backup start request exceeds the maximum size")
+    return payload
+
+
+async def _read_missing_ids(connection: ClientConnection, request: FrameHeader, announced: Collection[ObjectId]) -> tuple[ObjectId, ...]:
+    missing = read_object_ids(await connection.read_response(request, len(announced) * OBJECT_ID_SIZE))
+    requested = set(missing)
+    if len(requested) != len(missing) or not requested.issubset(announced):
+        raise ValueError("Server requested invalid object IDs")
+    return missing
+
+
 class BackupOperations:
     """Run client operations for backup snapshots."""
 
     @staticmethod
-    async def unlock_key(state: ClientState, backup_set_id: UUID) -> bytes:
+    async def unlock_key(state: ClientState, backup_set_id: UUID, *, command: list[str] | None = None) -> bytes:
         """Fetch and unlock a set's key-domain key in client memory."""
         from cryptography.exceptions import InvalidTag
 
         from p8472backup.client.encryption import unprotect_key
 
-        command = ClientConnection.ssh_command_for_state(state)
+        if command is None:
+            command = ClientConnection.ssh_command_for_state(state)
         response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
         try:
             protected_key = ProtectedKey.from_record(loads(response))
@@ -96,37 +118,47 @@ class BackupOperations:
     @staticmethod
     def iter_encrypted_objects(set_file: Path, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None) -> Generator[tuple[Object, BinaryIO]]:
         """Yield encrypted records from the selected sources, ending with the complete root."""
-        from p8472backup.client.chunker import iter_chunks
-        from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
-        from p8472backup.client.encryption import ArchiveContent, WriteSession, derive_id_key
+        from p8472backup.client.encryption import WriteSession, derive_id_key
 
         settings = load_backup_set(set_file, server=server)
         compression = COMPRESSION_ALGORITHMS[cast("dict[str, str]", settings["compression"])["algorithm"]]
         id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+        with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key)) as contents:
+            for identity, content, _ in contents:
+                try:
+                    obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                except OverflowError:
+                    session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+                    obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+                yield obj, BytesIO(body)
+
+    @staticmethod
+    def _iter_snapshot_contents(set_file: Path, settings: dict[str, object], id_key: bytes) -> Generator[tuple[tuple[int, ObjectId], ArchiveContent, int]]:
+        """Identify plaintext contents from children through the final snapshot root."""
+        from p8472backup.client.chunker import iter_chunks
+        from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
+        from p8472backup.client.encryption import identify_archive_content
+
         buffer = bytearray(MAX_CHUNK_SIZE)
         directories: list[tuple[Path, dict[str, object], dict[bytes, ObjectId]]] = []
         roots: list[ObjectId] = []
 
-        def record(content: ArchiveContent) -> tuple[Object, BinaryIO]:
-            nonlocal session
-            try:
-                obj, body = session.encrypt_content(content, id_key, compression=compression)
-            except OverflowError:
-                session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
-                obj, body = session.encrypt_content(content, id_key, compression=compression)
-            return obj, BytesIO(body)
+        def identified(content: ArchiveContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
+            object_type, object_id, plaintext_size = identify_archive_content(id_key, content)
+            return (object_type, object_id), content, HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD + plaintext_size
 
-        def entry_record(path: Path, content: MetaContent) -> tuple[Object, BinaryIO]:
-            obj, body = record(content)
+        def entry_record(path: Path, content: MetaContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
+            identity, _, size = identified(content)
+            _, object_id = identity
             if directories:
                 _, _, children = directories[-1]
-                children[os.fsencode(path.name)] = obj.object_id
+                children[os.fsencode(path.name)] = object_id
             else:
-                roots.append(obj.object_id)
-            return obj, body
+                roots.append(object_id)
+            return identity, content, size
 
-        def finish_directory() -> tuple[Object, BinaryIO]:
+        def finish_directory() -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
             path, metadata, children = directories.pop()
             return entry_record(path, MetaContent(metadata, children=children))
 
@@ -153,9 +185,9 @@ class BackupOperations:
                     raise ValueError(f"Backup source was replaced before reading: {path}")
                 for chunk in iter_chunks(source, buffer=buffer):
                     size += len(chunk)
-                    obj, body = record(DataContent(COMPRESSION_NONE, len(chunk), chunk))
-                    chunk_ids.append(obj.object_id)
-                    yield obj, body
+                    identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
+                    chunk_ids.append(identity[1])
+                    yield identity, content, record_size
                 after = os.fstat(source.fileno())
                 if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
                     raise ValueError(f"Backup source changed while reading: {path}")
@@ -165,16 +197,112 @@ class BackupOperations:
 
         while directories:
             yield finish_directory()
-        yield record(SnapshotRootContent({"backup_config": settings}, tuple(roots)))
+        yield identified(SnapshotRootContent({"backup_config": settings}, tuple(roots)))
+
+    @staticmethod
+    async def push(name: str, *, server: str | None) -> UUID:
+        """Upload a configured push backup set and return the committed snapshot ID."""
+        with locked_client_state(server, dev=False) as (_, state, _):
+            if state.repository_deleted:
+                raise ValueError("The repository is marked as deleted")
+            if state.mode != BackupMode.PUSH:
+                raise ValueError("The repository is not in push mode")
+            set_id = state.backup_sets.get(name)
+            if set_id is None or name in state.deleted_backup_sets:
+                raise ValueError(f"Unknown active backup set: {name}")
+            directory = find_config_dir()
+            if directory is None:
+                raise ValueError("No client configuration directory found")
+            set_file = backup_set_files(directory).get(name)
+            if set_file is None:
+                raise ValueError(f"No configuration for backup set: {name}")
+            command = ClientConnection.ssh_command_for_state(state, directory=directory, server=server)
+        encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
+        return await BackupOperations.upload_backup(set_file, set_id, encryption_key, client_id=state.client_id, key_id=state.default_key_id, server=state.fqdn or state.ip, command=command)
+
+    @staticmethod
+    async def upload_backup(set_file: Path, backup_set_id: UUID, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None, command: list[str] | None = None) -> UUID:
+        """Announce plaintext IDs, upload requested bodies and wait for the commit."""
+        from p8472backup.client.encryption import WriteSession, derive_id_key
+
+        settings = load_backup_set(set_file, server=server)
+        compression = COMPRESSION_ALGORITHMS[cast("dict[str, str]", settings["compression"])["algorithm"]]
+        retention = cast("dict[str, int]", settings.get("retention", {}))
+        prune = "".join(f"{count}{RETENTION_SUFFIXES[unit]}" for unit, count in retention.items() if count)
+        auto_cleanup = cast("dict[str, bool]", settings.get("cleanup", {})).get("auto-cleanup", False)
+        start = _backup_start(backup_set_id, prune, auto_cleanup)
+        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
+        session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+
+        def seal(identity: tuple[int, ObjectId], content: ArchiveContent) -> tuple[bytes, bytes]:
+            nonlocal session
+            try:
+                obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+            except OverflowError:
+                session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
+                obj, body = session.encrypt_content(content, id_key, compression=compression, identity=identity)
+            return obj.to_header(), body
+
+        window = min(backup_batch_window(set_file.parent), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
+        batch_budget = MAX_UPLOAD_BATCH_BYTES // window
+        pending: list[tuple[FrameHeader, dict[ObjectId, tuple[int, ArchiveContent]]]] = []
+        batch: dict[ObjectId, tuple[int, ArchiveContent]] = {}
+        buffered = batch_size = 0
+
+        async with ClientConnection.open(command) as connection:
+            await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+
+            async def upload_pending() -> None:
+                nonlocal buffered
+                # All announcement replies precede the replies to the upload frames.
+                requests = [await _read_missing_ids(connection, frame, group) for frame, group in pending]
+                for (_, group), missing in zip(pending, requests, strict=True):
+                    blocks: list[bytes] = []
+                    for object_id in missing:
+                        object_type, content = group[object_id]
+                        blocks.extend(seal((object_type, object_id), content))
+                    if blocks:
+                        await connection.request(Action.BACKUP, 0, payload=tuple(blocks), sub_action=BackupSubAction.UPLOAD_OBJECTS, timeout=60)
+                pending.clear()
+                buffered = batch_size
+
+            async def announce_batch() -> None:
+                nonlocal batch, batch_size
+                if batch:
+                    request = await connection.send_request(Action.BACKUP, payload=b"".join(batch), sub_action=BackupSubAction.ANNOUNCE_OBJECTS)
+                    pending.append((request, batch))
+                    batch, batch_size = {}, 0
+                    if len(pending) == window:
+                        await upload_pending()
+
+            with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key)) as contents:
+                for identity, content, size in contents:
+                    object_type, object_id = identity
+                    if object_type == TYPE_SNAPSHOT:
+                        await announce_batch()
+                        await upload_pending()
+                        receipt = await connection.request(Action.BACKUP, UUID_BYTES, payload=seal(identity, content), sub_action=BackupSubAction.FINISH, close_input=True, timeout=None)
+                        if len(receipt) != UUID_BYTES:
+                            raise ValueError("Invalid snapshot ID in backup completion response")
+                        return UUID(bytes=receipt)
+                    if object_id in batch:
+                        continue
+                    if batch and (len(batch) == MAX_ANNOUNCED_OBJECTS or batch_size + size > batch_budget):
+                        await announce_batch()
+                    if pending and buffered + size > MAX_UPLOAD_BATCH_BYTES:
+                        await upload_pending()
+                    batch[object_id] = (object_type, content)
+                    batch_size += size
+                    buffered += size
+                    await asyncio.sleep(0)
+        raise ValueError("Backup input ended before the final snapshot root")
 
     @staticmethod
     async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str] | None = None) -> AsyncGenerator[tuple[ObjectId, ...]]:
         """Start a backup connection and yield newly requested IDs for each batch."""
         if not id_key:
             raise ValueError("An object ID key is required")
-        start = dumps({"backup_set_id": str(backup_set_id), "prune": prune, "auto_cleanup": auto_cleanup}).encode("utf-8")
-        if len(start) > MAX_SET_REQUEST_BYTES:
-            raise ValueError("Backup start request exceeds the maximum size")
+        start = _backup_start(backup_set_id, prune, auto_cleanup)
         window = min(backup_batch_window(set_file.parent), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
         slots = asyncio.BoundedSemaphore(window)
         pending: asyncio.Queue[tuple[FrameHeader, bytes] | None] = asyncio.Queue()
@@ -204,11 +332,7 @@ class BackupOperations:
             try:
                 while (announcement := await pending.get()) is not None:
                     request, payload = announcement
-                    response = await connection.read_response(request, len(payload))
-                    missing_ids = read_object_ids(response)
-                    requested = set(missing_ids)
-                    if len(requested) != len(missing_ids) or not requested.issubset(read_object_ids(payload)):
-                        raise ValueError("Server requested invalid object IDs")
+                    missing_ids = await _read_missing_ids(connection, request, read_object_ids(payload))
                     slots.release()
                     yield missing_ids
                 await sender

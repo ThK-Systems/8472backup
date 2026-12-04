@@ -6,6 +6,8 @@ import re
 import sys
 import tomllib
 from base64 import b64encode
+from collections import Counter
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -15,16 +17,22 @@ from io import BytesIO
 from pathlib import Path
 from shutil import which
 from struct import pack
+from tempfile import TemporaryFile
+from typing import BinaryIO
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.archive.objects import TYPE_DATA, TYPE_SNAPSHOT, Object
-from p8472backup.client import connection, main as client_main, repository_operations, state as client_state
+from p8472backup.archive.compression import COMPRESSION_NONE
+from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
+from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
+from p8472backup.client import backup_operations as backup_client, connection, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.encryption import protect_key, unprotect_key
+from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
@@ -34,8 +42,11 @@ from p8472backup.server import main as server_main, metadata_recovery, trusted_t
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotService
+from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import open_unix_socket
+from p8472backup.storage.file.index import LocationIndex
 
 
 @pytest.fixture
@@ -161,6 +172,133 @@ def test_backup_sends_configured_window_before_first_reply(tmp_path: Path, conne
     asyncio.run(check())
 
 
+def test_backup_rejects_an_early_root_without_committing(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    key = bytes(32)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+    session = WriteSession(key, client_id=client_id, key_id=key_id)
+    id_key = derive_id_key(key, client_id=client_id, key_id=key_id)
+    data, _ = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"abc"), id_key)
+    root, body = session.encrypt_content(SnapshotRootContent({"backup_config": {}}), id_key)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
+            start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": False}).encode("utf-8")
+            await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+            assert await connector.request(Action.BACKUP, 32, payload=data.object_id, sub_action=BackupSubAction.ANNOUNCE_OBJECTS) == data.object_id
+            with pytest.raises(ValueError, match="Snapshot root arrived before all requested objects were received"):
+                await connector.request(Action.BACKUP, 16, payload=(root.to_header(), body), sub_action=BackupSubAction.FINISH, close_input=True)
+
+    asyncio.run(check())
+    assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
+
+
+def test_backup_disconnect_after_upload_leaves_an_unpublished_run(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    key = bytes(32)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+    session = WriteSession(key, client_id=client_id, key_id=key_id)
+    obj, body = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"abc"), derive_id_key(key, client_id=client_id, key_id=key_id))
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
+            start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": False}).encode("utf-8")
+            await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+            assert await connector.request(Action.BACKUP, 32, payload=obj.object_id, sub_action=BackupSubAction.ANNOUNCE_OBJECTS) == obj.object_id
+            assert await connector.request(Action.BACKUP, 0, payload=(obj.to_header(), body), sub_action=BackupSubAction.UPLOAD_OBJECTS, close_input=True) == b""
+
+    asyncio.run(check())
+    assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
+    assert len(list((repository.snapshots_root / str(set_id)).glob(".in-progress-*"))) == 1
+
+
+@pytest.mark.parametrize("truncated", (False, True))
+def test_backup_rejects_invalid_object_uploads(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, truncated: bool) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    key = bytes(32)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+    session = WriteSession(key, client_id=client_id, key_id=key_id)
+    obj, body = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"abc"), derive_id_key(key, client_id=client_id, key_id=key_id))
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
+            start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": False}).encode("utf-8")
+            await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+            if truncated:
+                assert await connector.request(Action.BACKUP, 32, payload=obj.object_id, sub_action=BackupSubAction.ANNOUNCE_OBJECTS) == obj.object_id
+            payload = (obj.to_header(), body[:-1] if truncated else body)
+            message = "Invalid backup object body length" if truncated else "Backup object was not requested"
+            with pytest.raises(ValueError, match=message):
+                await connector.request(Action.BACKUP, 0, payload=payload, sub_action=BackupSubAction.UPLOAD_OBJECTS)
+            await connector.finish(Action.BACKUP)
+
+    asyncio.run(check())
+    assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
+
+
+def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setattr(backup_client, "MAX_ANNOUNCED_OBJECTS", 1)
+    monkeypatch.setattr(backup_client, "MAX_UPLOAD_BATCH_BYTES", 1024)
+    monkeypatch.setattr(unix_socket, "MAX_UPLOAD_BATCH_BYTES", 1024)
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    source = tmp_path / "source"
+    source.mkdir()
+    for name in ("one", "two", "three"):
+        (source / name).write_bytes(name.encode())
+    (source / "large").write_bytes(b"abc" * 1024)
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    announced: set[FrameHeader] = set()
+    highest_in_flight = 0
+    send_request = ClientConnection.send_request
+    read_response = ClientConnection.read_response
+
+    async def track_send(self: ClientConnection, action: Action, *, payload: bytes | tuple[bytes, ...] = b"", sub_action: int = 0) -> FrameHeader:
+        nonlocal highest_in_flight
+        frame = await send_request(self, action, payload=payload, sub_action=sub_action)
+        if frame.sub_action == BackupSubAction.ANNOUNCE_OBJECTS:
+            announced.add(frame)
+            highest_in_flight = max(highest_in_flight, len(announced))
+        return frame
+
+    async def track_response(self: ClientConnection, request: FrameHeader, max_response: int, *, final: bool = False, timeout: float | None = 10) -> bytes:
+        payload = await read_response(self, request, max_response, final=final, timeout=timeout)
+        if request.sub_action == BackupSubAction.ANNOUNCE_OBJECTS:
+            announced.remove(request)
+        return payload
+
+    monkeypatch.setattr(ClientConnection, "send_request", track_send)
+    monkeypatch.setattr(ClientConnection, "read_response", track_response)
+
+    async def check() -> UUID:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, command=command)
+
+    with patch.object(unix_socket, "TemporaryFile", wraps=TemporaryFile) as temporary_file:
+        committed = asyncio.run(check())
+        temporary_file.assert_called_once()
+    assert highest_in_flight == 2 and not announced
+    assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
+
+
 @pytest.fixture
 def version_environment(tmp_path: Path, init_environment: dict[str, str]) -> dict[str, str]:
     state_root = Path(init_environment["TEST_STATE_ROOT"])
@@ -246,6 +384,149 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
                 await BackupOperations.unlock_key(state, set_id)
 
     asyncio.run(check())
+
+
+def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id = state.backup_sets["first"]
+    key_id = state.default_key_id
+    key = bytes(range(KEY_SIZE))
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, mode="push", backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    changed = source / "changed"
+    changed.write_bytes(b"first version")
+    (source / "stable").write_bytes(b"unchanged bytes")
+    set_file = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    set_file.write_text(
+        """[common]
+paths = ["../source"]
+[compression]
+algorithm = "none"
+[retention]
+days = 2
+[retention.server."backup.example.net"]
+months = 1
+[cleanup]
+auto-cleanup = false
+[cleanup.server."backup.example.net"]
+auto-cleanup = true
+""",
+        encoding="utf-8",
+    )
+    marker = repository.snapshots_root / str(set_id) / f".in-progress-{uuid4()}"
+    marker.touch()
+
+    uploaded: list[Object] = []
+    committed_ids: list[UUID] = []
+    receive_objects = unix_socket._receive_objects
+    reply = unix_socket._reply
+
+    def observe_objects(request: FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Iterator[tuple[Object, BinaryIO]]:
+        for obj, body in receive_objects(request, snapshot, read):
+            uploaded.append(obj)
+            yield obj, body
+
+    async def observe_reply(writer: asyncio.StreamWriter, request: FrameHeader, sub_action: int, payload: bytes) -> None:
+        if request.action == Action.BACKUP and sub_action == BackupSubAction.FINISH:
+            snapshot_id = UUID(bytes=payload)
+            registry = json.loads((repository.path / SNAPSHOT_REGISTRY_NAME).read_text(encoding="utf-8"))
+            assert registry["snapshots"][str(snapshot_id)] == str(set_id)
+            committed_ids.append(snapshot_id)
+        await reply(writer, request, sub_action, payload)
+
+    monkeypatch.setattr(unix_socket, "_receive_objects", observe_objects)
+    monkeypatch.setattr(unix_socket, "_reply", observe_reply)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert not marker.exists()
+            assert uploaded[-1].object_type == TYPE_SNAPSHOT
+            assert Counter(obj.object_type for obj in uploaded) == {TYPE_DATA: 2, TYPE_METADATA: 3, TYPE_SNAPSHOT: 1}
+            first_root = uploaded[-1].object_id
+            uploaded.clear()
+
+            clock.now.return_value += timedelta(seconds=1)
+            clock.bounds.return_value = (clock.now.return_value,) * 2
+            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert [(obj.object_type, obj.object_id) for obj in uploaded] == [(TYPE_SNAPSHOT, first_root)]
+            uploaded.clear()
+
+            clock.now.return_value += timedelta(seconds=1)
+            clock.bounds.return_value = (clock.now.return_value,) * 2
+            changed.write_bytes(b"second version")
+            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert uploaded[-1].object_type == TYPE_SNAPSHOT and uploaded[-1].object_id != first_root
+            assert Counter(obj.object_type for obj in uploaded) == {TYPE_DATA: 1, TYPE_METADATA: 2, TYPE_SNAPSHOT: 1}
+
+            assert len(set(committed_ids)) == 3
+            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first")
+            assert (status, stderr) == (0, b"")
+            assert f"## Backup set  first ({set_id})\n".encode() in stdout
+            assert all(str(snapshot_id).encode() in stdout for snapshot_id in committed_ids)
+
+            service = RepositoryService()
+            snapshots = SnapshotService()
+            first = snapshots.get_snapshot(repository, set_id, committed_ids[0])
+            latest = snapshots.get_snapshot(repository, set_id, committed_ids[-1])
+            expired_ids = first.object_catalog.object_ids - latest.object_catalog.object_ids
+            assert expired_ids and first.root_id in expired_ids
+            pack_directory = repository.packs_root / str(key_id)
+            original_packs = {path.name: path.stat().st_size for path in pack_directory.glob("*.pack")}
+            assert len(original_packs) == 2
+
+            assert facade.prune(state.client_id, set_id) == ()
+            with service.locked_repository(tmp_path, state.client_id) as (current, lock):
+                assert service.read_prune_rule(current, current.get_active_backup_set(set_id), lock) == "1M"
+                snapshots.compact(current, lock, threshold_percent=25)
+            assert {path.name: path.stat().st_size for path in pack_directory.glob("*.pack")} == original_packs
+
+            clock.now.return_value += timedelta(days=8)
+            clock.bounds.return_value = (clock.now.return_value,) * 2
+            assert set(facade.prune(state.client_id, set_id)) == set(committed_ids[:2])
+            with service.locked_repository(tmp_path, state.client_id) as (current, lock):
+                snapshots.compact(current, lock, threshold_percent=25)
+                with LocationIndex.load_from(current.index_directory / str(key_id), lock) as index:
+                    assert all(index.get(object_id) is None for object_id in expired_ids)
+                    assert all(index.get(object_id) is not None for object_id in latest.object_catalog.object_ids)
+            assert sum(path.stat().st_size for path in pack_directory.glob("*.pack")) < sum(original_packs.values())
+            facade.check(state.client_id)
+
+            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first")
+            assert (status, stderr) == (0, b"")
+            assert str(latest.snapshot_id).encode() in stdout
+            assert all(str(snapshot_id).encode() not in stdout for snapshot_id in committed_ids[:2])
+
+    asyncio.run(check())
+
+    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
+    with facade.restore(state.client_id, set_id, committed_ids[-1]) as reader:
+
+        def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
+            data = BytesIO()
+            obj = reader.read_object(object_id, data)
+            return decrypt_content(key, id_key, obj, data.getvalue(), client_id=state.client_id, key_id=key_id, expected_id=object_id, expected_type=object_type)
+
+        root = read(reader.root_id, TYPE_SNAPSHOT)
+        assert isinstance(root, SnapshotRootContent)
+        (directory_id,) = root.metadata_ids
+        directory = read(directory_id, TYPE_METADATA)
+        assert isinstance(directory, MetaContent)
+        for name, expected in ((b"changed", b"second version"), (b"stable", b"unchanged bytes")):
+            entry = read(directory.children[name], TYPE_METADATA)
+            assert isinstance(entry, MetaContent)
+            (chunk_id,) = entry.chunk_ids
+            chunk = read(chunk_id, TYPE_DATA)
+            assert isinstance(chunk, DataContent) and chunk.data == expected
 
 
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:

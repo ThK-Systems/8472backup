@@ -17,6 +17,7 @@ from p8472backup.common.log import Log
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
 _DEFAULT_COMPRESSION = "zstd"
+RETENTION_SUFFIXES = {"hours": "h", "days": "d", "weeks": "w", "months": "M", "quarters": "q", "years": "y"}
 
 
 def find_config_dir() -> Path | None:
@@ -227,7 +228,7 @@ def _validate_section(name: str, table: object) -> None:
             raise ValueError("compression.algorithm must be none, lz4, or zstd")
     else:
         for unit, count in table.items():
-            if unit not in ("hours", "days", "weeks", "months", "quarters", "years"):
+            if unit not in RETENTION_SUFFIXES:
                 raise ValueError(f"Unknown retention unit: {unit}")
             if type(count) is not int or count < 0:
                 raise ValueError(f"Retention {unit} must be a non-negative integer")

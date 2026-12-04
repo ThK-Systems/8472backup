@@ -15,6 +15,9 @@ from p8472backup.client.state import ClientState
 from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
 
 
+_WRITE_BLOCK_SIZE = 64 * 1024
+
+
 class ClientConnection:
     """Send requests to the connector over SSH or in local development mode."""
 
@@ -25,6 +28,7 @@ class ClientConnection:
         self._reader = process.stdout
         self._writer = process.stdin
         self._next_request_id = randbits(32)
+        self._write_lock = asyncio.Lock()
 
     @staticmethod
     def ssh_command_for_state(state: ClientState, *, directory: Path | None = None, server: str | None = None) -> list[str]:
@@ -59,31 +63,39 @@ class ClientConnection:
                     process.kill()
                 await process.communicate()
 
-    async def request(self, action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, close_input: bool = False) -> bytes:
+    async def request(self, action: Action, max_response: int, *, payload: bytes | tuple[bytes, ...] = b"", sub_action: int = NO_SUB_ACTION, close_input: bool = False, timeout: float | None = 10) -> bytes:
         """Send a frame and read its matching reply on this connection."""
-        async with asyncio.timeout(10):
-            try:
-                request = await self.send_request(action, payload=payload, sub_action=sub_action)
-            except ConnectionError:
-                await self._check_connector_failure()
-                raise
-            if close_input:
-                self._writer.close()
-            return await self.read_response(request, max_response, final=close_input)
+        try:
+            request = await self.send_request(action, payload=payload, sub_action=sub_action)
+        except ConnectionError:
+            await self._check_connector_failure()
+            raise
+        if close_input:
+            self._writer.close()
+        return await self.read_response(request, max_response, final=close_input, timeout=timeout)
 
-    async def send_request(self, action: Action, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION) -> FrameHeader:
+    async def send_request(self, action: Action, *, payload: bytes | tuple[bytes, ...] = b"", sub_action: int = NO_SUB_ACTION) -> FrameHeader:
         """Send one complete frame and return its header for reply validation."""
-        request = FrameHeader(PROTOCOL_VERSION, action, sub_action, self._next_request_id, len(payload))
-        self._next_request_id = (self._next_request_id + 1) & 0xFFFFFFFF
-        async with asyncio.timeout(10):
-            self._writer.write(request.to_bytes() + payload)
-            await self._writer.drain()
+        blocks = (payload,) if isinstance(payload, bytes) else payload
+        async with self._write_lock:
+            request = FrameHeader(PROTOCOL_VERSION, action, sub_action, self._next_request_id, sum(map(len, blocks)))
+            self._next_request_id = (self._next_request_id + 1) & 0xFFFFFFFF
+            self._writer.write(request.to_bytes())
+            for block in blocks:
+                with memoryview(block) as view:
+                    for offset in range(0, len(block), _WRITE_BLOCK_SIZE):
+                        self._writer.write(view[offset : offset + _WRITE_BLOCK_SIZE])
+                        if self._writer.transport.get_write_buffer_size() >= _WRITE_BLOCK_SIZE:
+                            async with asyncio.timeout(10):
+                                await self._writer.drain()
+            async with asyncio.timeout(10):
+                await self._writer.drain()
         return request
 
-    async def read_response(self, request: FrameHeader, max_response: int, *, final: bool = False) -> bytes:
+    async def read_response(self, request: FrameHeader, max_response: int, *, final: bool = False, timeout: float | None = 10) -> bytes:
         """Read and validate the reply to the oldest outstanding request."""
         action = Action(request.action)
-        async with asyncio.timeout(10):
+        async with asyncio.timeout(timeout):
             try:
                 response = await FrameHeader.read_from(self._reader)
                 failed_request = response.sub_action == ERROR_SUB_ACTION
@@ -108,8 +120,9 @@ class ClientConnection:
     async def _check_connector_failure(self) -> None:
         """Let a failed connector report its own diagnostic on stderr."""
         self._writer.close()
-        if await self._process.wait() != 0:
-            raise SystemExit(1) from None
+        async with asyncio.timeout(10):
+            if await self._process.wait() != 0:
+                raise SystemExit(1) from None
 
     async def finish(self, action: Action) -> None:
         """End the input stream and check the connector's exit."""

@@ -13,16 +13,13 @@ from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from p8472backup.archive.compression import COMPRESSION_NONE
-from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.datacontent import DATA_CONTENT_HEADER_SIZE, DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, OBJECT_NONCE_SIZE, SESSION_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.protocol.protected_key import KEY_SIZE, NONCE_SIZE, SALT_SIZE, ProtectedKey
 
 
-_SESSION_ID_SIZE = 24
-_TAG_SIZE = 16
-_ENCRYPTION_OVERHEAD = _SESSION_ID_SIZE + NONCE_SIZE + _TAG_SIZE
 _AES_BLOCK_SIZE = 16
 _MAX_SESSION_OBJECTS = 2**24
 _MAX_SESSION_BLOCKS = 2**32
@@ -68,19 +65,20 @@ def derive_id_key(encryption_key: bytes, *, client_id: UUID, key_id: UUID) -> by
     return HKDF(algorithm=SHA256(), length=KEY_SIZE, salt=key_id.bytes, info=_ID_CONTEXT + client_id.bytes).derive(encryption_key)
 
 
-def _identify(id_key: bytes, content: ArchiveContent) -> tuple[int, ObjectId]:
+def identify_archive_content(id_key: bytes, content: ArchiveContent) -> tuple[int, ObjectId, int]:
+    """Return the type, stable ID and uncompressed plaintext size of content."""
     if isinstance(content, DataContent):
-        return TYPE_DATA, identify_content(id_key, TYPE_DATA, content.data)
+        return TYPE_DATA, identify_content(id_key, TYPE_DATA, content.data), DATA_CONTENT_HEADER_SIZE + len(content.data) + len(content.padding)
     object_type = TYPE_METADATA if isinstance(content, MetaContent) else TYPE_SNAPSHOT
     canonical = replace(content, padding=b"").to_plaintext()
-    return object_type, identify_content(id_key, object_type, canonical)
+    return object_type, identify_content(id_key, object_type, canonical), len(canonical) + len(content.padding)
 
 
 def _session_cipher(encryption_key: bytes, session_id: bytes, scope: bytes) -> AESGCM:
     """Derive a session key in the selected client and key domain."""
     if len(encryption_key) != KEY_SIZE:
         raise ValueError("Encryption key must contain 32 bytes")
-    if len(session_id) != _SESSION_ID_SIZE:
+    if len(session_id) != SESSION_ID_SIZE:
         raise ValueError("Session ID must contain 24 bytes")
     key = HKDF(algorithm=SHA256(), length=KEY_SIZE, salt=session_id, info=_SESSION_CONTEXT + scope).derive(encryption_key)
     return AESGCM(key)
@@ -90,7 +88,7 @@ class WriteSession:
     """Own one session key, its nonce counter, and its usage limits."""
 
     def __init__(self, encryption_key: bytes, *, client_id: UUID, key_id: UUID) -> None:
-        self._session_id = token_bytes(_SESSION_ID_SIZE)
+        self._session_id = token_bytes(SESSION_ID_SIZE)
         self._scope = client_id.bytes + key_id.bytes
         self._cipher = _session_cipher(encryption_key, self._session_id, self._scope)
         self._next_nonce = 0
@@ -102,14 +100,17 @@ class WriteSession:
         """Return the public identifier needed to derive this session's key."""
         return self._session_id
 
-    def encrypt_content(self, content: ArchiveContent, id_key: bytes, *, compression: int = COMPRESSION_NONE) -> tuple[Object, bytes]:
+    def encrypt_content(self, content: ArchiveContent, id_key: bytes, *, compression: int = COMPRESSION_NONE, identity: tuple[int, ObjectId] | None = None) -> tuple[Object, bytes]:
         """Identify the content, build its final header, and seal the stored body."""
-        object_type, object_id = _identify(id_key, content)
+        if identity is None:
+            object_type, object_id, _ = identify_archive_content(id_key, content)
+        else:
+            object_type, object_id = identity
         if isinstance(content, DataContent):
             plaintext = replace(content, compression=compression).to_plaintext()
         else:
             plaintext = content.to_plaintext(compression)
-        header = Object(object_type, object_id, len(plaintext) + _ENCRYPTION_OVERHEAD)
+        header = Object(object_type, object_id, len(plaintext) + ENCRYPTED_BODY_OVERHEAD)
         nonce, ciphertext = self.encrypt(header, plaintext)
         return header, b"".join((self.session_id, nonce, ciphertext))
 
@@ -123,7 +124,7 @@ class WriteSession:
         with self._lock:
             if self._next_nonce >= _MAX_SESSION_OBJECTS or self._used_blocks + blocks > _MAX_SESSION_BLOCKS:
                 raise OverflowError("Encryption session usage limit reached")
-            nonce = self._next_nonce.to_bytes(NONCE_SIZE, "big")
+            nonce = self._next_nonce.to_bytes(OBJECT_NONCE_SIZE, "big")
             self._next_nonce += 1
             self._used_blocks += blocks
             return nonce, self._cipher.encrypt(nonce, plaintext, aad)
@@ -131,7 +132,7 @@ class WriteSession:
 
 def decrypt_object(encryption_key: bytes, header: Object, ciphertext: bytes, *, client_id: UUID, key_id: UUID, session_id: bytes, nonce: bytes) -> bytes:
     """Derive the original session key and verify the object before returning its body."""
-    if len(nonce) != NONCE_SIZE:
+    if len(nonce) != OBJECT_NONCE_SIZE:
         raise ValueError("Nonce must contain 12 bytes")
     scope = client_id.bytes + key_id.bytes
     cipher = _session_cipher(encryption_key, session_id, scope)
@@ -144,12 +145,12 @@ def decrypt_content(encryption_key: bytes, id_key: bytes, header: Object, body: 
         raise ValueError("Unexpected object ID")
     if header.object_type != expected_type:
         raise ValueError("Unexpected object type")
-    if len(body) != header.length or len(body) < _ENCRYPTION_OVERHEAD:
+    if len(body) != header.length or len(body) < ENCRYPTED_BODY_OVERHEAD:
         raise ValueError("Invalid encrypted object body length")
 
-    nonce_end = _SESSION_ID_SIZE + NONCE_SIZE
+    nonce_end = SESSION_ID_SIZE + OBJECT_NONCE_SIZE
     try:
-        plaintext = decrypt_object(encryption_key, header, body[nonce_end:], client_id=client_id, key_id=key_id, session_id=body[:_SESSION_ID_SIZE], nonce=body[_SESSION_ID_SIZE:nonce_end])
+        plaintext = decrypt_object(encryption_key, header, body[nonce_end:], client_id=client_id, key_id=key_id, session_id=body[:SESSION_ID_SIZE], nonce=body[SESSION_ID_SIZE:nonce_end])
     except InvalidTag as error:
         raise ValueError("Object authentication failed") from error
 
@@ -160,6 +161,6 @@ def decrypt_content(encryption_key: bytes, id_key: bytes, header: Object, body: 
         content = MetaContent.from_plaintext(plaintext)
     else:
         content = SnapshotRootContent.from_plaintext(plaintext)
-    if not compare_digest(_identify(id_key, content)[1], expected_id):
+    if not compare_digest(identify_archive_content(id_key, content)[1], expected_id):
         raise ValueError("Object content does not match its ID")
     return content

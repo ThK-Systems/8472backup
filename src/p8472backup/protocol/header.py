@@ -51,6 +51,8 @@ class BackupSubAction(IntEnum):
 
     START = 1
     ANNOUNCE_OBJECTS = 2
+    UPLOAD_OBJECTS = 4
+    FINISH = 5
 
 
 @dataclass(frozen=True)

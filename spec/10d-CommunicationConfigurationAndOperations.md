@@ -89,15 +89,20 @@ On the local Unix socket, an authenticated connector prefixes the request with a
 - Verify SSH peer identity; do not disable host-key checking as a convenience default.
 - Specify reconnect, abort, duplicate request, and commit acknowledgement behaviour.
 
-For a remote backup, the full exchange within one façade `backup()` call uses a single bidirectional SSH session. Each protocol message has a type and a payload length.
+`8472backup backup <name> [--server <fqdn-or-ip>]` opens a push backup for the registered set. The client retrieves the protected key before opening the write connection. All frames from `START` through commit use one SSH connection and action `8` (`BACKUP`). The connector relays the frames unchanged to the server socket. The server holds the repository lock for one façade `backup()` call.
 
-1. The client announces a block of object IDs for the backup set.
-2. The server checks the set's key-domain location index and replies with the missing IDs. Both the existing and missing IDs are part of the snapshot membership.
-3. The client sends the requested objects. After satisfying the outstanding requests, it sends the complete snapshot root as the final object, even if the root ID is already indexed. Chapter 11 defines publication and acknowledgement.
+| Sub-action | Request payload | Success reply |
+| --- | --- | --- |
+| `1` (`START`) | UTF-8 JSON with `backup_set_id`, `prune`, and `auto_cleanup`, up to 4096 bytes | Empty, after the server admits the run |
+| `2` (`ANNOUNCE_OBJECTS`) | 1 to 1024 concatenated 32-byte object IDs | Concatenated IDs that the server requests for this run |
+| `4` (`UPLOAD_OBJECTS`) | One or more requested encrypted data or metadata records, each with its complete object header and body | Empty, after accepting the batch |
+| `5` (`FINISH`) | One complete encrypted snapshot root record, even when its ID is already indexed | 16-byte binary UUID of the committed snapshot |
 
-To support pipelining, an object-ID query carries a request ID that the server echoes in its reply. Request IDs are unique among outstanding queries within the session. Several ID blocks can be outstanding on the same channel. Bound the number of outstanding queries and the bytes buffered for them.
+Both existing and requested IDs join the snapshot membership. Each requested non-root record is sent once. The server requires all requested records before accepting the final snapshot root. An error reply uses sub-action `3` with a bounded UTF-8 message and the matching request ID. A broken connection before the complete root leaves the run unpublished, subject to the cleanup policy in chapter 11. An interrupted or missing completion reply can be checked against the list of published snapshots.
 
-OPEN: framing for follow-up actions and error responses, structured payload serialization, pipelining limits and detailed sequencing, session admission, authenticated identity mapping, and detailed gateway/socket protocol.
+The client uses pipelined groups of ID announcements and reads their replies in order before uploading the requested bodies. It charges pending plaintext by the uncompressed record length and caps each group at 32 MiB, allowing one larger record on its own. An upload frame can carry at most 32 MiB of records or a single larger record up to the object size limit. The server reads one body at a time in bounded blocks and uses a temporary file for bodies larger than the in-memory limit.
+
+OPEN: pull transport, capability negotiation and backup-run admission across repositories.
 
 ### 13.5 Push/pull boundary and common backup sessions
 
@@ -169,7 +174,7 @@ Switch the server's SSH authentication key to a post-quantum signature key once 
 
 The client uses `client.toml` in the selected configuration directory for SSH connection settings. The default `[ssh]` table can specify `config`, the path passed to `ssh -F`. Relative paths are resolved from the client configuration directory. The table `[ssh.server."<fqdn-or-ip>"]` replaces the default for that server. An empty table selects the managed key pair. The `init` command records the SSH choice for the server when it differs from the effective setting. Subsequent SSH commands such as `set-mode` use that choice. The client continues to use the saved server IP address and strict host key verification. With `--dev`, commands use the local connector.
 
-The optional `client.toml` setting `[backup].max_in_flight_batches` limits the number of outstanding backup object ID announcements. It is a positive integer with a default of 2. A value of 1 waits for each reply before sending another batch. The client also bounds the total payload size reserved for pending announcements.
+The optional `client.toml` setting `[backup].max_in_flight_batches` limits the number of outstanding backup object ID announcements. It is a positive integer with a default of 2. A value of 1 waits for each reply before sending another batch. The upload byte budget can further reduce the number of outstanding batches.
 
 Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
 
@@ -186,7 +191,7 @@ The backup-set setting `[compression].algorithm` accepts `none`, `lz4`, or `zstd
 - An invalid description fails the run and cannot become an empty/default deletion policy.
 - The client's state for each server holds the backup mode shared by all sets on that server.
 
-The supported retention rules and their calendar semantics are defined in chapter 12. OPEN: file locations, the TOML schema, and the scheduling configuration location.
+The supported retention rules and their calendar semantics are defined in chapter 12. The client sends positive counts from the effective `[retention]` table as a compact prune rule, for example `days = 2` and `months = 1` become `2d1M`. It sends the effective `[cleanup].auto-cleanup` Boolean at backup start. Additional TOML settings and scheduling remain open.
 
 The server does not need a separate readable copy of the complete backup description. The pre-run exchange exposes only required operational fields; source paths and exclusions are evaluated locally and retained in the client-encrypted snapshot description. The exact operational field schema remains OPEN.
 

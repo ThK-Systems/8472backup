@@ -14,7 +14,7 @@ Support the per-set `auto-cleanup` setting, default `false`, and send it with th
 
 ## 3. CLI and SSH
 
-Provide commands for setup, backup, listing, restore, mounting, and changing the backup mode. In push mode, the client starts SSH to the server. In pull mode, the server invokes the restricted client command over SSH. Use the same client backup workflow in both modes. Provide clear exit codes and useful diagnostics for automation.
+The `backup` command starts SSH to the server for a registered push set. Connect scheduled pull mode by invoking the restricted source command over SSH and using the same backup workflow. Provide CLI commands for restore and mounting, with clear exit codes and useful diagnostics for automation.
 
 Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
 
@@ -30,7 +30,7 @@ Apply the client FastCDC chunker to each source file. Use the agreed initial siz
 
 ## 6. Object IDs and deduplication
 
-The client derives a stable HMAC-SHA-256 identifier key and computes type-specific 32-byte IDs for the object iterator and existing data-chunk announcements. Connect the complete snapshot to batched existence queries and transfer requests, and report reused IDs as part of snapshot membership.
+The client uses stable type-specific HMAC-SHA-256 IDs for batched existence queries. It uploads requested data and metadata records and the final snapshot root. The server collects reused and newly written IDs in the snapshot catalogue.
 
 ## 7. Compression
 
@@ -46,7 +46,7 @@ The client object iterator captures filesystem attributes, writes directory obje
 
 ## 10. Backup completion
 
-Transfer objects with bounded buffers and send the complete snapshot root as the final object. Report success once the server acknowledges the durable commit. Define how the client can query the run's outcome if it loses the acknowledgement.
+Push sends the complete snapshot root as the final object and waits for the committed snapshot UUID. A client can list published snapshots after losing the acknowledgement. An exact lookup by a previously assigned run identity remains open.
 
 ## 11. Snapshot selection and direct restore
 

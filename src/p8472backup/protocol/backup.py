@@ -1,10 +1,11 @@
-"""Encode object ID batches as concatenated fixed-width IDs."""
+"""Define framing limits and decode fixed-width backup object IDs."""
 
 from p8472backup.archive.objects import OBJECT_ID_SIZE, ObjectId
 
 
 MAX_ANNOUNCED_OBJECTS = 1024
 MAX_ANNOUNCEMENT_BYTES = MAX_ANNOUNCED_OBJECTS * OBJECT_ID_SIZE
+MAX_UPLOAD_BATCH_BYTES = 32 * 1024**2
 
 
 def read_object_ids(payload: bytes) -> tuple[ObjectId, ...]:
