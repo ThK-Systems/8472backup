@@ -77,7 +77,7 @@ python_functions = ["test_*"]
 pythonpath = ["src"]
 
 [build-system]
-requires = ["setuptools>=82.0.1", "setuptools-scm>=10.3.4", "Cython>=3.2"]
+requires = ["setuptools>=82.0.1", "setuptools-scm>=9.2.2", "Cython>=3.2"]
 build-backend = "setuptools.build_meta"
 
 [[tool.setuptools.ext-modules]]
