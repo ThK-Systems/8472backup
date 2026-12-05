@@ -4,8 +4,8 @@ state_directory = "/var/lib/8472backup"
 target_pack_size_bytes = 50_000_000
 
 [socket]
-# Example for a service running as UID 1000.
-socket_path = "/run/user/1000/8472backup.sock"
+# The sample systemd unit creates this socket's parent directory.
+socket_path = "/run/8472backup/8472backup.sock"
 
 [protection]
 minimum_protection = "7d"

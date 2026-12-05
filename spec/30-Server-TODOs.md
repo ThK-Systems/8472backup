@@ -4,7 +4,7 @@ See the [project specification](10-8472backup-Spec.md) and the [client backlog](
 
 ## 1. Server configuration and integration
 
-Add the systemd unit with journal integration and deployment version stamping with the full Git commit ID. Optional server TOML configuration is implemented. See the [configuration roadmap](70-ConfigurationRoadmap.md#server-configuration).
+Package the [sample systemd unit](../samples/8472backupd.service) with journal integration and its optional [strict drop-in](../samples/8472backupd.service.d/10-strict.conf). Add deployment version stamping with the full Git commit ID. Optional server TOML configuration is implemented. See the [configuration roadmap](70-ConfigurationRoadmap.md#server-configuration).
 
 ## 2. Scheduling and resource limits
 
