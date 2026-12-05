@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
 DEFAULT_SOCKET_PATH = Path("/run/user") / str(os.geteuid()) / "8472backup.sock"
 _OBJECT_IO_BLOCK_SIZE = 64 * 1024
+_SNAPSHOT_IO_BLOCK_SIZE = 256 * 1024
 
 
 @asynccontextmanager
@@ -417,12 +418,33 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         snapshot_id = UUID(bytes=selection[header.UUID_BYTES :])
         loop = asyncio.get_running_loop()
 
-        async def send(data: bytes) -> None:
+        async def send(data: bytes, first_block: bytes = b"") -> None:
             writer.write(data)
-            await asyncio.wait_for(writer.drain(), 60)
+            if first_block:
+                writer.write(first_block)
+            async with asyncio.timeout(60):
+                await writer.drain()
+
+        async def read_request() -> bytes | None:
+            nonlocal current
+            async with asyncio.timeout(60):
+                try:
+                    current = await header.FrameHeader.read_from(reader)
+                except asyncio.IncompleteReadError as error:
+                    if error.partial:
+                        raise
+                    return None
+                if (current.protocol_version, current.action) != (header.PROTOCOL_VERSION, request.action):
+                    raise ValueError(f"Invalid {operation.lower()} object request")
+                if checking and current.sub_action == header.CheckSubAction.CONTAINS:
+                    if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
+                        raise ValueError("Invalid check object ID batch length")
+                elif (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
+                    raise ValueError(f"Invalid {operation.lower()} object request")
+                return await reader.readexactly(current.payload_length)
 
         def serve() -> None:
-            nonlocal current, streaming
+            nonlocal streaming
             match request.action:
                 case header.Action.RESTORE:
                     open_snapshot = facade.restore
@@ -433,34 +455,29 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
             with open_snapshot(client_id, set_id, snapshot_id) as snapshot:
                 response = replace(request, payload_length=OBJECT_ID_SIZE)
                 asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
-                while True:
-                    try:
-                        current = asyncio.run_coroutine_threadsafe(asyncio.wait_for(header.FrameHeader.read_from(reader), 60), loop).result()
-                    except asyncio.IncompleteReadError as error:
-                        if error.partial:
-                            raise
-                        return
-                    if (current.protocol_version, current.action) != (header.PROTOCOL_VERSION, request.action):
-                        raise ValueError(f"Invalid {operation.lower()} object request")
-                    if checking and current.sub_action == header.CheckSubAction.CONTAINS:
-                        if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
-                            raise ValueError("Invalid check object ID batch length")
-                        ids = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(current.payload_length), 60), loop).result()
-                        presence = bytes(snapshot.contains_object(object_id) for object_id in read_object_ids(ids))
+                while (payload := asyncio.run_coroutine_threadsafe(read_request(), loop).result()) is not None:
+                    if current.sub_action == header.CheckSubAction.CONTAINS:
+                        presence = bytes(snapshot.contains_object(object_id) for object_id in read_object_ids(payload))
                         response = replace(current, payload_length=len(presence))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
                         continue
-                    if (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
-                        raise ValueError(f"Invalid {operation.lower()} object request")
-                    object_id = asyncio.run_coroutine_threadsafe(asyncio.wait_for(reader.readexactly(OBJECT_ID_SIZE), 60), loop).result()
-                    with TemporaryFile() as body:
-                        obj = snapshot.read_object(object_id, body)
-                        body.seek(0)
+                    with snapshot.open_object(payload) as (obj, body):
+                        # The read block and the transport buffer fit in the reserved I/O workspace.
+                        count = min(obj.length, _SNAPSHOT_IO_BLOCK_SIZE)
+                        block = body.read(count)
+                        if len(block) != count:
+                            raise ValueError("Truncated object body")
                         response = replace(current, payload_length=HEADER_SIZE + obj.length)
                         streaming = True
-                        asyncio.run_coroutine_threadsafe(send(response.to_bytes() + obj.to_header()), loop).result()
-                        while block := body.read(_OBJECT_IO_BLOCK_SIZE):
+                        asyncio.run_coroutine_threadsafe(send(response.to_bytes() + obj.to_header(), block), loop).result()
+                        remaining = obj.length - count
+                        while remaining:
+                            count = min(remaining, _SNAPSHOT_IO_BLOCK_SIZE)
+                            block = body.read(count)
+                            if len(block) != count:
+                                raise ValueError("Truncated object body")
                             asyncio.run_coroutine_threadsafe(send(block), loop).result()
+                            remaining -= count
                         streaming = False
 
         await asyncio.to_thread(serve)

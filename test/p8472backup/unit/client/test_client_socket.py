@@ -8,7 +8,7 @@ import tomllib
 from base64 import b64encode
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -248,7 +248,8 @@ def test_backup_rejects_invalid_object_uploads(tmp_path: Path, connector_environ
     assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
 
 
-def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("max_rss", "expected_window"), ((None, 2), (1, 1)))
+def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, max_rss: int | None, expected_window: int) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     monkeypatch.setattr(backup_client, "MAX_ANNOUNCED_OBJECTS", 1)
     monkeypatch.setattr(backup_client, "MAX_UPLOAD_BATCH_BYTES", 1024)
@@ -268,6 +269,8 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
     (source / "large").write_bytes(b"abc" * 1024)
     set_file = tmp_path / "set.toml"
     set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
+    if max_rss is not None:
+        (tmp_path / "client.toml").write_text(f"[common]\nmax_rss = {max_rss}\n", encoding="utf-8")
     command = [str(tmp_path / "8472backup-connector"), str(client_id)]
 
     announced: set[FrameHeader] = set()
@@ -299,7 +302,7 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
     with patch.object(unix_socket, "TemporaryFile", wraps=TemporaryFile) as temporary_file:
         committed = asyncio.run(check())
         temporary_file.assert_called_once()
-    assert highest_in_flight == 2 and not announced
+    assert highest_in_flight == expected_window and not announced
     assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
 
 
@@ -730,6 +733,9 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     nested.mkdir(parents=True)
     report, skipped = nested / "report.txt", nested / "skip.tmp"
     report.write_bytes(b"archived report")
+    large = nested / "large.bin"
+    large_data = bytes(range(256)) * (33 * 1024**2 // 256)
+    large.write_bytes(large_data)
     skipped.write_bytes(b"excluded by the archived rules")
     notes.write_bytes(b"archived notes")
 
@@ -750,15 +756,19 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             docs.rename(tmp_path / "offline-docs")
             notes.rename(tmp_path / "offline-notes")
 
-            assert await _run_client(version_environment, "recover", str(docs), cwd=recovered) == (0, b"", b"")
+            with patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")):
+                assert await _run_client(version_environment, "recover", str(docs), cwd=recovered) == (0, b"", b"")
             assert (recovered / report_path).read_bytes() == b"archived report"
+            assert (recovered / large.relative_to("/")).read_bytes() == large_data
             assert not (recovered / skipped_path).exists()
             assert not (recovered / notes_path).exists()
             assert await _run_client(version_environment, "recover", str(notes), cwd=recovered) == (0, b"", b"")
             assert (recovered / notes_path).read_bytes() == b"archived notes"
 
+            (config_directory / "client.toml").write_text("[common]\nmax_rss = 1\n", encoding="utf-8")
             assert await _run_client(version_environment, "restore", "--set", "first", cwd=restored) == (0, b"", b"")
             assert (restored / report_path).read_bytes() == b"archived report"
+            assert (restored / large.relative_to("/")).read_bytes() == large_data
             assert (restored / notes_path).read_bytes() == b"archived notes"
             assert not (restored / skipped_path).exists()
             assert not (restored / local.relative_to("/")).exists()
@@ -780,6 +790,22 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert await _run_client(version_environment, "restore", "--force", "--server", "192.0.2.42", cwd=restored) == (0, b"", b"")
             assert (restored / notes_path).read_bytes() == b"archived notes"
             assert extra.read_bytes() == b"unrelated file"
+
+            open_object = SnapshotReader.open_object
+
+            @contextmanager
+            def truncated(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+                with open_object(reader, object_id) as (obj, body):
+                    if obj.object_type == TYPE_DATA and obj.length > unix_socket._SNAPSHOT_IO_BLOCK_SIZE:
+                        yield obj, BytesIO(body.read(unix_socket._SNAPSHOT_IO_BLOCK_SIZE))
+                    else:
+                        yield obj, body
+
+            (restored / large.relative_to("/")).write_bytes(b"local contents")
+            with patch.object(SnapshotReader, "open_object", truncated):
+                status, _, stderr = await _run_client(version_environment, "recover", str(docs), "--force", cwd=restored)
+            assert status == 1 and b"Recover failed" in stderr
+            assert (restored / large.relative_to("/")).read_bytes() == b"local contents"
 
     asyncio.run(check())
 
@@ -1004,7 +1030,7 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
 
     async def verify() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            with patch.object(SnapshotReader, "read_object", autospec=True, side_effect=SnapshotReader.read_object) as read:
+            with patch.object(SnapshotReader, "open_object", autospec=True, side_effect=SnapshotReader.open_object) as read:
                 assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"")
                 read.assert_not_called()
                 normal = await _run_client(version_environment, "check")

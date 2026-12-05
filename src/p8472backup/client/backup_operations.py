@@ -20,7 +20,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, find_config_dir, load_backup_set, read_client_config
+from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
@@ -311,10 +311,12 @@ class BackupOperations:
         batch_window: int | None = None,
     ) -> UUID:
         """Announce plaintext IDs, upload requested bodies and wait for the commit."""
+        from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
+        client_config = read_client_config(set_file.with_name("client.toml"))
         if settings is None:
-            settings = load_backup_set(set_file, server=server)
+            settings = load_backup_set(set_file, server=server, client_config=client_config)
         compression_settings = cast("dict[str, object]", settings["compression"])
         compression = COMPRESSION_ALGORITHMS[cast("str", compression_settings["algorithm"])]
         pad = cast("bool", compression_settings.get("padding", False))
@@ -335,9 +337,12 @@ class BackupOperations:
             return obj.to_header(), body
 
         if batch_window is None:
-            batch_window = backup_batch_window(set_file.parent)
+            batch_window = backup_batch_window(set_file.parent, client_config=client_config)
         window = min(batch_window, _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
-        batch_budget = MAX_UPLOAD_BATCH_BYTES // window
+        headroom = client_rss_headroom(set_file.parent, client_config=client_config)
+        # Leave room for the chunker buffer and for compression and encryption copies.
+        buffer_budget = max(1, min(MAX_UPLOAD_BATCH_BYTES, (headroom - MAX_CHUNK_SIZE) // 3))
+        batch_budget = buffer_budget // window
         pending: list[tuple[FrameHeader, dict[ObjectId, tuple[int, ArchiveContent]]]] = []
         batch: dict[ObjectId, tuple[int, ArchiveContent]] = {}
         buffered = batch_size = 0
@@ -384,7 +389,7 @@ class BackupOperations:
                         size = HEADER_SIZE + padme_size(size - HEADER_SIZE)
                     if batch and (len(batch) == MAX_ANNOUNCED_OBJECTS or batch_size + size > batch_budget):
                         await announce_batch()
-                    if pending and buffered + size > MAX_UPLOAD_BATCH_BYTES:
+                    if pending and buffered + size > buffer_budget:
                         await upload_pending()
                     batch[object_id] = (object_type, content)
                     batch_size += size

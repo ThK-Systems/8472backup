@@ -16,6 +16,7 @@ from p8472backup.common.log import Log
 
 _SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
+_DEFAULT_MAX_RSS_MIB = 128
 _DEFAULT_COMPRESSION = "zstd"
 _BACKUP_DEFAULTS = ("common", "exclusions", "cleanup", "retention", "compression")
 _SCRIPT_PHASES = ("before-backup", "after-backup", "on-error")
@@ -59,6 +60,19 @@ def backup_batch_window(directory: Path, *, client_config: dict[str, dict[str, o
         client_config = read_client_config(directory / "client.toml")
     settings = client_config.get("backup", {})
     return cast("int", settings.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES))
+
+
+def client_rss_headroom(directory: Path | None, *, client_config: dict[str, dict[str, object]] | None = None) -> int:
+    """Estimate how many bytes the client can buffer within its RSS target."""
+    if client_config is None:
+        client_config = read_client_config(directory / "client.toml") if directory is not None else {}
+    target_mib = cast("int", client_config.get("common", {}).get("max_rss", _DEFAULT_MAX_RSS_MIB))
+    try:
+        _, resident_pages, *_ = Path("/proc/self/statm").read_text(encoding="ascii").split()
+        rss = int(resident_pages) * os.sysconf("SC_PAGE_SIZE")
+    except OSError, ValueError:
+        return 0
+    return max(0, target_mib * 1024**2 - rss)
 
 
 def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: Path | None) -> None:
@@ -112,8 +126,11 @@ def read_client_config(path: Path) -> dict[str, dict[str, object]]:
         if not isinstance(settings, dict):
             raise ValueError(f"{path}: {name} must be a table")
         if name == "common":
-            if settings.keys() - {"one_file_system"}:
-                raise ValueError(f"{path}: common supports only one_file_system")
+            if settings.keys() - {"one_file_system", "max_rss"}:
+                raise ValueError(f"{path}: common supports only one_file_system and max_rss")
+            max_rss = settings.get("max_rss", _DEFAULT_MAX_RSS_MIB)
+            if type(max_rss) is not int or max_rss < 1:
+                raise ValueError(f"{path}: common.max_rss must be a positive integer in MiB")
             _validate_section(name, settings)
         elif name != "backup":
             _section_for_server(name, settings, None)
@@ -182,6 +199,8 @@ def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | N
         raise ValueError("common does not support server overrides")
     if "mode" in common or "mode" in config:
         raise ValueError("Backup mode is stored in client state")
+    if "max_rss" in common:
+        raise ValueError("common.max_rss belongs in client.toml")
     paths = common.get("paths")
     if not isinstance(paths, list) or not paths or not all(isinstance(item, str) and item.strip() for item in paths):
         raise ValueError("common.paths must contain at least one non-empty string")
@@ -194,6 +213,8 @@ def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | N
         if name not in client_config or (name in ("exclusions", "retention") and name in settings):
             continue
         defaults = cast("dict[str, object]", _section_for_server(name, client_config[name], server, server_ip=server_ip))
+        if name == "common":
+            defaults.pop("max_rss", None)
         settings[name] = defaults | cast("dict[str, object]", settings.get(name, {}))
     if "scripts" in client_config:
         client_scripts = cast("dict[str, list[str]]", _section_for_server("scripts", client_config["scripts"], server, server_ip=server_ip))

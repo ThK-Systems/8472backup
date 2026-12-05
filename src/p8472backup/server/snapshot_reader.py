@@ -1,5 +1,7 @@
 """Read objects from a published snapshot."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -35,11 +37,19 @@ class SnapshotReader:
 
     def read_object(self, object_id: ObjectId, output: BinaryIO) -> Object:
         """Copy a catalogue member's body to output and return its verified header."""
+        with self.open_object(object_id) as (obj, source):
+            obj.read_body(source, output)
+            return obj
+
+    @contextmanager
+    def open_object(self, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+        """Open a validated catalogue member at its pack position under the lock."""
         location = self._require_index().get(object_id) if self.contains_object(object_id) else None
         if location is None:
             raise FileNotFoundError(f"Object is not in the snapshot catalogue: {object_id.hex()}")
         path = self._lock.require_held_for(self._pack_directory / f"{location.pack_id}.pack")
-        return Pack.read_object(path, location.offset, location.length, output, expected_object_id=object_id)
+        with Pack.open_object(path, location.offset, location.length, expected_object_id=object_id) as opened:
+            yield opened
 
     def close(self) -> None:
         """Release the in-memory index and catalogue at the end of the restore."""

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Generator, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -208,11 +208,18 @@ class Pack:
         return obj
 
     @classmethod
-    def read_object(cls, path: Path, offset: int, length: int, output: BinaryIO, *, expected_object_id: ObjectId | None = None) -> Object:
-        """Validate the record length and any expected ID before copying its body."""
+    @contextmanager
+    def open_object(cls, path: Path, offset: int, length: int, *, expected_object_id: ObjectId | None = None) -> Iterator[tuple[Object, BinaryIO]]:
+        """Validate a record and open its pack at the start of the object body."""
         with path.open("rb") as source:
             obj = cls._read_object_header(source, offset, length)
             if expected_object_id is not None and obj.object_id != expected_object_id:
                 raise ValueError("Pack object ID does not match the requested object ID")
+            yield obj, source
+
+    @classmethod
+    def read_object(cls, path: Path, offset: int, length: int, output: BinaryIO, *, expected_object_id: ObjectId | None = None) -> Object:
+        """Validate the record length and any expected ID before copying its body."""
+        with cls.open_object(path, offset, length, expected_object_id=expected_object_id) as (obj, source):
             obj.read_body(source, output)
-        return obj
+            return obj

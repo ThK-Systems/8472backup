@@ -1,3 +1,4 @@
+import os
 from contextlib import nullcontext
 from pathlib import Path
 from tomllib import loads
@@ -6,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client import config, main, repository_operations
-from p8472backup.client.config import backup_batch_window, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client.config import backup_batch_window, client_rss_headroom, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode
 from p8472backup.common.log import Log
@@ -140,6 +141,31 @@ def test_backup_batch_window_rejects_non_positive_integers(config_dir: Path, val
     (config_dir / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="backup.max_in_flight_batches must be a positive integer"):
         backup_batch_window(config_dir)
+
+
+def test_client_rss_target_is_local_and_defaults_to_128_mib(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "10000 8192")
+    monkeypatch.setattr(os, "sysconf", lambda name: 4096)
+    assert client_rss_headroom(config_dir) == 96 * 1024**2
+
+    client_file = config_dir / "client.toml"
+    client_file.write_text("[common]\nmax_rss = 64\none_file_system = true\n", encoding="utf-8")
+    assert client_rss_headroom(config_dir) == 32 * 1024**2
+    set_file = config_dir / "firstset.toml"
+    assert load_backup_set(set_file)["common"] == {"paths": ["/source"], "one_file_system": True}
+
+    client_file.write_text("[common]\nmax_rss = 16\n", encoding="utf-8")
+    assert client_rss_headroom(config_dir) == 0
+    set_file.write_text(_SET_CONFIG + "max_rss = 64\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"common\.max_rss belongs in client\.toml"):
+        load_backup_set(set_file)
+
+
+@pytest.mark.parametrize("value", ("0", "-1", "true", '"128"'))
+def test_client_rss_target_rejects_non_positive_integers(config_dir: Path, value: str) -> None:
+    (config_dir / "client.toml").write_text(f"[common]\nmax_rss = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"common\.max_rss must be a positive integer in MiB"):
+        client_rss_headroom(config_dir)
 
 
 @pytest.mark.parametrize("confirmation", ("Y", "y"))

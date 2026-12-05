@@ -5,6 +5,7 @@ config = "ssh_config"
 max_in_flight_batches = 2
 
 [common]
+# max_rss = 128 # MiB, soft target
 one_file_system = false
 
 [exclusions]
