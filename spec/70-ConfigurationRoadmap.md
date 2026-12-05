@@ -22,7 +22,9 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 
 ## Server configuration
 
-`server.toml` is optional. The server and server-side SSH connector look for it in `P8472BACKUP_CONFIG_DIR` (with `8472BACKUP_CONFIG_DIR` as a compatibility alias), `~/.config/8472backup`, `~/.8472backup`, then `/etc/8472backup`. They use the first file found. Missing settings use their defaults. Invalid values stop startup. Relative paths start at the directory containing the file. The server derives its advertised FQDN from the system. See [the sample](../samples/server-config.toml) for all supported options.
+`server.toml` is optional. The server and server-side SSH connector look for it in `P8472BACKUP_CONFIG_DIR` (with `8472BACKUP_CONFIG_DIR` as a compatibility alias), `~/.config/8472backup`, `~/.8472backup`, then `/etc/8472backup`. They use the first file found. Missing settings use their defaults. Invalid values stop startup. Relative paths start at the directory containing the file. The server derives its advertised FQDN from the system. See [the sample](../samples/server-config/server-config.toml) for all supported options.
+
+`pull.start_time` and `maintenance.start_time` accept a string such as `"02:00:00 Europe/Berlin"`. Use `UTC` for a fixed UTC time or `CET` as an alias for `Europe/Berlin`. The running scheduler evaluates each schedule against trusted UTC and dispatches at most once per calendar day in the configured zone. When a forward transition skips the start time, the job is due as soon as the local clock passes it. When a backward transition repeats the start time, the job becomes due at the first occurrence.
 
 | Setting | Status | Scope and current direction |
 | --- | --- | --- |
@@ -41,7 +43,7 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 | Server state directory | Configurable | `/var/lib/8472backup` holds local server state by default, including snapshot metadata recovery under `recovery/`. |
 | Timeouts and retries | Candidate | Pull connection attempts and operation failure handling. Define bounded retries and commit acknowledgement semantics before choosing options. |
 | Compaction threshold | Configurable | A pack qualifies when its reclaimable share reaches the threshold, which defaults to 25 percent. |
-| Compact start | Configurable | If enabled, maintenance starts 30 minutes after the daily pull batch by default. A fixed daily UTC start is also supported. Maintenance starts when repository capacity is available and no backups are active. |
+| Compact start | Configurable | If enabled, maintenance starts 30 minutes after the daily pull batch by default. Use `maintenance.start_time` for a daily time in a specific zone. Maintenance starts when repository capacity is available and no backups are active. |
 | Maintenance scheduling | Configurable | Retired-scope cleanup and due compaction share operation capacity and the memory budget. They run asynchronously under each repository's exclusive lock. Contended repositories can retry in a later maintenance window. |
 | Logging verbosity | Candidate | Service diagnostics suitable for systemd/journald. Report completion, failure, and maintenance outcomes accurately. |
 | Trusted time sources and refresh interval | Configurable | The server uses authenticated NTS and refreshes hourly by default. Validate source availability, freshness, accuracy, and infrastructure independence when changing the source list. Other trusted-clock settings remain centrally defined in Python. |

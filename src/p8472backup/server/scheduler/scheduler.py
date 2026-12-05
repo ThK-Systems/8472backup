@@ -59,22 +59,22 @@ class Scheduler:
         compact_due: date | None = None
         while True:
             now = trusted_time.server_clock.now()
-            today = now.date()
-            pull_start = datetime.combine(today, self._pull_start, UTC)
-            pull_is_due = (last_pull is None or today > last_pull) and now >= pull_start
-            if pull_is_due:
-                last_pull = today
+            pull_now = now.astimezone(self._pull_start.tzinfo or UTC)
+            pull_day = pull_now.date()
+            if (last_pull is None or pull_day > last_pull) and self._start_is_due(pull_now, self._pull_start):
+                last_pull = pull_day
                 Log.info("Dispatching daily pull batch")
                 await self._run_pull_batch()
                 if self._compact_start == 0:
                     await asyncio.sleep(self._compact_pause_seconds)
-                    compact_due = today
+                    compact_due = pull_day
                 now = trusted_time.server_clock.now()
 
             if isinstance(self._compact_start, time):
-                today = now.date()
-                if (compact_due is None or today > compact_due) and now >= datetime.combine(today, self._compact_start, UTC):
-                    compact_due = today
+                compact_now = now.astimezone(self._compact_start.tzinfo or UTC)
+                compact_day = compact_now.date()
+                if (compact_due is None or compact_day > compact_due) and self._start_is_due(compact_now, self._compact_start):
+                    compact_due = compact_day
 
             compact_is_due = compact_due is not None and (last_compact is None or compact_due > last_compact)
             if compact_is_due and has_capacity("maintenance"):
@@ -82,6 +82,15 @@ class Scheduler:
                 await self._compact()
 
             await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
+
+    @staticmethod
+    def _start_is_due(local_now: datetime, start: time) -> bool:
+        # A forward clock change can skip the scheduled wall time.
+        if local_now.time() >= start.replace(tzinfo=None):
+            return True
+        # During a backward clock change, use the first occurrence of the start time.
+        first_start = datetime.combine(local_now.date(), start, tzinfo=local_now.tzinfo).replace(fold=0)
+        return local_now.astimezone(UTC) >= first_start.astimezone(UTC)
 
     async def _run_pull_batch(self) -> None:
         clients = await asyncio.to_thread(self._pull_jobs)

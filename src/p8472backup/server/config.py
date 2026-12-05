@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import time, timedelta
 from pathlib import Path
 from typing import cast
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from p8472backup.common.config import config_directories
 from p8472backup.server.admission import DEFAULT_MAX_BACKUP_JOBS, DEFAULT_MAX_REPOSITORY_OPERATIONS
@@ -21,8 +22,8 @@ _OPTIONS = {
     "socket": {"socket_path"},
     "protection": {"minimum_protection"},
     "limits": {"memory_budget_mib", "max_repository_operations", "max_backup_jobs"},
-    "pull": {"start_utc", "pause_between_clients"},
-    "maintenance": {"start_utc", "after_pull_delay", "compact_threshold_percent"},
+    "pull": {"start_time", "pause_between_clients"},
+    "maintenance": {"start_time", "after_pull_delay", "compact_threshold_percent"},
     "trusted_time": {"sources", "refresh_interval"},
 }
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -99,14 +100,26 @@ class ServerConfig:
                 raise ValueError(f"{key} must be a duration such as 7d, 1h, 5m or 30s")
             return timedelta(seconds=int(match[1]) * _SECONDS[match[2]])
 
-        def utc_time(key: str, default: time) -> time:
-            value = values.get(key, default)
-            if not isinstance(value, time) or value.tzinfo is not None:
-                raise ValueError(f"{key} must be a TOML time of day in UTC")
-            return value
+        def start_time(key: str) -> time | None:
+            if key not in values:
+                return None
+            value = values[key]
+            match = re.fullmatch(r"([0-9]{2}:[0-9]{2}:[0-9]{2})\s+(\S+)", value) if isinstance(value, str) else None
+            if match is None:
+                raise ValueError(f"{key} must be a string in the form HH:MM:SS TZ")
+            hour, minute, second = map(int, match[1].split(":"))
+            try:
+                local_time = time(hour, minute, second)
+            except ValueError as error:
+                raise ValueError(f"{key} has an invalid time of day: {match[1]}") from error
+            zone = match[2]
+            try:
+                return local_time.replace(tzinfo=ZoneInfo("Europe/Berlin" if zone == "CET" else zone))
+            except (ValueError, ZoneInfoNotFoundError) as error:
+                raise ValueError(f"{key} has an unknown time zone: {zone}") from error
 
-        if "maintenance.start_utc" in values and "maintenance.after_pull_delay" in values:
-            raise ValueError("Set either maintenance.start_utc or maintenance.after_pull_delay")
+        if "maintenance.start_time" in values and "maintenance.after_pull_delay" in values:
+            raise ValueError("Set either maintenance.start_time or maintenance.after_pull_delay")
         time_sources: tuple[str, ...] = DEFAULT_SOURCES
         if "trusted_time.sources" in values:
             sources = values["trusted_time.sources"]
@@ -126,9 +139,9 @@ class ServerConfig:
             memory_budget_mib=integer("limits.memory_budget_mib", DEFAULT_MEMORY_BUDGET // _MIB),
             max_repository_operations=integer("limits.max_repository_operations", DEFAULT_MAX_REPOSITORY_OPERATIONS),
             max_backup_jobs=integer("limits.max_backup_jobs", DEFAULT_MAX_BACKUP_JOBS),
-            pull_start=utc_time("pull.start_utc", DEFAULT_PULL_START),
+            pull_start=start_time("pull.start_time") or DEFAULT_PULL_START,
             pull_pause_seconds=duration("pull.pause_between_clients", timedelta(seconds=DEFAULT_PULL_PAUSE_SECONDS)).total_seconds(),
-            compact_start=utc_time("maintenance.start_utc", time()) if "maintenance.start_utc" in values else None,
+            compact_start=start_time("maintenance.start_time"),
             compact_pause_seconds=duration("maintenance.after_pull_delay", timedelta(seconds=DEFAULT_COMPACT_PAUSE_SECONDS)).total_seconds(),
             compact_threshold_percent=integer("maintenance.compact_threshold_percent", DEFAULT_COMPACT_THRESHOLD_PERCENT, minimum=0, maximum=100),
             time_sources=time_sources,

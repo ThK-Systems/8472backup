@@ -2,6 +2,7 @@ from datetime import time, timedelta
 from pathlib import Path
 from shutil import copyfile
 from unittest.mock import Mock
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -32,15 +33,17 @@ def test_server_config_uses_defaults_and_overlays_only_present_settings(config_d
 
 
 def test_server_config_loads_the_sample(config_dir: Path) -> None:
-    sample = Path(__file__).resolve().parents[4] / "samples" / "server-config.toml"
+    sample = Path(__file__).resolve().parents[4] / "samples" / "server-config" / "server-config.toml"
     copyfile(sample, config_dir / "server.toml")
     config = ServerConfig.load()
     assert config == ServerConfig(
         storage_root=Path("/srv/8472backup"),
         state_directory=Path("/var/lib/8472backup"),
         socket_path=Path("/run/8472backup/8472backup.sock"),
+        pull_start=time(2, tzinfo=ZoneInfo("Europe/Berlin")),
         time_sources=DEFAULT_SOURCES,
     )
+    assert config.pull_start.tzinfo == ZoneInfo("Europe/Berlin")
 
 
 @pytest.mark.parametrize(
@@ -52,8 +55,11 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
         ("[storage]\ntarget_pack_size_bytes = true\n", "storage.target_pack_size_bytes must be an integer"),
         ('[protection]\nminimum_protection = "7x"\n', "protection.minimum_protection must be a duration"),
         ("[limits]\nmax_repository_operations = 0\n", "limits.max_repository_operations must be an integer"),
-        ('[pull]\nstart_utc = "02:00:00"\n', "pull.start_utc must be a TOML time"),
-        ('[maintenance]\nstart_utc = 03:00:00\nafter_pull_delay = "30m"\n', "Set either maintenance.start_utc or maintenance.after_pull_delay"),
+        ("[pull]\nstart_time = 02:00:00\n", "pull.start_time must be a string in the form HH:MM:SS TZ"),
+        ('[pull]\nstart_time = "02:00:00"\n', "pull.start_time must be a string in the form HH:MM:SS TZ"),
+        ('[pull]\nstart_time = "24:00:00 UTC"\n', "pull.start_time has an invalid time of day: 24:00:00"),
+        ('[pull]\nstart_time = "02:00:00 Europe/Unknown"\n', "pull.start_time has an unknown time zone: Europe/Unknown"),
+        ('[maintenance]\nstart_time = "03:00:00 UTC"\nafter_pull_delay = "30m"\n', "Set either maintenance.start_time or maintenance.after_pull_delay"),
         ("[trusted_time]\nsources = []\n", "trusted_time.sources must be a nonempty array"),
         ('[trusted_time]\nrefresh_interval = "0s"\n', "trusted_time.refresh_interval must be positive"),
     ),
@@ -66,9 +72,13 @@ def test_server_config_reports_invalid_values(config_dir: Path, contents: str, m
     assert str(failure.value).startswith(f"{path}: {message}")
 
 
-def test_server_config_accepts_a_fixed_maintenance_start(config_dir: Path) -> None:
-    (config_dir / "server.toml").write_text("[maintenance]\nstart_utc = 03:30:00\n", encoding="utf-8")
-    assert ServerConfig.load().compact_start == time(3, 30)
+@pytest.mark.parametrize(("zone", "expected"), (("UTC", "UTC"), ("CET", "Europe/Berlin")))
+def test_server_config_accepts_a_fixed_maintenance_start(config_dir: Path, zone: str, expected: str) -> None:
+    (config_dir / "server.toml").write_text(f'[maintenance]\nstart_time = "03:30:00 {zone}"\n', encoding="utf-8")
+    start = ServerConfig.load().compact_start
+    assert start is not None
+    assert start.replace(tzinfo=None) == time(3, 30)
+    assert start.tzinfo == ZoneInfo(expected)
 
 
 def test_unknown_config_option_stops_server_before_time_sync(config_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

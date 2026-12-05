@@ -13,6 +13,7 @@ from threading import Event
 from typing import Literal
 from unittest.mock import Mock, patch
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -89,7 +90,7 @@ memory_budget_mib = 4
 max_repository_operations = 2
 max_backup_jobs = 1
 [pull]
-start_utc = 04:30:00
+start_time = "04:30:00 Europe/Berlin"
 pause_between_clients = "8m"
 [maintenance]
 compact_threshold_percent = 31
@@ -133,7 +134,7 @@ sources = ["time.example.org", "time.example.net"]
     facade.assert_called_once_with(tmp_path, server_fqdn=getfqdn(), protection_duration=timedelta(hours=2), compact_threshold_percent=31, target_pack_size_bytes=1234)
     scheduler.assert_called_once_with(
         pull_storage_root=tmp_path,
-        pull_start=time(4, 30),
+        pull_start=time(4, 30, tzinfo=ZoneInfo("Europe/Berlin")),
         pull_pause_seconds=480,
         storage_root=tmp_path,
         compact_start=0,
@@ -143,6 +144,49 @@ sources = ["time.example.org", "time.example.net"]
         target_pack_size_bytes=1234,
     )
     scheduler.return_value.run.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("start", "stamps"),
+    (
+        pytest.param(time(2), ("2026-01-15T00:59:59Z", "2026-01-15T01:00:00Z"), id="winter"),
+        pytest.param(time(2), ("2026-07-14T23:59:59Z", "2026-07-15T00:00:00Z"), id="summer"),
+        pytest.param(time(2, 30), ("2026-03-29T00:59:59Z", "2026-03-29T01:00:00Z", "2026-03-29T01:30:00Z"), id="spring-gap"),
+        pytest.param(time(2), ("2026-10-24T23:59:59Z", "2026-10-25T00:00:00Z", "2026-10-25T01:00:00Z"), id="autumn-fold"),
+        pytest.param(time(2, 30), ("2026-10-25T00:29:59Z", "2026-10-25T01:15:00Z", "2026-10-25T01:30:00Z"), id="late-tick-after-autumn-fold"),
+        pytest.param(time(1), ("2026-07-14T22:59:59Z", "2026-07-14T23:00:00Z", "2026-07-15T00:00:00Z"), id="local-day-before-utc-midnight"),
+    ),
+)
+def test_scheduler_runs_each_job_once_at_its_local_start(start: time, stamps: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+    instants = tuple(datetime.fromisoformat(stamp) for stamp in stamps)
+    remaining = iter(instants[1:])
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = instants[0]
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    local_start = start.replace(tzinfo=ZoneInfo("Europe/Berlin"))
+    scheduler = Scheduler(pull_start=local_start, compact_start=local_start)
+    pulls: list[datetime] = []
+    compactions: list[datetime] = []
+
+    async def record_pull() -> None:
+        pulls.append(clock.now())
+
+    async def record_compaction() -> None:
+        compactions.append(clock.now())
+
+    async def advance(_delay: float) -> None:
+        following = next(remaining, None)
+        if following is None:
+            raise asyncio.CancelledError
+        clock.now.return_value = following
+
+    monkeypatch.setattr(scheduler, "_run_pull_batch", record_pull)
+    monkeypatch.setattr(scheduler, "_compact", record_compaction)
+    monkeypatch.setattr(asyncio, "sleep", advance)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(scheduler.run())
+
+    assert pulls == compactions == [instants[1]]
 
 
 @pytest.mark.parametrize("value", (-1, 101))

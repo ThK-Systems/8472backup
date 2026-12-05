@@ -17,14 +17,15 @@ max_repository_operations = 10
 max_backup_jobs = 3
 
 [pull]
-start_utc = 02:00:00
+# Use an IANA time zone for local time, or UTC for a fixed UTC schedule.
+start_time = "02:00:00 Europe/Berlin"
 pause_between_clients = "5m"
 
 [maintenance]
 compact_threshold_percent = 25
 after_pull_delay = "30m"
-# For a fixed schedule, use start_utc in place of after_pull_delay.
-# start_utc = 03:00:00
+# For a fixed schedule, use start_time in place of after_pull_delay.
+# start_time = "03:00:00 Europe/Berlin"
 
 [trusted_time]
 refresh_interval = "1h"
