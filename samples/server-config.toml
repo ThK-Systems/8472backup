@@ -1,0 +1,41 @@
+[storage]
+storage_root = "/srv/8472backup"
+state_directory = "/var/lib/8472backup"
+target_pack_size_bytes = 50_000_000
+
+[socket]
+# Example for a service running as UID 1000.
+socket_path = "/run/user/1000/8472backup.sock"
+
+[protection]
+minimum_protection = "7d"
+
+[limits]
+memory_budget_mib = 128
+# A backup uses one repository operation slot and one backup slot.
+max_repository_operations = 10
+max_backup_jobs = 3
+
+[pull]
+start_utc = 02:00:00
+pause_between_clients = "5m"
+
+[maintenance]
+compact_threshold_percent = 25
+after_pull_delay = "30m"
+# For a fixed schedule, use start_utc in place of after_pull_delay.
+# start_utc = 03:00:00
+
+[trusted_time]
+refresh_interval = "1h"
+sources = [
+  "ptbtime1.ptb.de",
+  "bevtime1.metrologie.at",
+  "nts.netnod.se",
+  "any.time.nl",
+  "time.cloudflare.com",
+  "a.st1.ntp.br",
+  "ntp3.rdem-systems.com",
+  "time.dfm.dk",
+  "ntp0.fau.de",
+]
