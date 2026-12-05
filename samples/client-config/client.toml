@@ -1,5 +1,6 @@
 [ssh]
 config = "ssh_config"
+max_rss = 128 # in MiB
 
 [backup]
 max_in_flight_batches = 2
