@@ -1,5 +1,6 @@
 from dataclasses import replace
 from hmac import digest
+from unittest.mock import patch
 from uuid import UUID
 
 import pytest
@@ -11,7 +12,7 @@ from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import encryption
-from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, decrypt_object, derive_id_key, derive_protection_key, protect_key, unprotect_key
+from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, decrypt_object, derive_id_key, derive_protection_key, protect_key, unprotect_key
 from p8472backup.protocol.protected_key import ProtectedKey
 
 
@@ -96,6 +97,24 @@ def test_new_session_uses_a_new_key() -> None:
     assert first.session_id != second.session_id
     with pytest.raises(InvalidTag):
         decrypt_object(_ENCRYPTION_KEY, _HEADER, ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=second.session_id, nonce=nonce)
+
+
+def test_read_session_reuses_only_the_last_cipher_and_authenticates_every_object() -> None:
+    first = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    second = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    reader = ReadSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    with patch.object(encryption, "_session_cipher", wraps=encryption._session_cipher) as derive:
+        for writer in (first, first, second, first):
+            nonce, ciphertext = writer.encrypt(_HEADER, _PLAINTEXT)
+            assert reader.decrypt(_HEADER, ciphertext, session_id=writer.session_id, nonce=nonce) == _PLAINTEXT
+            tampered = ciphertext[:-1] + bytes((ciphertext[-1] ^ 1,))
+            with pytest.raises(InvalidTag):
+                reader.decrypt(_HEADER, tampered, session_id=writer.session_id, nonce=nonce)
+
+    assert [call.args[1] for call in derive.call_args_list] == [first.session_id, second.session_id, first.session_id]
+    with pytest.raises(InvalidTag):
+        wrong_scope = ReadSession(_ENCRYPTION_KEY, client_id=UUID(int=3), key_id=_KEY_ID)
+        wrong_scope.decrypt(_HEADER, ciphertext, session_id=first.session_id, nonce=nonce)
 
 
 @pytest.mark.parametrize("header", (replace(_HEADER, object_id=b"x" * 32), replace(_HEADER, length=_HEADER.length + 1)))

@@ -19,7 +19,7 @@ from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
@@ -373,8 +373,10 @@ def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: by
         options: object = json.loads(payload.decode("utf-8"))
     except RecursionError as error:
         raise ValueError("Invalid recovery selection") from error
-    if not is_json_object(options) or options.keys() - {"name", "snapshot"}:
+    if not is_json_object(options) or options.keys() - {"name", "snapshot", "metadata_batch"}:
         raise ValueError("Invalid recovery selection")
+    if type(options.get("metadata_batch", False)) is not bool:
+        raise ValueError("Invalid recovery metadata batch flag")
     name = options.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip() or not name.isprintable()):
         raise ValueError("Invalid backup set name")
@@ -439,6 +441,9 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 if checking and current.sub_action == header.CheckSubAction.CONTAINS:
                     if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
                         raise ValueError("Invalid check object ID batch length")
+                elif not checking and current.sub_action == header.RecoverSubAction.METADATA_BATCH:
+                    if not 0 < current.payload_length <= header.MAX_METADATA_BATCH_IDS * OBJECT_ID_SIZE or current.payload_length % OBJECT_ID_SIZE:
+                        raise ValueError("Invalid recovery metadata batch length")
                 elif (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
                     raise ValueError(f"Invalid {operation.lower()} object request")
                 return await reader.readexactly(current.payload_length)
@@ -460,6 +465,19 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         presence = bytes(snapshot.contains_object(object_id) for object_id in read_object_ids(payload))
                         response = replace(current, payload_length=len(presence))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
+                        continue
+                    if current.sub_action == header.RecoverSubAction.METADATA_BATCH:
+                        records = bytearray()
+                        for object_id in read_object_ids(payload):
+                            with snapshot.open_object(object_id) as (obj, body):
+                                if obj.object_type != TYPE_METADATA:
+                                    raise ValueError("Recovery metadata batch contains a non-metadata object")
+                                if len(records) + HEADER_SIZE + obj.length > header.MAX_METADATA_BATCH_BYTES:
+                                    break
+                                records.extend(obj.to_header())
+                                obj.read_body(body, on_block=records.extend)
+                        response = replace(current, payload_length=len(records))
+                        asyncio.run_coroutine_threadsafe(send(response.to_bytes(), bytes(records)), loop).result()
                         continue
                     with snapshot.open_object(payload) as (obj, body):
                         # The read block and the transport buffer fit in the reserved I/O workspace.

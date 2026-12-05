@@ -130,37 +130,56 @@ class WriteSession:
             return nonce, self._cipher.encrypt(nonce, plaintext, aad)
 
 
+class ReadSession:
+    """Decrypt objects in one client and key domain, retaining the last session cipher."""
+
+    def __init__(self, encryption_key: bytes, *, client_id: UUID, key_id: UUID) -> None:
+        self._encryption_key = encryption_key
+        self._scope = client_id.bytes + key_id.bytes
+        self._last_cipher: tuple[bytes, AESGCM] | None = None
+
+    def decrypt(self, header: Object, ciphertext: bytes, *, session_id: bytes, nonce: bytes) -> bytes:
+        """Authenticate the object with the cipher for its stored session ID."""
+        if len(nonce) != OBJECT_NONCE_SIZE:
+            raise ValueError("Nonce must contain 12 bytes")
+        cached = self._last_cipher
+        if cached is None or cached[0] != session_id:
+            cached = (session_id, _session_cipher(self._encryption_key, session_id, self._scope))
+            self._last_cipher = cached
+        return cached[1].decrypt(nonce, ciphertext, self._scope + header.to_header())
+
+    def decrypt_content(self, id_key: bytes, header: Object, body: bytes, *, expected_id: ObjectId, expected_type: int) -> ArchiveContent:
+        """Verify the expected reference and stored body before returning decoded content."""
+        if header.object_id != expected_id:
+            raise ValueError("Unexpected object ID")
+        if header.object_type != expected_type:
+            raise ValueError("Unexpected object type")
+        if len(body) != header.length or len(body) < ENCRYPTED_BODY_OVERHEAD:
+            raise ValueError("Invalid encrypted object body length")
+
+        nonce_end = SESSION_ID_SIZE + OBJECT_NONCE_SIZE
+        try:
+            plaintext = self.decrypt(header, body[nonce_end:], session_id=body[:SESSION_ID_SIZE], nonce=body[SESSION_ID_SIZE:nonce_end])
+        except InvalidTag as error:
+            raise ValueError("Object authentication failed") from error
+
+        content: ArchiveContent
+        if expected_type == TYPE_DATA:
+            content = DataContent.from_plaintext(plaintext)
+        elif expected_type == TYPE_METADATA:
+            content = MetaContent.from_plaintext(plaintext)
+        else:
+            content = SnapshotRootContent.from_plaintext(plaintext)
+        if not compare_digest(identify_archive_content(id_key, content)[1], expected_id):
+            raise ValueError("Object content does not match its ID")
+        return content
+
+
 def decrypt_object(encryption_key: bytes, header: Object, ciphertext: bytes, *, client_id: UUID, key_id: UUID, session_id: bytes, nonce: bytes) -> bytes:
-    """Derive the original session key and verify the object before returning its body."""
-    if len(nonce) != OBJECT_NONCE_SIZE:
-        raise ValueError("Nonce must contain 12 bytes")
-    scope = client_id.bytes + key_id.bytes
-    cipher = _session_cipher(encryption_key, session_id, scope)
-    return cipher.decrypt(nonce, ciphertext, scope + header.to_header())
+    """Authenticate and decrypt a single object body."""
+    return ReadSession(encryption_key, client_id=client_id, key_id=key_id).decrypt(header, ciphertext, session_id=session_id, nonce=nonce)
 
 
 def decrypt_content(encryption_key: bytes, id_key: bytes, header: Object, body: bytes, *, client_id: UUID, key_id: UUID, expected_id: ObjectId, expected_type: int) -> ArchiveContent:
-    """Verify the expected reference and stored body before returning decoded content."""
-    if header.object_id != expected_id:
-        raise ValueError("Unexpected object ID")
-    if header.object_type != expected_type:
-        raise ValueError("Unexpected object type")
-    if len(body) != header.length or len(body) < ENCRYPTED_BODY_OVERHEAD:
-        raise ValueError("Invalid encrypted object body length")
-
-    nonce_end = SESSION_ID_SIZE + OBJECT_NONCE_SIZE
-    try:
-        plaintext = decrypt_object(encryption_key, header, body[nonce_end:], client_id=client_id, key_id=key_id, session_id=body[:SESSION_ID_SIZE], nonce=body[SESSION_ID_SIZE:nonce_end])
-    except InvalidTag as error:
-        raise ValueError("Object authentication failed") from error
-
-    content: ArchiveContent
-    if expected_type == TYPE_DATA:
-        content = DataContent.from_plaintext(plaintext)
-    elif expected_type == TYPE_METADATA:
-        content = MetaContent.from_plaintext(plaintext)
-    else:
-        content = SnapshotRootContent.from_plaintext(plaintext)
-    if not compare_digest(identify_archive_content(id_key, content)[1], expected_id):
-        raise ValueError("Object content does not match its ID")
-    return content
+    """Verify and decode a single object."""
+    return ReadSession(encryption_key, client_id=client_id, key_id=key_id).decrypt_content(id_key, header, body, expected_id=expected_id, expected_type=expected_type)

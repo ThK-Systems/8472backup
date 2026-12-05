@@ -7,7 +7,7 @@ from base64 import b64decode
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Iterator
 from contextlib import aclosing, contextmanager, suppress
-from itertools import chain, islice
+from itertools import batched, islice
 from json import dumps
 from pathlib import Path, PurePosixPath
 from stat import S_IMODE, S_ISDIR
@@ -23,12 +23,11 @@ from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_config_dir
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.state import locked_client_state
-from p8472backup.protocol.header import MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
+from p8472backup.protocol.header import MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
 
 
 if TYPE_CHECKING:
-    from p8472backup.client.encryption import ArchiveContent
-    from p8472backup.client.state import ClientState
+    from p8472backup.client.encryption import ArchiveContent, ReadSession
     from p8472backup.protocol.header import FrameHeader
 
 
@@ -48,7 +47,7 @@ async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | N
 
 async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> None:
     """Select and unlock a snapshot, then verify and install the requested entries."""
-    from p8472backup.client.encryption import derive_id_key
+    from p8472backup.client.encryption import ReadSession, derive_id_key
 
     overwrite = force
     if path is not None and not overwrite and _destination_exists(path):
@@ -67,12 +66,26 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
     config_directory = find_config_dir()
     with locked_client_state(server, dev=False) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
-    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
+    batch_request = dumps({**selection, "metadata_batch": True}).encode("utf-8")
+    selected = None
+    if len(batch_request) <= MAX_SET_REQUEST_BYTES:
+        try:
+            selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=batch_request, sub_action=RecoverSubAction.SELECT, command=command)
+        except ValueError as error:
+            # Older servers reject unrecognized selection fields.
+            if str(error) != "Invalid recovery selection":
+                raise
+    metadata_batch = selected is not None
+    if selected is None:
+        selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
     encryption_key = await BackupOperations.unlock_key(state, UUID(bytes=selected[:UUID_BYTES]), command=command)
     id_key = derive_id_key(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
+    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
     read_window = _READ_AHEAD if client_rss_headroom(config_directory) >= _READ_AHEAD_HEADROOM else 1
+    metadata_window = MAX_METADATA_BATCH_IDS if metadata_batch and read_window > 1 else 1
+    buffered_metadata = 0
 
     entries: list[tuple[PurePosixPath, MetaContent]] | None = None
     expected_root_id: ObjectId | None = None
@@ -84,7 +97,27 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
             expected_root_id = root_id
 
             async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
-                return await read_snapshot_object(connection, action, object_id, object_type, state=state, encryption_key=encryption_key, id_key=id_key)
+                return await read_snapshot_object(connection, action, object_id, object_type, session=session, id_key=id_key)
+
+            async def read_metadata(ids: Iterable[ObjectId]) -> AsyncGenerator[MetaContent]:
+                """Read sibling metadata in bounded batches and decode each entry on demand."""
+                nonlocal buffered_metadata
+                for group in batched(ids, metadata_window):
+                    received = 0
+                    if len(group) > 1 and buffered_metadata + MAX_METADATA_BATCH_BYTES <= _READ_AHEAD_HEADROOM:
+                        records = await connection.request(action, MAX_METADATA_BATCH_BYTES, payload=b"".join(group), sub_action=RecoverSubAction.METADATA_BATCH, timeout=60)
+                        buffered_metadata += len(records)
+                        try:
+                            for entry in _decode_metadata_batch(records, group, session, id_key):
+                                received += 1
+                                yield entry
+                                del entry
+                        finally:
+                            buffered_metadata -= len(records)
+                            del records
+                    # The server may stop at an object that exceeds the remaining byte budget.
+                    for object_id in group[received:]:
+                        yield cast("MetaContent", await read(object_id, TYPE_METADATA))
 
             async def read_ahead(references: Iterable[tuple[ObjectId, int]]) -> AsyncGenerator[ArchiveContent]:
                 """Queue requests in wire order and decode one response at a time."""
@@ -95,7 +128,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                     pending.append((object_id, object_type, frame))
                 while pending:
                     object_id, object_type, frame = pending.popleft()
-                    yield await read_snapshot_object(connection, action, object_id, object_type, state=state, encryption_key=encryption_key, id_key=id_key, request=frame)
+                    yield await read_snapshot_object(connection, action, object_id, object_type, session=session, id_key=id_key, request=frame)
                     following = next(remaining, None)
                     if following is not None:
                         object_id, object_type = following
@@ -115,7 +148,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                 for index, (target, entry) in enumerate(entries, start=1):
                     with _destination_parent(target, create=True) as parent, TemporaryDirectory(dir=f"/proc/self/fd/{parent}", prefix=".8472backup-recover-") as directory:
                         staged = Path(directory) / "entry"
-                        await _write_entry(entry, staged, read, read_ahead)
+                        await _write_entry(entry, staged, read_metadata, read_ahead)
                         if index == len(entries):
                             await connection.finish(action)
                         _publish_entry(staged, parent, target.name or ".", overwrite=overwrite)
@@ -129,16 +162,28 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
         overwrite = True
 
 
-async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, state: ClientState, encryption_key: bytes, id_key: bytes, request: FrameHeader | None = None) -> ArchiveContent:
-    """Fetch and authenticate one object from the open snapshot."""
-    from p8472backup.client.encryption import decrypt_content
+def _decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession, id_key: bytes) -> Iterator[MetaContent]:
+    """Verify each returned record against its position in the requested ID list."""
+    offset = 0
+    for index, object_id in enumerate(group, start=1):
+        if offset == len(records):
+            return
+        obj = Object.from_header(records[offset : offset + HEADER_SIZE])
+        start = offset + HEADER_SIZE
+        offset = start + obj.length
+        if offset > len(records) or (index == len(group) and offset != len(records)):
+            raise ValueError("Invalid recovery metadata batch response")
+        yield cast("MetaContent", session.decrypt_content(id_key, obj, records[start:offset], expected_id=object_id, expected_type=TYPE_METADATA))
 
+
+async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, session: ReadSession, id_key: bytes, request: FrameHeader | None = None) -> ArchiveContent:
+    """Fetch and authenticate one object from the open snapshot."""
     if request is None:
         payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
     else:
         payload = await connection.read_response(request, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, timeout=60)
     obj = Object.from_header(payload[:HEADER_SIZE])
-    return decrypt_content(encryption_key, id_key, obj, payload[HEADER_SIZE:], client_id=state.client_id, key_id=state.default_key_id, expected_id=object_id, expected_type=object_type)
+    return session.decrypt_content(id_key, obj, payload[HEADER_SIZE:], expected_id=object_id, expected_type=object_type)
 
 
 def _archive_path(path: str) -> PurePosixPath:
@@ -251,34 +296,28 @@ def _publish_entry(staged: Path, parent: int, name: str, *, overwrite: bool) -> 
 async def _write_entry(
     entry: MetaContent,
     path: Path,
-    read: Callable[[ObjectId, int], Awaitable[ArchiveContent]],
+    read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]],
     read_ahead: Callable[[Iterable[tuple[ObjectId, int]]], AsyncGenerator[ArchiveContent]],
-    *,
-    following: ObjectId | None = None,
-) -> MetaContent | None:
-    """Stage an entry and, for a file, prefetch the next sibling's metadata."""
+) -> None:
+    """Stage one entry and stream its children or data chunks."""
     entry_type = entry.metadata["type"]
     mode = entry.metadata.get("mode")
     mtime_ns = entry.metadata.get("mtime_ns")
     if not isinstance(mode, str) or type(mtime_ns) is not int:
         raise ValueError("Invalid archived file permissions or modification time")
     permissions = int(mode, 8) & 0o777
-    prefetched = None
     if entry_type == "directory":
         path.mkdir(mode=0o700)
-        next_ids = chain(islice(entry.children.values(), 1, None), (None,))
-        sibling = None
-        for (name, metadata_id), next_id in zip(entry.children.items(), next_ids):
-            child = sibling if sibling is not None else cast("MetaContent", await read(metadata_id, TYPE_METADATA))
-            sibling = await _write_entry(child, path / os.fsdecode(name), read, read_ahead, following=next_id)
+        async with aclosing(read_metadata(entry.children.values())) as children:
+            for name in entry.children:
+                await _write_entry(await anext(children), path / os.fsdecode(name), read_metadata, read_ahead)
     elif entry_type == "symlink":
         path.symlink_to(_metadata_path(entry, "target_b64"))
     else:
         size = entry.metadata.get("size")
         if type(size) is not int or size < 0:
             raise ValueError("Invalid archived file size")
-        tail = () if following is None else ((following, TYPE_METADATA),)
-        references = chain(((object_id, TYPE_DATA) for object_id in entry.chunk_ids), tail)
+        references = ((object_id, TYPE_DATA) for object_id in entry.chunk_ids)
         written = 0
         async with aclosing(read_ahead(references)) as objects:
             with path.open("xb") as output:
@@ -291,9 +330,6 @@ async def _write_entry(
                     del chunk
             if written != size:
                 raise ValueError("Recovered chunks do not match the archived file size")
-            if following is not None:
-                prefetched = cast("MetaContent", await anext(objects))
     if entry_type != "symlink":
         path.chmod(permissions)
     os.utime(path, ns=(path.lstat().st_atime_ns, mtime_ns), follow_symlinks=False)
-    return prefetched

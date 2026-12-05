@@ -33,8 +33,9 @@ from p8472backup.client import backup_operations as backup_client, connection, e
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.encryption import ArchiveContent, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
+from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
+from p8472backup.client.restore_operations import _decode_metadata_batch
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
@@ -597,6 +598,29 @@ months = 1
             assert isinstance(chunk, DataContent) and chunk.data == expected
 
 
+def test_metadata_batch_verifies_complete_records_in_requested_order() -> None:
+    key, client_id, key_id = bytes(KEY_SIZE), uuid4(), uuid4()
+    id_key = derive_id_key(key, client_id=client_id, key_id=key_id)
+    writer = WriteSession(key, client_id=client_id, key_id=key_id)
+    reader = ReadSession(key, client_id=client_id, key_id=key_id)
+    first = MetaContent({"type": "directory", "mode": "0755"})
+    second = MetaContent({"type": "directory", "mode": "0700"})
+    first_header, first_body = writer.encrypt_content(first, id_key)
+    second_header, second_body = writer.encrypt_content(second, id_key)
+    first_record = first_header.to_header() + first_body
+    second_record = second_header.to_header() + second_body
+    ids = (first_header.object_id, second_header.object_id)
+
+    assert list(_decode_metadata_batch(first_record + second_record, ids, reader, id_key)) == [first, second]
+    assert list(_decode_metadata_batch(first_record, ids, reader, id_key)) == [first]
+    assert list(_decode_metadata_batch(b"", ids, reader, id_key)) == []
+    with pytest.raises(ValueError, match="Unexpected object ID"):
+        list(_decode_metadata_batch(second_record + first_record, ids, reader, id_key))
+    for malformed in (first_record + second_record[:-1], first_record + second_record + b"extra"):
+        with pytest.raises(ValueError, match="Invalid recovery metadata batch response"):
+            list(_decode_metadata_batch(malformed, ids, reader, id_key))
+
+
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
@@ -623,11 +647,15 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     (source / "link").symlink_to(report.name)
     config = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
     config.write_text('[common]\npaths = ["../source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
-    old = facade.backup(state.client_id, first, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    old_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id))
+    old_metadata = [obj.object_id for obj, _ in old_objects if obj.object_type == TYPE_METADATA]
+    old = facade.backup(state.client_id, first, iter(old_objects), prune="")
     clock.now.return_value += timedelta(seconds=1)
     report.write_bytes(b"latest report")
     os.utime(report, ns=(1234567890, 1234567890))
-    facade.backup(state.client_id, first, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    new_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id))
+    foreign_id = next(obj.object_id for obj, _ in new_objects if obj.object_type == TYPE_METADATA and obj.object_id not in old_metadata)
+    facade.backup(state.client_id, first, iter(new_objects), prune="")
     source.rename(tmp_path / "offline-source")
     config.unlink()
 
@@ -669,7 +697,19 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             assert (folder / "link").is_symlink()
             keep = folder / "keep.txt"
             keep.write_bytes(b"unrelated file")
-            assert await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination) == (0, b"", b"")
+            select = unix_socket._select_recovery_snapshot
+            batch_selection: list[bool] = []
+
+            def legacy_select(server: ServerFacade, client_id: UUID, payload: bytes) -> bytes:
+                requested_batch = "metadata_batch" in json.loads(payload)
+                batch_selection.append(requested_batch)
+                if requested_batch:
+                    raise ValueError("Invalid recovery selection")
+                return select(server, client_id, payload)
+
+            with patch.object(unix_socket, "_select_recovery_snapshot", legacy_select):
+                assert await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination) == (0, b"", b"")
+            assert batch_selection == [True, False]
             assert (folder / "report.txt").read_bytes() == b"old report"
             assert (folder / "link").readlink() == Path("report.txt")
             assert keep.read_bytes() == b"unrelated file"
@@ -685,6 +725,23 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             status, _, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", "--force", cwd=redirected)
             assert status == 1 and b"Not a directory" in stderr
             assert list(outside.iterdir()) == []
+
+            open_object = SnapshotReader.open_object
+
+            @contextmanager
+            def tampered(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+                with open_object(reader, object_id) as (obj, body):
+                    if object_id == old_metadata[0]:
+                        record = body.read(obj.length)
+                        yield obj, BytesIO(record[:-1] + bytes((record[-1] ^ 1,)))
+                    else:
+                        yield obj, body
+
+            (folder / "report.txt").write_bytes(b"local report")
+            with patch.object(SnapshotReader, "open_object", tampered):
+                status, _, stderr = await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination)
+            assert status == 1 and b"Object authentication failed" in stderr
+            assert (folder / "report.txt").read_bytes() == b"local report"
 
             connector = str(tmp_path / "8472backup-connector")
             with pytest.raises(ValueError, match="Recovery is not authorized"):
@@ -703,6 +760,28 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
                 await connection.request(Action.RECOVER, 32, payload=first.bytes + old.snapshot_id.bytes, sub_action=RecoverSubAction.START)
                 with pytest.raises(ValueError, match="Snapshot or object is unavailable"):
                     await connection.request(Action.RECOVER, 32, payload=bytes(32), sub_action=RecoverSubAction.OBJECT)
+
+            start = first.bytes + old.snapshot_id.bytes
+            metadata_ids = b"".join(old_metadata[:2])
+            async with ClientConnection.open(command) as connection:
+                await connection.request(Action.RESTORE, 32, payload=start, sub_action=RecoverSubAction.START)
+                records = [await connection.request(Action.RESTORE, 4096, payload=object_id, sub_action=RecoverSubAction.OBJECT) for object_id in old_metadata[:2]]
+                assert await connection.request(Action.RESTORE, 4096, payload=metadata_ids, sub_action=RecoverSubAction.METADATA_BATCH) == b"".join(records)
+                with patch.object(header, "MAX_METADATA_BATCH_BYTES", len(records[0])):
+                    assert await connection.request(Action.RESTORE, 4096, payload=metadata_ids, sub_action=RecoverSubAction.METADATA_BATCH) == records[0]
+                await connection.finish(Action.RESTORE)
+
+            for body, message in (
+                (b"", "Invalid recovery metadata batch length"),
+                (b"x", "Invalid recovery metadata batch length"),
+                (old_metadata[0] * (header.MAX_METADATA_BATCH_IDS + 1), "Invalid recovery metadata batch length"),
+                (old_metadata[0] + foreign_id, "Snapshot or object is unavailable"),
+                (old_metadata[0] + old.root_id, "Recovery metadata batch contains a non-metadata object"),
+            ):
+                async with ClientConnection.open(command) as connection:
+                    await connection.request(Action.RECOVER, 32, payload=start, sub_action=RecoverSubAction.START)
+                    with pytest.raises(ValueError, match=message):
+                        await connection.request(Action.RECOVER, 4096, payload=body, sub_action=RecoverSubAction.METADATA_BATCH)
 
     asyncio.run(check())
 
@@ -765,8 +844,10 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert await _run_client(version_environment, "recover", str(notes), cwd=recovered) == (0, b"", b"")
             assert (recovered / notes_path).read_bytes() == b"archived notes"
 
-            (config_directory / "client.toml").write_text("[common]\nmax_rss = 1\n", encoding="utf-8")
+            client_config = config_directory / "client.toml"
+            client_config.write_text("[common]\nmax_rss = 1\n", encoding="utf-8")
             assert await _run_client(version_environment, "restore", "--set", "first", cwd=restored) == (0, b"", b"")
+            client_config.unlink()
             assert (restored / report_path).read_bytes() == b"archived report"
             assert (restored / large.relative_to("/")).read_bytes() == large_data
             assert (restored / notes_path).read_bytes() == b"archived notes"

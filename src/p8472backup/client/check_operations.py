@@ -93,6 +93,9 @@ def _read_check_report(payload: bytes) -> tuple[list[str], dict[UUID, list[UUID]
 
 async def _check_snapshot(command: list[str], state: ClientState, set_id: UUID, snapshot_id: UUID, encryption_key: bytes, id_key: bytes, *, verify_data: bool) -> None:
     """Follow the authenticated metadata tree and check its referenced chunks."""
+    from p8472backup.client.encryption import ReadSession
+
+    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
     async with ClientConnection.open(command) as connection:
         root_id = await connection.request(Action.CHECK, OBJECT_ID_SIZE, payload=set_id.bytes + snapshot_id.bytes, sub_action=CheckSubAction.START, timeout=60)
         if len(root_id) != OBJECT_ID_SIZE:
@@ -100,7 +103,7 @@ async def _check_snapshot(command: list[str], state: ClientState, set_id: UUID, 
 
         async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
             try:
-                return await read_snapshot_object(connection, Action.CHECK, object_id, object_type, state=state, encryption_key=encryption_key, id_key=id_key)
+                return await read_snapshot_object(connection, Action.CHECK, object_id, object_type, session=session, id_key=id_key)
             except (ValueError, ImportError, RecursionError) as error:
                 raise InconsistentStateError(f"object={object_id.hex()} {error}") from error
 
