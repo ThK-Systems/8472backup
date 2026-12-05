@@ -14,6 +14,7 @@ from p8472backup.server import trusted_time
 from p8472backup.server.admission import has_capacity
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, configured_protection_duration
+from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
 DEFAULT_PULL_START = time(2)
@@ -29,19 +30,27 @@ class Scheduler:
     def __init__(
         self,
         *,
+        pull_start: time = DEFAULT_PULL_START,
+        pull_pause_seconds: float = DEFAULT_PULL_PAUSE_SECONDS,
         compact_start: Literal[0] | time = DEFAULT_COMPACT_START,
+        compact_pause_seconds: float = DEFAULT_COMPACT_PAUSE_SECONDS,
         storage_root: Path | None = None,
         pull_storage_root: Path | None = None,
         compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT,
         protection_duration: timedelta | None = None,
+        target_pack_size_bytes: int = DEFAULT_TARGET_SIZE,
     ) -> None:
         if not 0 <= compact_threshold_percent <= 100:
             raise ValueError("Compaction threshold must be between 0 and 100 percent")
         self._storage_root = storage_root
         self._pull_storage_root = pull_storage_root
+        self._pull_start = pull_start
+        self._pull_pause_seconds = pull_pause_seconds
         self._compact_start = compact_start
+        self._compact_pause_seconds = compact_pause_seconds
         self._compact_threshold_percent = compact_threshold_percent
         self._protection_duration = configured_protection_duration(protection_duration)
+        self._target_pack_size_bytes = target_pack_size_bytes
 
     async def run(self) -> None:
         """Run today's batch once it is due, then wait for the next day."""
@@ -51,14 +60,14 @@ class Scheduler:
         while True:
             now = trusted_time.server_clock.now()
             today = now.date()
-            pull_start = datetime.combine(today, DEFAULT_PULL_START, UTC)
+            pull_start = datetime.combine(today, self._pull_start, UTC)
             pull_is_due = (last_pull is None or today > last_pull) and now >= pull_start
             if pull_is_due:
                 last_pull = today
                 Log.info("Dispatching daily pull batch")
                 await self._run_pull_batch()
                 if self._compact_start == 0:
-                    await asyncio.sleep(DEFAULT_COMPACT_PAUSE_SECONDS)
+                    await asyncio.sleep(self._compact_pause_seconds)
                     compact_due = today
                 now = trusted_time.server_clock.now()
 
@@ -78,7 +87,7 @@ class Scheduler:
         clients = await asyncio.to_thread(self._pull_jobs)
         for index, client_id in enumerate(clients):
             if index:
-                await asyncio.sleep(DEFAULT_PULL_PAUSE_SECONDS)
+                await asyncio.sleep(self._pull_pause_seconds)
             while True:
                 trusted_time.server_clock.now()
                 if has_capacity("backup"):
@@ -189,4 +198,5 @@ class Scheduler:
                 client_id,
                 protection_duration=self._protection_duration,
                 compact_threshold_percent=self._compact_threshold_percent,
+                target_pack_size_bytes=self._target_pack_size_bytes,
             )

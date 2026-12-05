@@ -2,6 +2,7 @@
 
 from collections.abc import Generator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from threading import Lock
 from typing import Literal
 
@@ -13,6 +14,7 @@ type OperationKind = Literal["repository", "backup", "maintenance"]
 
 DEFAULT_MAX_REPOSITORY_OPERATIONS = 10
 DEFAULT_MAX_BACKUP_JOBS = 3
+operation_limits_override: ContextVar[tuple[int, int] | None] = ContextVar("operation_limits_override", default=None)
 
 _counter_lock = Lock()
 _active_operations = 0
@@ -20,10 +22,11 @@ _active_backups = 0
 
 
 def _has_capacity(kind: OperationKind) -> bool:
-    if _active_operations >= DEFAULT_MAX_REPOSITORY_OPERATIONS:
+    operation_limit, backup_limit = operation_limits_override.get() or (DEFAULT_MAX_REPOSITORY_OPERATIONS, DEFAULT_MAX_BACKUP_JOBS)
+    if _active_operations >= operation_limit:
         return False
     if kind == "backup":
-        return _active_backups < DEFAULT_MAX_BACKUP_JOBS
+        return _active_backups < backup_limit
     return kind != "maintenance" or _active_backups == 0
 
 

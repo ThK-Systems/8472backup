@@ -1,0 +1,136 @@
+"""Load optional server settings from server.toml."""
+
+import re
+import tomllib
+from dataclasses import dataclass
+from datetime import time, timedelta
+from pathlib import Path
+from typing import cast
+
+from p8472backup.common.config import config_directories
+from p8472backup.server.admission import DEFAULT_MAX_BACKUP_JOBS, DEFAULT_MAX_REPOSITORY_OPERATIONS
+from p8472backup.server.memory import DEFAULT_MEMORY_BUDGET
+from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_PAUSE_SECONDS, DEFAULT_PULL_PAUSE_SECONDS, DEFAULT_PULL_START
+from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, DEFAULT_PROTECTION_DURATION
+from p8472backup.server.trusted_time import DEFAULT_REFRESH_INTERVAL, DEFAULT_SOURCES
+from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
+
+
+_OPTIONS = {
+    "storage": {"storage_root", "state_directory", "target_pack_size_bytes"},
+    "socket": {"socket_path"},
+    "protection": {"minimum_protection"},
+    "limits": {"memory_budget_mib", "max_repository_operations", "max_backup_jobs"},
+    "pull": {"start_utc", "pause_between_clients"},
+    "maintenance": {"start_utc", "after_pull_delay", "compact_threshold_percent"},
+    "trusted_time": {"sources", "refresh_interval"},
+}
+_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+_MIB = 1024**2
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    """Validated settings for one server run."""
+
+    storage_root: Path | None = None
+    state_directory: Path | None = None
+    socket_path: Path | None = None
+    target_pack_size_bytes: int = DEFAULT_TARGET_SIZE
+    minimum_protection: timedelta = DEFAULT_PROTECTION_DURATION
+    memory_budget_mib: int = DEFAULT_MEMORY_BUDGET // _MIB
+    max_repository_operations: int = DEFAULT_MAX_REPOSITORY_OPERATIONS
+    max_backup_jobs: int = DEFAULT_MAX_BACKUP_JOBS
+    pull_start: time = DEFAULT_PULL_START
+    pull_pause_seconds: float = DEFAULT_PULL_PAUSE_SECONDS
+    compact_start: time | None = None
+    compact_pause_seconds: float = DEFAULT_COMPACT_PAUSE_SECONDS
+    compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT
+    time_sources: tuple[str, ...] = DEFAULT_SOURCES
+    time_refresh_seconds: float = DEFAULT_REFRESH_INTERVAL
+
+    @classmethod
+    def load(cls) -> ServerConfig:
+        """Read the first available server.toml or use the defaults."""
+        for directory in config_directories():
+            path = directory / "server.toml"
+            try:
+                with path.open("rb") as stream:
+                    return cls._parse(tomllib.load(stream), directory)
+            except FileNotFoundError, NotADirectoryError:
+                continue
+            except (ValueError, OverflowError) as error:
+                raise ValueError(f"{path}: {error}") from error
+        return cls()
+
+    @classmethod
+    def _parse(cls, data: dict[str, object], directory: Path) -> ServerConfig:
+        values: dict[str, object] = {}
+        for section, table in data.items():
+            if section not in _OPTIONS:
+                raise ValueError(f"Unsupported server config table: {section}")
+            if not isinstance(table, dict):
+                raise ValueError(f"{section} must be a table")
+            for key, value in cast("dict[str, object]", table).items():
+                if key not in _OPTIONS[section]:
+                    raise ValueError(f"Unsupported server config option: {section}.{key}")
+                values[f"{section}.{key}"] = value
+
+        def path(key: str) -> Path | None:
+            if key not in values:
+                return None
+            value = values[key]
+            if not isinstance(value, str) or not value.strip() or "\0" in value:
+                raise ValueError(f"{key} must be a path string")
+            return (directory / Path(value).expanduser()).absolute()
+
+        def integer(key: str, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
+            value = values.get(key, default)
+            if type(value) is not int or value < minimum or (maximum is not None and value > maximum):
+                raise ValueError(f"{key} must be an integer in range")
+            return value
+
+        def duration(key: str, default: timedelta) -> timedelta:
+            if key not in values:
+                return default
+            value = values[key]
+            match = re.fullmatch(r"([0-9]+)([smhd])", value) if isinstance(value, str) else None
+            if match is None:
+                raise ValueError(f"{key} must be a duration such as 7d, 1h, 5m or 30s")
+            return timedelta(seconds=int(match[1]) * _SECONDS[match[2]])
+
+        def utc_time(key: str, default: time) -> time:
+            value = values.get(key, default)
+            if not isinstance(value, time) or value.tzinfo is not None:
+                raise ValueError(f"{key} must be a TOML time of day in UTC")
+            return value
+
+        if "maintenance.start_utc" in values and "maintenance.after_pull_delay" in values:
+            raise ValueError("Set either maintenance.start_utc or maintenance.after_pull_delay")
+        time_sources: tuple[str, ...] = DEFAULT_SOURCES
+        if "trusted_time.sources" in values:
+            sources = values["trusted_time.sources"]
+            if not isinstance(sources, list) or not sources or not all(isinstance(item, str) and item for item in cast("list[object]", sources)):
+                raise ValueError("trusted_time.sources must be a nonempty array of host names or IP addresses")
+            time_sources = tuple(cast("list[str]", sources))
+        refresh_seconds = duration("trusted_time.refresh_interval", timedelta(seconds=DEFAULT_REFRESH_INTERVAL)).total_seconds()
+        if not refresh_seconds:
+            raise ValueError("trusted_time.refresh_interval must be positive")
+
+        return cls(
+            storage_root=path("storage.storage_root"),
+            state_directory=path("storage.state_directory"),
+            socket_path=path("socket.socket_path"),
+            target_pack_size_bytes=integer("storage.target_pack_size_bytes", DEFAULT_TARGET_SIZE),
+            minimum_protection=duration("protection.minimum_protection", DEFAULT_PROTECTION_DURATION),
+            memory_budget_mib=integer("limits.memory_budget_mib", DEFAULT_MEMORY_BUDGET // _MIB),
+            max_repository_operations=integer("limits.max_repository_operations", DEFAULT_MAX_REPOSITORY_OPERATIONS),
+            max_backup_jobs=integer("limits.max_backup_jobs", DEFAULT_MAX_BACKUP_JOBS),
+            pull_start=utc_time("pull.start_utc", DEFAULT_PULL_START),
+            pull_pause_seconds=duration("pull.pause_between_clients", timedelta(seconds=DEFAULT_PULL_PAUSE_SECONDS)).total_seconds(),
+            compact_start=utc_time("maintenance.start_utc", time()) if "maintenance.start_utc" in values else None,
+            compact_pause_seconds=duration("maintenance.after_pull_delay", timedelta(seconds=DEFAULT_COMPACT_PAUSE_SECONDS)).total_seconds(),
+            compact_threshold_percent=integer("maintenance.compact_threshold_percent", DEFAULT_COMPACT_THRESHOLD_PERCENT, minimum=0, maximum=100),
+            time_sources=time_sources,
+            time_refresh_seconds=refresh_seconds,
+        )

@@ -17,16 +17,26 @@ from p8472backup.server.snapshot_listing import SnapshotListing
 from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, SnapshotService, backup_temporary_prefix, configured_protection_duration
 from p8472backup.server.snapshot_writer import BackupRecords
+from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
 class ServerFacade:
     """Provide the server facade for operations on client repositories."""
 
-    def __init__(self, storage_root: Path, *, server_fqdn: str, protection_duration: timedelta | None = None, compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT) -> None:
+    def __init__(
+        self,
+        storage_root: Path,
+        *,
+        server_fqdn: str,
+        protection_duration: timedelta | None = None,
+        compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT,
+        target_pack_size_bytes: int = DEFAULT_TARGET_SIZE,
+    ) -> None:
         if not server_fqdn or not server_fqdn.isprintable():
             raise ValueError("A server FQDN is required")
         self._protection_duration = configured_protection_duration(protection_duration)
         self._compact_threshold_percent = compact_threshold_percent
+        self._target_pack_size_bytes = target_pack_size_bytes
         self._storage_root = storage_root.resolve(strict=True)
         self._server_fqdn = server_fqdn
 
@@ -109,7 +119,7 @@ class ServerFacade:
                 parse_prune_rule(prune)
                 with snapshots.backup_run(repository, backup_set, lock, auto_cleanup=auto_cleanup) as snapshot_id:
                     repository_service.save_prune_rule(repository, backup_set, lock, prune, temporary_prefix=backup_temporary_prefix(snapshot_id))
-                    snapshot = snapshots.create_snapshot(repository, backup_set_id, records, lock=lock, snapshot_id=snapshot_id, protection_duration=self._protection_duration, comment=comment)
+                    snapshot = snapshots.create_snapshot(repository, backup_set_id, records, lock=lock, snapshot_id=snapshot_id, protection_duration=self._protection_duration, target_size=self._target_pack_size_bytes, comment=comment)
                 try:
                     snapshots.prune(repository, backup_set, lock, prune_rule=prune, protection_duration=self._protection_duration)
                 except MemoryBusyError as error:
@@ -181,7 +191,7 @@ class ServerFacade:
     def compact(self, client_id: UUID) -> None:
         """Reclaim unused pack space under the repository lock."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="compact", kind="maintenance") as (repository, lock):
-            SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent)
+            SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent, target_size=self._target_pack_size_bytes)
 
     def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None) -> SnapshotListing:
         """List published snapshots for the verified client."""

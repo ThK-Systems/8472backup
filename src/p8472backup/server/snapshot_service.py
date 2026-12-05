@@ -466,10 +466,12 @@ class SnapshotService:
             os.fsync(output.fileno())
         sync_directory(marker.parent)
 
-    def compact(self, repository: Repository, lock: RepositoryLock, *, threshold_percent: int) -> None:
+    def compact(self, repository: Repository, lock: RepositoryLock, *, threshold_percent: int, target_size: int = DEFAULT_TARGET_SIZE) -> None:
         """Reclaim dead pack space while preserving all published snapshot objects."""
         if not 0 <= threshold_percent <= 100:
             raise ValueError("Compaction threshold must be between 0 and 100 percent")
+        if target_size <= 0:
+            raise ValueError("Pack target size must be positive")
         marker = self._compaction_marker(repository, lock)
         registry = self._check_registry(repository, lock)
         domains = self._snapshots_by_key(repository, registry)
@@ -504,7 +506,7 @@ class SnapshotService:
             directory = self._backup_directory(repository.packs_root / str(key_id), lock)
             self._discard_compaction_temporary_files(directory)
             if selected[key_id]:
-                self._compact_key_domain(repository, lock, key_id, snapshots, directory, selected[key_id])
+                self._compact_key_domain(repository, lock, key_id, snapshots, directory, selected[key_id], target_size)
             # Confirm unlinks that may already be visible after an interrupted attempt.
             sync_directory(directory)
         marker.unlink()
@@ -519,7 +521,7 @@ class SnapshotService:
                 raise InconsistentStateError(f"Unexpected compaction temporary file: {path.name}")
             path.unlink()
 
-    def _compact_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], directory: Path, selected: set[int]) -> None:
+    def _compact_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], directory: Path, selected: set[int], target_size: int) -> None:
         with self._compaction_index(repository, lock, key_id, snapshots) as (index, live, _):
 
             def live_records() -> Generator[tuple[Object, BinaryIO]]:
@@ -534,7 +536,7 @@ class SnapshotService:
                                 yield obj, body
 
             with closing(live_records()) as records:
-                self._write_packs(records, index, lock, directory, DEFAULT_TARGET_SIZE, temporary_prefix=_COMPACTION_TEMPORARY_PREFIX, relocate=True)
+                self._write_packs(records, index, lock, directory, target_size, temporary_prefix=_COMPACTION_TEMPORARY_PREFIX, relocate=True)
             index.discard_packs(selected)
             findings: list[str] = []
             self._check_snapshot_catalogues(repository, lock, snapshots, index, findings)

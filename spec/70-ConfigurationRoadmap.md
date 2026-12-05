@@ -2,7 +2,7 @@
 
 Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backup-Spec.md) remains authoritative. This document records settings to design incrementally; it does not define a configuration schema or request implementation.
 
-**Planned** means configurability is already agreed. **Candidate** means a possible setting derived from an unresolved design or operations topic; it is not yet a requirement. Names below describe concepts, not final configuration keys. Configuration file locations and syntax remain open.
+**Planned** means configurability is already agreed. **Candidate** means a possible setting derived from an unresolved design or operations topic. The sample server configuration documents implemented keys and syntax.
 
 ## Client configuration
 
@@ -22,27 +22,29 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 
 ## Server configuration
 
+`server.toml` is optional. The server and server-side SSH connector look for it in `P8472BACKUP_CONFIG_DIR` (with `8472BACKUP_CONFIG_DIR` as a compatibility alias), `~/.config/8472backup`, `~/.8472backup`, then `/etc/8472backup`. They use the first file found. Missing settings use their defaults. Invalid values stop startup. Relative paths start at the directory containing the file. The server derives its advertised FQDN from the system. See [the sample](../samples/server-config.toml) for all supported options.
+
 | Setting | Status | Scope and current direction |
 | --- | --- | --- |
-| Minimum protection duration | Default in use | The façade and scheduled maintenance use seven days by default. Effective expiry is the later of the stored deadline and the commit time plus the configured interval. Retention may delete a snapshot only after this deadline. Server TOML and per-repository configuration are planned. |
+| Minimum protection duration | Configurable | The façade and scheduled maintenance use seven days by default. Effective expiry is the later of the stored deadline and the commit time plus the configured interval. Retention may delete a snapshot only after this deadline. Per-repository configuration remains planned. |
 | Chunk sizes | Planned | Server-defined minimum, target, and maximum, communicated to the source before chunking. Initial defaults: 512 KiB, approximately 2 MiB, and 8 MiB. Larger configurations are possible within supported implementation and stored-object limits. Host/set configuration scope and validation remain open. |
-| Pull schedule | Planned | Start the daily server batch at 02:00 UTC by default. Run registered pull jobs one at a time, with a configurable pause of five minutes by default between jobs. Push hosts use an external client-side scheduler. Configuration syntax and restart behavior remain open. |
+| Pull schedule | Configurable | Start the daily server batch at 02:00 UTC by default. Run registered pull jobs one at a time, with a configurable pause of five minutes by default between jobs. Push hosts use an external client-side scheduler. |
 | Cron expressions for pull schedules | Candidate | If schedules per host or backup set need cron expressions, consider Debian Trixie's `python3-croniter` for calculating run times from UTC timestamps supplied by the trusted clock. The server scheduler remains responsible for starting jobs. |
-| Concurrent backup-set operations | Default in use | The common backup entry point allows up to three active backups per server process. The scheduler waits for capacity before dispatching a pull. The push wait response is part of client transport. |
-| Repository and service locations | Candidate | Server repository roots with explicit service-account and access rules. Exact deployment options remain open. |
-| Unix socket path | Default in use | The local listener uses `/run/user/<uid>/8472backup.sock`, where `<uid>` is the effective server user ID. Configuration in the server TOML is planned. |
-| Target pack size | Planned | The server controls the target size of new packs. The default is 50 MB (50,000,000 bytes). Close the pack after the complete record that reaches or exceeds the target. The target is independent of chunk-size limits. |
+| Concurrent backup-set operations | Configurable | The common backup entry point allows up to three active backups per server process by default. The scheduler waits for capacity before dispatching a pull. The push wait response is part of client transport. |
+| Repository location | Configurable | `storage.storage_root` enables repository commands, pull discovery, and scheduled maintenance. The default server starts without a repository root and can answer version requests. |
+| Unix socket path | Configurable | The local listener and SSH connector use `/run/user/<uid>/8472backup.sock` by default, where `<uid>` is the effective server user ID. |
+| Target pack size | Configurable | Backup and compaction use 50 MB (50,000,000 bytes) by default. Close the pack after the complete record that reaches or exceeds the target. The target is independent of chunk-size limits. |
 | Pack buffering | Candidate | Buffering limits remain open within the shared memory budget. |
 | Admission and resource limits | Candidate | Host/repository quotas and server concurrency/resource bounds. Reaching a limit must reject or delay new work rather than evict protected history. |
-| Concurrent repository operations | Default in use | The server allows up to ten active repository operations per process, including readers and maintenance. Backups also use a backup slot. |
-| Shared memory budget | Default in use | Active server operations share 128 MiB in reservations for working data, including index buffers, catalogues, and processing workspace. Index loads and buffer growth reserve before allocating. A temporary shortage reports busy, while an operation exceeding the whole budget reports a size error. Reservations estimate working memory and exclude process RSS overhead and caller-owned data. TOML configuration is planned. |
-| Server state directory | Default in use | `/var/lib/8472backup` holds local server state, including snapshot metadata recovery under `recovery/`. TOML configuration is planned. |
+| Concurrent repository operations | Configurable | The server allows up to ten active repository operations per process by default, including readers and maintenance. Backups also use a backup slot. |
+| Shared memory budget | Configurable | Active server operations share 128 MiB by default in reservations for working data, including index buffers, catalogues, and processing workspace. Index loads and buffer growth reserve before allocating. A temporary shortage reports busy, while an operation exceeding the whole budget reports a size error. Reservations estimate working memory and exclude process RSS overhead and caller-owned data. |
+| Server state directory | Configurable | `/var/lib/8472backup` holds local server state by default, including snapshot metadata recovery under `recovery/`. |
 | Timeouts and retries | Candidate | Pull connection attempts and operation failure handling. Define bounded retries and commit acknowledgement semantics before choosing options. |
-| Compaction threshold | Default in use | A pack qualifies when its reclaimable share reaches the threshold, which defaults to 25 percent. Server TOML configuration is planned. |
-| Compact start | Implemented in the scheduler | Default `0` schedules maintenance 30 minutes after the daily pull batch. A fixed daily UTC start is also supported. Maintenance starts when repository capacity is available and no backups are active. |
-| Maintenance scheduling | Implemented for local repositories | Retired-scope cleanup and due compaction share operation capacity and the memory budget. They run asynchronously under each repository's exclusive lock. Contended repositories can retry in a later maintenance window. |
+| Compaction threshold | Configurable | A pack qualifies when its reclaimable share reaches the threshold, which defaults to 25 percent. |
+| Compact start | Configurable | If enabled, maintenance starts 30 minutes after the daily pull batch by default. A fixed daily UTC start is also supported. Maintenance starts when repository capacity is available and no backups are active. |
+| Maintenance scheduling | Configurable | Retired-scope cleanup and due compaction share operation capacity and the memory budget. They run asynchronously under each repository's exclusive lock. Contended repositories can retry in a later maintenance window. |
 | Logging verbosity | Candidate | Service diagnostics suitable for systemd/journald. Report completion, failure, and maintenance outcomes accurately. |
-| Trusted time sources and clock parameters | Candidate | Configure the HTTPS time-source list and trusted-clock parameters, including timeout, quorum spread, refresh interval, correction limit, suspend tolerance, and protection uncertainty margin. Initial defaults are defined centrally in Python; TOML integration is deferred. Validate source availability, freshness, accuracy, and infrastructure independence before production acceptance. The proposed correction limit, suspend detection, and protection margin require architectural review. |
+| Trusted time sources and refresh interval | Configurable | The server uses authenticated NTS and refreshes hourly by default. Validate source availability, freshness, accuracy, and infrastructure independence when changing the source list. Other trusted-clock settings remain centrally defined in Python. |
 
 Do not turn every implementation constant into an option. Add a setting when its use case, authority, validation, default, and effect on existing backups are understood.
 

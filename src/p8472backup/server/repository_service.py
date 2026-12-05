@@ -22,6 +22,7 @@ from p8472backup.server.metadata_recovery import MetadataRecovery
 from p8472backup.server.repository import BackupMode, BackupSet, Repository
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SNAPSHOT_REGISTRY_VERSION, SnapshotService
 from p8472backup.storage.file.index import LocationIndex
+from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
 _METADATA_NAME = "repository.json"
@@ -315,7 +316,7 @@ class RepositoryService:
 
         SnapshotService().remove_unprotected_snapshots(repository, repository.backup_sets.values(), lock, protection_duration=protection_duration)
 
-    def maintain_repository(self, storage_root: Path, client_id: UUID, *, protection_duration: timedelta, compact_threshold_percent: int) -> None:
+    def maintain_repository(self, storage_root: Path, client_id: UUID, *, protection_duration: timedelta, compact_threshold_percent: int, target_pack_size_bytes: int = DEFAULT_TARGET_SIZE) -> None:
         """Finish due deletions and compact the remaining repository under its lock."""
         detached = False
         try:
@@ -329,7 +330,7 @@ class RepositoryService:
                 if not detached:
                     snapshots = SnapshotService()
                     if snapshots.compaction_pending(repository, lock):
-                        snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent)
+                        snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent, target_size=target_pack_size_bytes)
         except OSError, ValueError, InconsistentStateError, MemoryLimitError:
             # The repository context logs the failure once.
             return

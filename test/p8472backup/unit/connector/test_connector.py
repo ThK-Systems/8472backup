@@ -18,22 +18,14 @@ from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
 
 
-_CONNECTOR_COMMAND = """
-from pathlib import Path
-from sys import argv
-
-from p8472backup.connector import main
-
-main.DEFAULT_SOCKET_PATH = Path(argv[1])
-main.main(argv[2:])
-"""
-
-
-def test_connector_dev_logs_leave_stdout_for_protocol_bytes(monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
+def test_connector_dev_logs_leave_stdout_for_protocol_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
     monkeypatch.setenv("P8472BACKUP_ENV", "dev")
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(Log, "_logger", logging.Logger("test-connector"))
+    (tmp_path / "server.toml").write_text('[socket]\nsocket_path = "custom.sock"\n', encoding="utf-8")
 
-    async def relay(_path: Path, _stdin: int, stdout: int, _client_id: UUID | None) -> None:
+    async def relay(path: Path, _stdin: int, stdout: int, _client_id: UUID | None) -> None:
+        assert path == tmp_path / "custom.sock"
         Log.info("Connector ready")
         os.write(stdout, b"\x00\x01\xff")
 
@@ -49,7 +41,8 @@ def test_connector_dev_logs_leave_stdout_for_protocol_bytes(monkeypatch: pytest.
 
 @asynccontextmanager
 async def _connector(path: Path, *, client_id: UUID | None = None, ssh_connection: str | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
-    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev"}
+    (path.parent / "server.toml").write_text(f'[socket]\nsocket_path = "{path.name}"\n', encoding="utf-8")
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev", "P8472BACKUP_CONFIG_DIR": str(path.parent)}
     if ssh_connection is None:
         env.pop("SSH_CONNECTION", None)
     else:
@@ -57,9 +50,8 @@ async def _connector(path: Path, *, client_id: UUID | None = None, ssh_connectio
     identity = (str(client_id),) if client_id is not None else ()
     process = await asyncio.create_subprocess_exec(
         sys.executable,
-        "-c",
-        _CONNECTOR_COMMAND,
-        str(path),
+        "-m",
+        "p8472backup.connector.main",
         *identity,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,

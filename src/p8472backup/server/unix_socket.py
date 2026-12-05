@@ -167,8 +167,8 @@ async def _handle_connection(
                     Log.warning("Repository initialization denied request_id=%d", request.request_id)
                     payload = b"Repository initialization is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Repository initialization requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Repository initialization requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -187,7 +187,7 @@ async def _handle_connection(
                 if dev or authenticated_id is None:
                     denial = b"SSH initialization is not authorized on this connection"
                 elif facade is None:
-                    denial = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    denial = b"storage.storage_root is not configured on the server"
                 elif not pull_key:
                     denial = b"Server pull public key is unavailable"
                 if denial is None:
@@ -205,8 +205,8 @@ async def _handle_connection(
                     Log.warning("Backup mode change denied request_id=%d", request.request_id)
                     payload = b"Changing the backup mode is not authorized on this connection"
                 elif facade is None:
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
-                    Log.warning("Backup mode change requires P8472BACKUP_STORAGE_ROOT")
+                    payload = b"storage.storage_root is not configured on the server"
+                    Log.warning("Backup mode change requires storage.storage_root")
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -222,8 +222,8 @@ async def _handle_connection(
                     verb = "Removing" if removing else "Adding"
                     payload = f"{verb} a backup set is not authorized on this connection".encode("ascii")
                 elif facade is None:
-                    Log.warning("Backup set operation requires P8472BACKUP_STORAGE_ROOT action=%s", action_name)
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Backup set operation requires storage.storage_root action=%s", action_name)
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -237,8 +237,8 @@ async def _handle_connection(
                     Log.warning("Repository removal denied request_id=%d", request.request_id)
                     payload = b"Removing the repository is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Repository removal requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Repository removal requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     try:
                         await asyncio.to_thread(facade.remove_repository, authenticated_id)
@@ -257,8 +257,8 @@ async def _handle_connection(
                     Log.warning("Snapshot listing denied request_id=%d", request.request_id)
                     payload = b"Listing snapshots is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Snapshot listing requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Snapshot listing requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -271,8 +271,8 @@ async def _handle_connection(
                     Log.warning("Prune denied request_id=%d", request.request_id)
                     payload = b"Pruning snapshots is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Prune requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Prune requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
@@ -287,8 +287,8 @@ async def _handle_connection(
                     Log.warning("Compaction denied request_id=%d", request.request_id)
                     payload = b"Compacting the repository is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Compaction requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Compaction requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     try:
                         await asyncio.to_thread(facade.compact, authenticated_id)
@@ -315,8 +315,8 @@ async def _handle_connection(
                     Log.warning("Check denied request_id=%d", request.request_id)
                     payload = b"Checking the repository is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Check requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Check requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     response_sub_action, payload = await asyncio.to_thread(_check_repository, facade, authenticated_id, request.sub_action)
             case header.Action.RECOVER | header.Action.RESTORE | header.Action.CHECK:
@@ -330,8 +330,8 @@ async def _handle_connection(
                     Log.warning("Protected key request denied request_id=%d", request.request_id)
                     payload = b"Retrieving a protected key is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Protected key retrieval requires P8472BACKUP_STORAGE_ROOT")
-                    payload = b"P8472BACKUP_STORAGE_ROOT is not configured on the server"
+                    Log.warning("Protected key retrieval requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         set_id = UUID(bytes=await reader.readexactly(header.UUID_BYTES))

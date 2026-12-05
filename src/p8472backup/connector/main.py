@@ -9,6 +9,7 @@ from uuid import UUID
 
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
+from p8472backup.server.config import ServerConfig
 from p8472backup.server.unix_socket import DEFAULT_SOCKET_PATH
 
 
@@ -23,7 +24,8 @@ def main(argv: list[str] | None = None) -> None:
         if len(args) > 1:
             raise ValueError("Expected at most one client UUID")
         client_id = UUID(args[0]) if args else None
-        asyncio.run(_relay(DEFAULT_SOCKET_PATH, sys.stdin.fileno(), sys.stdout.fileno(), client_id))
+        socket_path = ServerConfig.load().socket_path or DEFAULT_SOCKET_PATH
+        asyncio.run(_relay(socket_path, sys.stdin.fileno(), sys.stdout.fileno(), client_id))
     except (OSError, ValueError) as error:
         Log.error("Connector stopped: %s", error)
         raise SystemExit(1) from error

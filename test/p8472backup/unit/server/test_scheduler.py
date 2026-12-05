@@ -23,6 +23,8 @@ from p8472backup.server import main, trusted_time
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.json_file import sync_directory
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.memory import reserve_workspace
+from p8472backup.server.metadata_recovery import server_state_directory
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_PAUSE_SECONDS, Scheduler
 from p8472backup.server.server_facade import ServerFacade
@@ -32,11 +34,13 @@ from p8472backup.server.trusted_time import TrustedTime
 @pytest.mark.parametrize("storage_configured", (False, True))
 def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, storage_configured: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_DEV_STORAGE_ROOT", raising=False)
+    monkeypatch.setattr("p8472backup.common.config._SYSTEM_CONFIG_DIR", tmp_path / "etc")
     monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", tmp_path / "server.sock")
+    monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path / "ignored"))
     if storage_configured:
-        monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path))
-    else:
-        monkeypatch.delenv("P8472BACKUP_STORAGE_ROOT", raising=False)
+        (tmp_path / "server.toml").write_text('[storage]\nstorage_root = "."\n', encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_COMPACT_THRESHOLD_PERCENT", "invalid")
     monkeypatch.setenv("P8472BACKUP_PROTECTION_SECONDS", "invalid")
 
@@ -47,7 +51,17 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
         main.main()
 
     assert scheduler.call_count == 2
-    scheduler.assert_called_with(pull_storage_root=tmp_path if storage_configured else None)
+    scheduler.assert_called_with(
+        pull_storage_root=tmp_path if storage_configured else None,
+        pull_start=time(2),
+        pull_pause_seconds=300,
+        storage_root=tmp_path if storage_configured else None,
+        compact_start=0,
+        compact_pause_seconds=1800,
+        compact_threshold_percent=25,
+        protection_duration=timedelta(days=7),
+        target_pack_size_bytes=50_000_000,
+    )
     assert scheduler.return_value.run.await_count == 2
     identity = tmp_path / ".ssh" / "8472backup-server"
     assert S_IMODE(identity.stat().st_mode) == 0o600
@@ -57,6 +71,80 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
     comment = f"8472backup-server@{getfqdn()}"
     assert public[2] == comment.encode()
     assert [message for message in caplog.messages if message.startswith("Server SSH key pair created")] == [f"Server SSH key pair created private_key={identity} public_key={public_key} comment={comment}"]
+
+
+def test_server_applies_config_at_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_DEV_STORAGE_ROOT", raising=False)
+    (tmp_path / "server.toml").write_text(
+        """\
+[storage]
+storage_root = "."
+state_directory = "state"
+target_pack_size_bytes = 1234
+[socket]
+socket_path = "custom.sock"
+[protection]
+minimum_protection = "2h"
+[limits]
+memory_budget_mib = 4
+max_repository_operations = 2
+max_backup_jobs = 1
+[pull]
+start_utc = 04:30:00
+pause_between_clients = "8m"
+[maintenance]
+compact_threshold_percent = 31
+after_pull_delay = "11m"
+[trusted_time]
+refresh_interval = "2h"
+sources = ["time.example.org", "time.example.net"]
+""",
+        encoding="utf-8",
+    )
+
+    def check_worker() -> None:
+        assert server_state_directory() == tmp_path / "state"
+        with reserve_operation("backup"):
+            with pytest.raises(ServerBusyError), reserve_operation("backup"):
+                pytest.fail("Expected the configured backup limit")
+            with reserve_operation(), pytest.raises(ServerBusyError), reserve_operation():
+                pytest.fail("Expected the configured repository operation limit")
+            with pytest.raises(MemoryLimitError):
+                reserve_workspace("test", 4 * 1024**2)
+
+    async def check_startup() -> None:
+        assert (tmp_path / "custom.sock").is_socket()
+        await asyncio.to_thread(check_worker)
+
+    async def keep_clock_running() -> None:
+        await asyncio.Event().wait()
+
+    clock = Mock(spec=TrustedTime)
+    clock.run.side_effect = keep_clock_running
+    with (
+        patch.object(main, "TrustedTime", return_value=clock) as trusted_clock,
+        patch.object(main, "ensure_ssh_key_pair", return_value=(None, b"public key")),
+        patch.object(main, "ServerFacade", wraps=ServerFacade) as facade,
+        patch.object(main, "Scheduler", autospec=True) as scheduler,
+    ):
+        scheduler.return_value.run.side_effect = check_startup
+        asyncio.run(main._run_server())
+
+    trusted_clock.assert_called_once_with(("time.example.org", "time.example.net"), refresh_interval=7200)
+    facade.assert_called_once_with(tmp_path, server_fqdn=getfqdn(), protection_duration=timedelta(hours=2), compact_threshold_percent=31, target_pack_size_bytes=1234)
+    scheduler.assert_called_once_with(
+        pull_storage_root=tmp_path,
+        pull_start=time(4, 30),
+        pull_pause_seconds=480,
+        storage_root=tmp_path,
+        compact_start=0,
+        compact_pause_seconds=660,
+        compact_threshold_percent=31,
+        protection_duration=timedelta(hours=2),
+        target_pack_size_bytes=1234,
+    )
+    scheduler.return_value.run.assert_awaited_once()
 
 
 @pytest.mark.parametrize("value", (-1, 101))

@@ -11,10 +11,10 @@ from tempfile import NamedTemporaryFile
 from typing import cast
 
 from p8472backup.archive.datacontent import COMPRESSION_ALGORITHMS
+from p8472backup.common.config import config_directories
 from p8472backup.common.log import Log
 
 
-_SYSTEM_CONFIG_DIR = Path("/etc/8472backup")
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
 _DEFAULT_MAX_RSS_MIB = 128
 _DEFAULT_COMPRESSION = "zstd"
@@ -26,10 +26,7 @@ RETENTION_SUFFIXES = {"hours": "h", "days": "d", "weeks": "w", "months": "M", "q
 
 def find_config_dir() -> Path | None:
     """Return the first directory containing a client or backup set TOML."""
-    for location in (os.getenv("8472BACKUP_CONFIG_DIR"), "~/.config/8472backup", "~/.8472backup", _SYSTEM_CONFIG_DIR):
-        if not location:
-            continue
-        directory = Path(location).expanduser()
+    for directory in config_directories():
         try:
             if backup_set_files(directory) or (directory / "client.toml").is_file():
                 return directory
@@ -41,7 +38,7 @@ def find_config_dir() -> Path | None:
 def backup_set_files(directory: Path) -> dict[str, Path]:
     """Find backup set TOMLs by name."""
     with scandir(directory) as entries:
-        return {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", ".toml") and entry.is_file()}
+        return {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", "server.toml", ".toml") and entry.is_file()}
 
 
 def ssh_config_for_server(directory: Path | None, fqdn: str | None, ip: str) -> Path | None:

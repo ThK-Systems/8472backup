@@ -57,12 +57,12 @@ from p8472backup.storage.file.index import LocationIndex
 def connector_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     monkeypatch.setattr(metadata_recovery, "DEFAULT_STATE_DIRECTORY", tmp_path / "recovery-state")
     connector = tmp_path / "8472backup-connector"
-    socket_path = tmp_path / "server.sock"
+    (tmp_path / "server.toml").write_text('[socket]\nsocket_path = "server.sock"\n', encoding="utf-8")
     connector.write_text(
         f"""#!{sys.executable}
-from pathlib import Path
+from os import environ
 from p8472backup.connector import main
-main.DEFAULT_SOCKET_PATH = Path({str(socket_path)!r})
+environ["P8472BACKUP_CONFIG_DIR"] = {str(tmp_path)!r}
 main.main()
 """,
         encoding="utf-8",
@@ -358,7 +358,7 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
 
 
 def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_ENV", "8472BACKUP_CONFIG_DIR"):
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_ENV", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     monkeypatch.setattr(client_state, "_STATE_DIRECTORY", Path(version_environment["TEST_STATE_ROOT"]))
     with client_state.locked_client_state(None, dev=False) as (_, state, _):
@@ -388,7 +388,7 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
             with pytest.raises(ValueError, match="Protected key retrieval failed"):
                 await BackupOperations.unlock_key(state, set_id)
         async with open_unix_socket(tmp_path / "server.sock"):
-            with pytest.raises(ValueError, match="P8472BACKUP_STORAGE_ROOT is not configured"):
+            with pytest.raises(ValueError, match="storage.storage_root is not configured"):
                 await BackupOperations.unlock_key(state, set_id)
 
     asyncio.run(check())
@@ -419,7 +419,7 @@ def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, ve
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     facade.remove_backup_set(state.client_id, state.backup_sets["retired"])
 
-    directory = Path(version_environment["8472BACKUP_CONFIG_DIR"])
+    directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
     for name in ("first", "second"):
         (directory / f"{name}.toml").write_text(f'[common]\npaths = ["{name}.txt"]\n', encoding="utf-8")
         if name != "first" or not fail_first:
@@ -467,7 +467,7 @@ def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_pa
     changed = source / "changed"
     changed.write_bytes(b"first version")
     (source / "stable").write_bytes(b"unchanged bytes")
-    set_file = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    set_file = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
     (set_file.parent / "client.toml").write_text(
         '[compression]\npadding = true\n[cleanup]\nauto-cleanup = false\n[cleanup.server."backup.example.net"]\nauto-cleanup = true\n',
         encoding="utf-8",
@@ -645,7 +645,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     report.write_bytes(b"old report")
     report.chmod(0o640)
     (source / "link").symlink_to(report.name)
-    config = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
     config.write_text('[common]\npaths = ["../source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
     old_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id))
     old_metadata = [obj.object_id for obj, _ in old_objects if obj.object_type == TYPE_METADATA]
@@ -802,7 +802,7 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
     clock.bounds.return_value = (clock.now.return_value,) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
-    config_directory = Path(version_environment["8472BACKUP_CONFIG_DIR"])
+    config_directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
     config = config_directory / "first.toml"
     rules = config_directory / "first.ignore"
     config.write_text('[common]\npaths = ["../docs", "../notes.txt"]\n[exclusions]\nexclusions_files = ["first.ignore"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
@@ -989,7 +989,7 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
             assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: Snapshot pruning failed\n")
 
         async with open_unix_socket(socket_path):
-            assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+            assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: storage.storage_root is not configured on the server\n")
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         active = {name: set_id for name, set_id in sets.items() if name != "empty"}
@@ -1046,7 +1046,7 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
             assert not old_pack.exists()
             assert sum(pack.stat().st_size for pack in directory.glob("*.pack")) < bytes_before
         async with open_unix_socket(socket_path):
-            assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+            assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: storage.storage_root is not configured on the server\n")
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = instant
@@ -1194,7 +1194,7 @@ def test_client_check_reports_multiple_repo_findings_and_busy(tmp_path: Path, ve
             with patch.object(header, "MAX_LIST_BYTES", 1):
                 assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: Repository check report exceeds the maximum response size\n")
         async with open_unix_socket(socket_path):
-            assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+            assert await _run_client(version_environment, "check") == (1, b"", b"ERROR Check failed: storage.storage_root is not configured on the server\n")
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
@@ -1267,7 +1267,7 @@ def init_environment(tmp_path: Path, connector_environment: dict[str, str], monk
     host_key.write_bytes(_ed25519_key(b"\x42" * 32) + b"\n")
     return connector_environment | {
         "HOME": str(home),
-        "8472BACKUP_CONFIG_DIR": str(config),
+        "P8472BACKUP_CONFIG_DIR": str(config),
         "TEST_STATE_ROOT": str(tmp_path / "8472backup" / "state"),
         "TEST_CLIENT_HOST_KEY": str(host_key),
     }
@@ -1329,7 +1329,7 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
     storage = tmp_path / "storage"
     storage.mkdir()
     path = tmp_path / "server.sock"
-    monkeypatch.setattr(server_main, "DEFAULT_SOCKET_PATH", path)
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_DEV_STORAGE_ROOT", str(storage))
     clock = Mock(spec=TrustedTime)
 
@@ -1337,7 +1337,7 @@ def test_dev_init_creates_repository_and_rejects_retry(tmp_path: Path, init_envi
         await asyncio.Future[None]()
 
     clock.run.side_effect = refresh
-    monkeypatch.setattr(server_main, "TrustedTime", lambda: clock)
+    monkeypatch.setattr(server_main, "TrustedTime", Mock(return_value=clock))
 
     async def check() -> None:
         daemon = asyncio.create_task(server_main._run_server())
@@ -1539,7 +1539,7 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
     facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
     name = "first" if known_locally else "second"
     set_id = first
-    config = Path(version_environment["8472BACKUP_CONFIG_DIR"]) / f"{name}.toml"
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / f"{name}.toml"
     config_bytes = config.read_bytes()
     if not known_locally:
         set_id = uuid4()
@@ -1607,7 +1607,7 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
 
     async def check() -> None:
         async with open_unix_socket(socket_path):
-            assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: P8472BACKUP_STORAGE_ROOT is not configured on the server\n")
+            assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: storage.storage_root is not configured on the server\n")
             assert state_path.read_bytes() == original
 
         async with open_unix_socket(socket_path, facade=facade):
@@ -1675,7 +1675,7 @@ def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_en
     state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "test passphrase", {"first": uuid4()}, BackupMode.PULL)
     connector = str(tmp_path / "8472backup-connector")
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
-    expected = "Server pull public key is unavailable" if storage_configured else "P8472BACKUP_STORAGE_ROOT is not configured on the server"
+    expected = "Server pull public key is unavailable" if storage_configured else "storage.storage_root is not configured on the server"
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
@@ -1695,7 +1695,7 @@ def test_init_rejects_missing_custom_ssh_config(tmp_path: Path, init_environment
     assert status == 1
     assert error == f"ERROR Init failed: SSH config file does not exist: {missing}\n".encode()
     assert not tuple(Path(init_environment["TEST_STATE_ROOT"]).glob("*.toml"))
-    assert not (Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml").exists()
+    assert not (Path(init_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml").exists()
 
 
 @pytest.mark.parametrize(("matched", "mode", "custom"), [(True, BackupMode.PULL, False), (False, BackupMode.PULL, False), (True, BackupMode.PUSH, False), (True, BackupMode.PUSH, True)])
@@ -1769,7 +1769,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                     assert not identity.exists()
                     assert b"<public key for your SSH identity>" in stdout
                     assert b"Also back up the client SSH key" not in stdout
-                    configured = Path(init_environment["8472BACKUP_CONFIG_DIR"]) / "client.toml"
+                    configured = Path(init_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml"
                     assert tomllib.loads(configured.read_text(encoding="utf-8"))["ssh"]["server"]["127.0.0.1"]["config"] == str(ssh_config)
                 else:
                     assert b"Also back up the client SSH key at ~/.ssh/8472backup-client." in stdout

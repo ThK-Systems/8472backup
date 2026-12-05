@@ -186,7 +186,7 @@ The optional `client.toml` setting `[backup].max_in_flight_batches` limits the n
 
 `[common].max_rss` in `client.toml` sets a soft resident memory target in MiB. It accepts a positive integer and defaults to 128. The client uses its estimated headroom after unlocking the key to size backup batches and decide whether to read ahead during recovery. Key derivation and processing a single object can exceed this target.
 
-Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
+Each backup set has its own local TOML file defining source selections, exclusions, and requested retention. Client backup-set discovery skips the reserved names `client.toml` and `server.toml`. Sections other than `[common]` can use `[section.server."<fqdn-or-ip>"]` to replace that section's defaults for a server. The remaining schema details are OPEN.
 
 Both files may define `[common].one_file_system`, `[cleanup].auto-cleanup`, and `[compression]`. Resolve server overrides within each file, preferring the saved FQDN over the saved IP address. Then apply the set values over the client defaults per key. A set's `[exclusions]` or `[retention]` table replaces the corresponding client table in full, including when the set table is empty. Source paths belong to the backup-set file.
 

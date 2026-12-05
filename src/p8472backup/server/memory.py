@@ -10,6 +10,7 @@ from p8472backup.common.error import MemoryBusyError, MemoryLimitError
 
 
 DEFAULT_MEMORY_BUDGET = 128 * 1024 * 1024
+memory_budget_override: ContextVar[int | None] = ContextVar("memory_budget_override", default=None)
 _IO_WORKSPACE = 1024 * 1024
 _budget_lock = Lock()
 _reserved_memory = 0
@@ -28,9 +29,10 @@ class _OperationMemory:
             if not self.active:
                 return
             if difference > 0:
-                if self.reserved + difference > DEFAULT_MEMORY_BUDGET:
+                budget = memory_budget_override.get() or DEFAULT_MEMORY_BUDGET
+                if self.reserved + difference > budget:
                     raise MemoryLimitError("Operation exceeds the server memory budget")
-                if _reserved_memory + difference > DEFAULT_MEMORY_BUDGET:
+                if _reserved_memory + difference > budget:
                     raise MemoryBusyError("Server memory is currently reserved by other operations")
             self.reserved += difference
             _reserved_memory += difference

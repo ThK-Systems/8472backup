@@ -4,7 +4,7 @@ See the [project specification](10-8472backup-Spec.md) and the [client backlog](
 
 ## 1. Server configuration and integration
 
-Load server settings from TOML, including the state directory and memory budget, and pass settings to the façade and scheduler. Add the systemd unit with journal integration and deployment version stamping with the full Git commit ID.
+Add the systemd unit with journal integration and deployment version stamping with the full Git commit ID. Optional server TOML configuration is implemented. See the [configuration roadmap](70-ConfigurationRoadmap.md#server-configuration).
 
 ## 2. Scheduling and resource limits
 

@@ -28,7 +28,7 @@ def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, mo
     config_directory.mkdir()
     for name in ("firstset", "second.set"):
         (config_directory / f"{name}.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
-    monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_directory))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
     user_input = 'example "🔑"\\\n\x7f'
     args = ["init", "BACKUP.EXAMPLE.NET.", "--dev", f"--passphrase={user_input}"]
     path = dev_home / ".state" / "8472backup" / "backup.example.net.toml"
@@ -70,7 +70,7 @@ def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pyte
     (config_directory / "firstset.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
     state_directory = dev_home / "8472backup" / "state"
     client_id = str(UUID(int=1))
-    monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(config_directory))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
     monkeypatch.setenv("P8472BACKUP_CLIENT_ID", client_id)
     monkeypatch.setattr(state, "_STATE_DIRECTORY", state_directory)
 

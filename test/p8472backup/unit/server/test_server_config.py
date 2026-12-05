@@ -1,0 +1,66 @@
+from datetime import time, timedelta
+from pathlib import Path
+from shutil import copyfile
+
+import pytest
+
+from p8472backup.common import config as common_config
+from p8472backup.server.config import ServerConfig
+from p8472backup.server.trusted_time import DEFAULT_SOURCES
+
+
+@pytest.fixture
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", tmp_path / "etc")
+    return tmp_path
+
+
+def test_server_config_uses_defaults_and_overlays_only_present_settings(config_dir: Path) -> None:
+    assert ServerConfig.load() == ServerConfig()
+    user_config = config_dir / ".config" / "8472backup"
+    user_config.mkdir(parents=True)
+    (user_config / "server.toml").write_text('[protection]\nminimum_protection = "2h"\n', encoding="utf-8")
+    assert ServerConfig.load() == ServerConfig(minimum_protection=timedelta(hours=2))
+
+    (config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\n', encoding="utf-8")
+    assert ServerConfig.load() == ServerConfig(storage_root=config_dir / "repositories")
+
+
+def test_server_config_loads_the_sample(config_dir: Path) -> None:
+    sample = Path(__file__).resolve().parents[4] / "samples" / "server-config.toml"
+    copyfile(sample, config_dir / "server.toml")
+    config = ServerConfig.load()
+    assert config == ServerConfig(
+        storage_root=Path("/srv/8472backup"),
+        state_directory=Path("/var/lib/8472backup"),
+        socket_path=Path("/run/user/1000/8472backup.sock"),
+        time_sources=DEFAULT_SOURCES,
+    )
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    (
+        ('[retention]\nminimum_protection = "7d"\n', "Unsupported server config table: retention"),
+        ("[storage]\ntarget_pack_size_bytes = true\n", "storage.target_pack_size_bytes must be an integer"),
+        ('[protection]\nminimum_protection = "7x"\n', "protection.minimum_protection must be a duration"),
+        ("[limits]\nmax_repository_operations = 0\n", "limits.max_repository_operations must be an integer"),
+        ('[pull]\nstart_utc = "02:00:00"\n', "pull.start_utc must be a TOML time"),
+        ('[maintenance]\nstart_utc = 03:00:00\nafter_pull_delay = "30m"\n', "Set either maintenance.start_utc or maintenance.after_pull_delay"),
+        ("[trusted_time]\nsources = []\n", "trusted_time.sources must be a nonempty array"),
+        ('[trusted_time]\nrefresh_interval = "0s"\n', "trusted_time.refresh_interval must be positive"),
+    ),
+)
+def test_server_config_reports_invalid_values(config_dir: Path, contents: str, message: str) -> None:
+    path = config_dir / "server.toml"
+    path.write_text(contents, encoding="utf-8")
+    with pytest.raises(ValueError) as failure:
+        ServerConfig.load()
+    assert str(failure.value).startswith(f"{path}: {message}")
+
+
+def test_server_config_accepts_a_fixed_maintenance_start(config_dir: Path) -> None:
+    (config_dir / "server.toml").write_text("[maintenance]\nstart_utc = 03:30:00\n", encoding="utf-8")
+    assert ServerConfig.load().compact_start == time(3, 30)

@@ -527,6 +527,8 @@ def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch
 
 @pytest.mark.parametrize("dev", (False, True))
 def test_server_logs_startup_failure_once_and_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dev: bool) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "server.toml").touch()
     if dev:
         monkeypatch.setenv("P8472BACKUP_DEV_STORAGE_ROOT", str(tmp_path))
     else:
@@ -553,6 +555,8 @@ def test_server_logs_startup_failure_once_and_exits(tmp_path: Path, monkeypatch:
 @pytest.mark.parametrize("dev", (False, True))
 def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, dev: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "server.toml").touch()
     if dev:
         monkeypatch.setenv("P8472BACKUP_DEV_STORAGE_ROOT", str(tmp_path))
     else:
@@ -575,7 +579,7 @@ def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkey
 
     clock.synchronize.side_effect = synchronize
     clock.run.side_effect = run
-    monkeypatch.setattr(main, "TrustedTime", lambda: clock)
+    monkeypatch.setattr(main, "TrustedTime", Mock(return_value=clock))
     monkeypatch.setattr(Log, "configure", lambda: None)
     with caplog.at_level(logging.INFO, logger="p8472backup"), pytest.raises(SystemExit) as failure:
         main.main()
