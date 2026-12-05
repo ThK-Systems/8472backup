@@ -55,7 +55,7 @@ def test_logging_routes_each_message_once_for_the_configured_mode(mode: str | No
 
     result = capsys.readouterr()
     assert caplog.records == []
-    if mode == "dev":
+    if stdout_reserved or mode == "dev":
         output = ["protocol output"]
         diagnostics = ["WARNING Operation deferred", "ERROR Server stopped"]
         (diagnostics if stdout_reserved else output).insert(0, "INFO Server started")

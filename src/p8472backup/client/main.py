@@ -23,19 +23,17 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
-    dev_options = argparse.ArgumentParser(add_help=False)
-    dev_options.add_argument("--dev", action="store_true", help="Use the local development state directory and connector")
     commands.add_parser("version", parents=[server_options], help="Show the server version")
-    init = commands.add_parser("init", parents=[dev_options], help="Initialize a backup repository")
+    init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
     init.add_argument("--skip-confirmation", action="store_true", help="Omit the state backup notice and confirmation")
-    set_mode = commands.add_parser("set-mode", parents=[server_options, dev_options], help="Change the backup mode for a registered server")
+    set_mode = commands.add_parser("set-mode", parents=[server_options], help="Change the backup mode for a registered server")
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
-    add_set = commands.add_parser("add-set", parents=[server_options, dev_options], help="Register a backup set")
+    add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
@@ -76,15 +74,14 @@ def main(argv: list[str] | None = None) -> None:
                     args.server,
                     selected_sets=args.sets,
                     passphrase=args.passphrase,
-                    dev=args.dev,
                     mode=args.mode,
                     skip_ssh=args.skip_ssh,
                     skip_confirmation=args.skip_confirmation,
                 )
             case "set-mode":
-                operations.set_mode(args.mode, server=args.server, dev=args.dev)
+                operations.set_mode(args.mode, server=args.server)
             case "add-set":
-                operations.add_set(args.name, server=args.server, dev=args.dev)
+                operations.add_set(args.name, server=args.server)
             case "remove-set":
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":
@@ -119,7 +116,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def _run_version(args: argparse.Namespace) -> None:
     """Print the version retrieved over SSH from the selected server."""
-    with locked_client_state(args.server, dev=False) as (_, state, _):
+    with locked_client_state(args.server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state)
     print(asyncio.run(_server_version(command)))
 

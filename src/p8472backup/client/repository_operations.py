@@ -22,7 +22,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, dev: bool, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool) -> None:
         """Create client state and publish it after repository registration."""
         directory = find_config_dir()
         if directory is None:
@@ -30,7 +30,7 @@ class RepositoryOperations:
         sets = select_backup_sets(directory, selected_sets)
 
         client_id = None
-        if skip_ssh and not dev:
+        if skip_ssh:
             client_id_text = getenv("P8472BACKUP_CLIENT_ID")
             if not client_id_text:
                 raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
@@ -40,53 +40,41 @@ class RepositoryOperations:
             server,
             sets,
             passphrase,
-            dev=dev,
             mode=mode,
             client_id=client_id,
         ) as (state_path, state):
-            if dev:
-                ssh_config = None
-            elif skip_ssh:
+            if skip_ssh:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
             else:
                 ssh_config = self._choose_ssh_config()
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
 
-            asyncio.run(
-                self._init_repository(
-                    server,
-                    state,
-                    dev=dev,
-                    skip_ssh=skip_ssh,
-                    ssh_config=ssh_config,
-                )
-            )
+            asyncio.run(self._init_repository(server, state, skip_ssh=skip_ssh, ssh_config=ssh_config))
 
         if skip_confirmation:
             return
-        backup_directory = state_path.parent if dev else state_path.parent.parent
-        if not dev:
-            print()
+        backup_directory = state_path.parent.parent
+        print()
         print(f"Back up the contents of {backup_directory} regularly. It contains the client IDs and passphrases needed for recovery.")
-        if not dev and not skip_ssh and ssh_config is None:
+        if not skip_ssh and ssh_config is None:
             print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
         print()
         self._confirm_state_backup()
         print()
 
-    def set_mode(self, mode: BackupMode, *, server: str | None, dev: bool) -> None:
+    def set_mode(self, mode: BackupMode, *, server: str | None) -> None:
         """Update the local backup mode after the server accepts the change."""
-        with locked_client_state(server, dev=dev) as (state_path, state, directory_fd):
+        with locked_client_state(server) as (state_path, state, directory_fd):
             if state.mode == mode:
                 print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
                 return
-            command = None if dev else ClientConnection.ssh_command_for_state(state, server=server)
+            command = ClientConnection.ssh_command_for_state(state, server=server)
             asyncio.run(self._set_server_mode(state, mode, command))
             write_client_state(state_path, replace(state, mode=mode), directory_fd, replace_existing=True)
 
-    def add_set(self, name: str, *, server: str | None, dev: bool) -> None:
+    def add_set(self, name: str, *, server: str | None) -> None:
         """Register a configured backup set and record its confirmed UUID."""
-        with locked_client_state(server, dev=dev) as (state_path, state, directory_fd):
+        with locked_client_state(server) as (state_path, state, directory_fd):
             if name in state.deleted_backup_sets:
                 raise ValueError(f"Backup set {name!r} was deleted. Choose a different name.")
             directory = find_config_dir()
@@ -100,12 +88,7 @@ class RepositoryOperations:
                 return
 
             request = {"name": name, "key_id": str(state.default_key_id)}
-            command = None
-            if dev:
-                request["client_id"] = str(state.client_id)
-            else:
-                command = ClientConnection.ssh_command_for_state(state, directory=directory)
-
+            command = ClientConnection.ssh_command_for_state(state, directory=directory)
             set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
             if set_id in state.backup_sets.values():
                 raise InconsistentStateError("The server returned a backup set ID already in the client state")
@@ -114,7 +97,7 @@ class RepositoryOperations:
 
     def remove_set(self, name: str, *, server: str | None) -> None:
         """Retire a server-side set and mark its matching local entry as deleted."""
-        with locked_client_state(server, dev=False) as (state_path, state, directory_fd):
+        with locked_client_state(server) as (state_path, state, directory_fd):
             command = ClientConnection.ssh_command_for_state(state)
             removed_id = asyncio.run(self._exchange_set(Action.REMOVE_SET, {"name": name}, command))
             local_id = state.backup_sets.get(name)
@@ -128,13 +111,13 @@ class RepositoryOperations:
 
     def remove_repo(self, *, server: str | None) -> None:
         """Retire the repository and record the server's confirmation locally."""
-        with locked_client_state(server, dev=False) as (state_path, state, directory_fd):
+        with locked_client_state(server) as (state_path, state, directory_fd):
             command = ClientConnection.ssh_command_for_state(state)
             asyncio.run(ClientConnection.exchange(Action.REMOVE_REPO, 0, command=command))
             if not state.repository_deleted:
                 write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
 
-    async def _init_repository(self, server: str, state: ClientState, *, dev: bool, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
+    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
         """Register the client and its initial sets after any required SSH setup."""
         from p8472backup.client.encryption import protect_key
 
@@ -143,7 +126,7 @@ class RepositoryOperations:
             "mode": state.mode,
             "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
         }
-        if not dev and state.mode == BackupMode.PULL:
+        if state.mode == BackupMode.PULL:
             registration["client_host_key"] = local_host_public_key().decode("ascii")
         protected_key = protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
         registration["protected_keys"] = {str(state.default_key_id): protected_key.to_record()}
@@ -151,30 +134,26 @@ class RepositoryOperations:
         if len(payload) > MAX_INIT_BYTES:
             raise ValueError("Init request exceeds the maximum size")
 
-        command = None
-        if not dev:
-            if skip_ssh:
-                command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
-            else:
-                command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
-                if state.mode == BackupMode.PULL:
-                    await self._install_server_pull_key(state, command)
+        if skip_ssh:
+            command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
+        else:
+            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
+            if state.mode == BackupMode.PULL:
+                await self._install_server_pull_key(state, command)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
 
     @staticmethod
-    async def _install_server_pull_key(state: ClientState, command: list[str] | None) -> None:
+    async def _install_server_pull_key(state: ClientState, command: list[str]) -> None:
         """Fetch the server's pull key and authorize it on the client."""
         key = await ClientConnection.exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
         if not key:
             raise ValueError("Server pull public key is unavailable")
         install_pull_key(state.fqdn or state.ip, key)
 
-    async def _set_server_mode(self, state: ClientState, mode: BackupMode, command: list[str] | None) -> None:
+    async def _set_server_mode(self, state: ClientState, mode: BackupMode, command: list[str]) -> None:
         """Request a server-side mode change and prepare pull SSH if needed."""
         request: dict[str, str] = {"mode": mode}
-        if command is None:
-            request["client_id"] = str(state.client_id)
-        elif mode == BackupMode.PULL:
+        if mode == BackupMode.PULL:
             request["client_host_key"] = local_host_public_key().decode("ascii")
             await self._install_server_pull_key(state, command)
         response = await ClientConnection.exchange(Action.SET_MODE, MAX_ERROR_BYTES, payload=dumps(request).encode("utf-8"), command=command)
@@ -185,7 +164,7 @@ class RepositoryOperations:
             raise ValueError(error)
 
     @staticmethod
-    async def _exchange_set(action: Action, request: dict[str, str], command: list[str] | None) -> UUID:
+    async def _exchange_set(action: Action, request: dict[str, str], command: list[str]) -> UUID:
         """Send a bounded JSON request to add or remove a set and return its UUID."""
         operation = action.name.lower().replace("_", "-")
         payload = dumps(request).encode("utf-8")

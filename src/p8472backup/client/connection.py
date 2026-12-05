@@ -6,7 +6,6 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 from pathlib import Path
 from secrets import randbits
-from shutil import which
 from typing import Self
 
 from p8472backup.client.config import find_config_dir, ssh_config_for_server
@@ -19,7 +18,7 @@ _WRITE_BLOCK_SIZE = 64 * 1024
 
 
 class ClientConnection:
-    """Send requests to the connector over SSH or in local development mode."""
+    """Send requests to the server through its SSH connector."""
 
     def __init__(self, process: asyncio.subprocess.Process) -> None:
         if process.stdout is None or process.stdin is None:
@@ -39,21 +38,15 @@ class ClientConnection:
         return registered_ssh_command(state, server=server, ssh_config=ssh_config)
 
     @staticmethod
-    async def exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str] | None = None, timeout: float | None = 10) -> bytes:
+    async def exchange(action: Action, max_response: int, *, payload: bytes = b"", sub_action: int = NO_SUB_ACTION, command: list[str], timeout: float | None = 10) -> bytes:
         """Send one framed request via the connector and validate its response."""
         async with ClientConnection.open(command) as connection:
             return await connection.request(action, max_response, payload=payload, sub_action=sub_action, close_input=True, timeout=timeout)
 
     @classmethod
     @asynccontextmanager
-    async def open(cls, command: list[str] | None = None) -> AsyncGenerator[Self]:
+    async def open(cls, command: list[str]) -> AsyncGenerator[Self]:
         """Keep the connector's byte stream open for a series of requests."""
-        if command is None:
-            connector = which("8472backup-connector")
-            if connector is None:
-                raise FileNotFoundError("8472backup-connector was not found in PATH")
-            command = [connector]
-
         process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
         try:
             yield cls(process)

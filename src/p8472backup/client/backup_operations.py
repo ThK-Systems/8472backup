@@ -235,7 +235,7 @@ class BackupOperations:
     @staticmethod
     async def push(name: str, *, server: str | None) -> UUID:
         """Upload a configured push backup set and return the committed snapshot ID."""
-        with locked_client_state(server, dev=False) as (_, state, _):
+        with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
             if state.mode != BackupMode.PUSH:
@@ -245,7 +245,7 @@ class BackupOperations:
     @staticmethod
     async def pull(server: str) -> None:
         """Run the active sets of one pull registration, returning failure if any set fails."""
-        with locked_client_state(server, dev=False) as (_, state, _):
+        with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
             if state.mode != BackupMode.PULL:
@@ -306,7 +306,7 @@ class BackupOperations:
         client_id: UUID,
         key_id: UUID,
         server: str | None = None,
-        command: list[str] | None = None,
+        command: list[str],
         settings: dict[str, object] | None = None,
         batch_window: int | None = None,
     ) -> UUID:
@@ -398,7 +398,7 @@ class BackupOperations:
         raise ValueError("Backup input ended before the final snapshot root")
 
     @staticmethod
-    async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str] | None = None) -> AsyncGenerator[tuple[ObjectId, ...]]:
+    async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str]) -> AsyncGenerator[tuple[ObjectId, ...]]:
         """Start a backup connection and yield newly requested IDs for each batch."""
         if not id_key:
             raise ValueError("An object ID key is required")
@@ -451,7 +451,7 @@ class BackupOperations:
         payload = dumps(request).encode("utf-8")
         if len(payload) > MAX_SET_REQUEST_BYTES:
             raise ValueError("List request exceeds the maximum size")
-        with locked_client_state(server, dev=False) as (_, state, _):
+        with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         response = asyncio.run(ClientConnection.exchange(Action.LIST, MAX_LIST_BYTES, payload=payload, command=command))
         listing = response.decode("utf-8")
@@ -465,13 +465,13 @@ class BackupOperations:
         payload = dumps({} if name is None else {"name": name}).encode("utf-8")
         if len(payload) > MAX_SET_REQUEST_BYTES:
             raise ValueError("Prune request exceeds the maximum size")
-        with locked_client_state(server, dev=False) as (_, state, _):
+        with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         asyncio.run(ClientConnection.exchange(Action.PRUNE, 0, payload=payload, command=command, timeout=None))
 
     @staticmethod
     def compact(*, server: str | None) -> None:
         """Reclaim unused pack space in the selected server's repository."""
-        with locked_client_state(server, dev=False) as (_, state, _):
+        with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         asyncio.run(ClientConnection.exchange(Action.COMPACT, 0, command=command, timeout=None))

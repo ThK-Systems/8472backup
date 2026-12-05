@@ -2,6 +2,7 @@ import os
 from contextlib import nullcontext
 from pathlib import Path
 from tomllib import loads
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -97,19 +98,20 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
 
-    state = object()
+    state = SimpleNamespace(fqdn="backup.example.net", ip="192.0.2.42")
     with (
-        patch("builtins.input", return_value="Y"),
+        patch.object(RepositoryOperations, "_choose_ssh_config", return_value=None),
+        patch.object(RepositoryOperations, "_confirm_state_backup"),
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
         patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
         patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
-        main.main(["init", "--dev", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
+        main.main(["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, dev=True, mode=mode, client_id=None)
-    initialize.assert_awaited_once_with("backup.example.net", state, dev=True, skip_ssh=False, ssh_config=None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, mode=mode, client_id=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, skip_ssh=False, ssh_config=None)
     info.assert_not_called()
     error.assert_not_called()
 

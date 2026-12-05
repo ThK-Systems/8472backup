@@ -1,10 +1,13 @@
 from datetime import time, timedelta
 from pathlib import Path
 from shutil import copyfile
+from unittest.mock import Mock
 
 import pytest
 
 from p8472backup.common import config as common_config
+from p8472backup.common.log import Log
+from p8472backup.server import main
 from p8472backup.server.config import ServerConfig
 from p8472backup.server.trusted_time import DEFAULT_SOURCES
 
@@ -44,6 +47,8 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
     ("contents", "message"),
     (
         ('[retention]\nminimum_protection = "7d"\n', "Unsupported server config table: retention"),
+        ("storage = true\n", "storage must be a table"),
+        ('[socket]\nsocket_path = ""\n', "socket.socket_path must be a path string"),
         ("[storage]\ntarget_pack_size_bytes = true\n", "storage.target_pack_size_bytes must be an integer"),
         ('[protection]\nminimum_protection = "7x"\n', "protection.minimum_protection must be a duration"),
         ("[limits]\nmax_repository_operations = 0\n", "limits.max_repository_operations must be an integer"),
@@ -64,3 +69,18 @@ def test_server_config_reports_invalid_values(config_dir: Path, contents: str, m
 def test_server_config_accepts_a_fixed_maintenance_start(config_dir: Path) -> None:
     (config_dir / "server.toml").write_text("[maintenance]\nstart_utc = 03:30:00\n", encoding="utf-8")
     assert ServerConfig.load().compact_start == time(3, 30)
+
+
+def test_unknown_config_option_stops_server_before_time_sync(config_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    path = config_dir / "server.toml"
+    path.write_text('[socket]\nsocketpath = "server.sock"\n', encoding="utf-8")
+    clock = Mock()
+    monkeypatch.setattr(main, "TrustedTime", clock)
+    monkeypatch.setattr(Log, "configure", lambda: None)
+
+    with pytest.raises(SystemExit) as failure:
+        main.main()
+
+    assert failure.value.code == 1
+    assert caplog.messages == [f"Server stopped: {path}: Unsupported server config option: socket.socketpath"]
+    clock.assert_not_called()

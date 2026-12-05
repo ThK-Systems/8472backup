@@ -35,7 +35,6 @@ from p8472backup.server.trusted_time import TrustedTime
 def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, storage_configured: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
-    monkeypatch.delenv("P8472BACKUP_DEV_STORAGE_ROOT", raising=False)
     monkeypatch.setattr("p8472backup.common.config._SYSTEM_CONFIG_DIR", tmp_path / "etc")
     monkeypatch.setattr(main, "DEFAULT_SOCKET_PATH", tmp_path / "server.sock")
     monkeypatch.setenv("P8472BACKUP_STORAGE_ROOT", str(tmp_path / "ignored"))
@@ -75,7 +74,6 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
 
 def test_server_applies_config_at_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
-    monkeypatch.delenv("P8472BACKUP_DEV_STORAGE_ROOT", raising=False)
     (tmp_path / "server.toml").write_text(
         """\
 [storage]

@@ -71,17 +71,16 @@ class ClientState:
 
 
 @contextmanager
-def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, dev: bool, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None) -> Iterator[tuple[Path, ClientState]]:
+def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None) -> Iterator[tuple[Path, ClientState]]:
     """Keep the pending state under lock until the caller finishes registration."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
-    directory = _state_directory(dev)
-    if not dev:
-        root = directory.parent
-        root.mkdir(mode=0o700, parents=True, exist_ok=True)
-        _check_state_directory(root, root.lstat())
-    directory.mkdir(mode=0o700, parents=dev, exist_ok=True)
+    directory = _STATE_DIRECTORY
+    root = directory.parent
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _check_state_directory(root, root.lstat())
+    directory.mkdir(mode=0o700, exist_ok=True)
     filename = fqdn if fqdn is not None and len(fqdn) <= 255 - len(".toml.pending") else ip
     path = directory / f"{filename}.toml"
     pending = path.with_suffix(".toml.pending")
@@ -126,11 +125,10 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
 
 
 @contextmanager
-def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path, ClientState, int]]:
+def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState, int]]:
     """Select and read an existing state while holding its directory lock."""
-    directory = _state_directory(dev)
-    if not dev:
-        _check_state_directory(directory.parent, directory.parent.lstat())
+    directory = _STATE_DIRECTORY
+    _check_state_directory(directory.parent, directory.parent.lstat())
     with _locked_directory(directory) as directory_fd:
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
         if not paths:
@@ -166,10 +164,6 @@ def locked_client_state(server: str | None, *, dev: bool) -> Iterator[tuple[Path
             raise ValueError(f"Multiple client state files match {server}; specify the server FQDN")
         path, state = matches[0]
         yield path, state, directory_fd
-
-
-def _state_directory(dev: bool) -> Path:
-    return Path.home() / ".state" / "8472backup" if dev else _STATE_DIRECTORY
 
 
 @contextmanager

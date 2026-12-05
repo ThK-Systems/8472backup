@@ -38,7 +38,7 @@ _SNAPSHOT_IO_BLOCK_SIZE = 256 * 1024
 
 
 @asynccontextmanager
-async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, dev: bool = False, pull_key: bytes = b"") -> AsyncGenerator[None]:
+async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, pull_key: bytes = b"") -> AsyncGenerator[None]:
     """Listen on a socket owned by the server user for the duration of the context."""
     connections: set[asyncio.StreamWriter] = set()
     closing = False
@@ -49,7 +49,7 @@ async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, de
             writer.close()
             return None
         connections.add(writer)
-        return _handle_connection(reader, writer, connections, facade, dev, pull_key, init_lock)
+        return _handle_connection(reader, writer, connections, facade, pull_key, init_lock)
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -120,7 +120,6 @@ async def _handle_connection(
     writer: asyncio.StreamWriter,
     connections: set[asyncio.StreamWriter],
     facade: ServerFacade | None,
-    dev: bool,
     pull_key: bytes,
     init_lock: asyncio.Lock,
 ) -> None:
@@ -148,7 +147,6 @@ async def _handle_connection(
         if request.protocol_version != header.PROTOCOL_VERSION:
             raise ValueError(f"Unsupported protocol version {request.protocol_version}")
 
-        repository_access = authenticated_id is None if dev else authenticated_id is not None
         response_sub_action = request.sub_action
         match request.action:
             case header.Action.VERSION:
@@ -163,7 +161,7 @@ async def _handle_connection(
             case header.Action.INIT if request.sub_action == header.InitSubAction.REGISTER:
                 if not 0 < request.payload_length <= header.MAX_INIT_BYTES:
                     raise ValueError("Invalid init request header")
-                if not repository_access:
+                if authenticated_id is None:
                     Log.warning("Repository initialization denied request_id=%d", request.request_id)
                     payload = b"Repository initialization is not authorized on this connection"
                 elif facade is None:
@@ -184,7 +182,7 @@ async def _handle_connection(
                 if request.payload_length != 0:
                     raise ValueError("Invalid pull key request header")
                 denial: bytes | None = None
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     denial = b"SSH initialization is not authorized on this connection"
                 elif facade is None:
                     denial = b"storage.storage_root is not configured on the server"
@@ -201,7 +199,7 @@ async def _handle_connection(
             case header.Action.SET_MODE:
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_MODE_BYTES:
                     raise ValueError("Invalid set-mode request header")
-                if not repository_access:
+                if authenticated_id is None:
                     Log.warning("Backup mode change denied request_id=%d", request.request_id)
                     payload = b"Changing the backup mode is not authorized on this connection"
                 elif facade is None:
@@ -217,7 +215,7 @@ async def _handle_connection(
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
                     raise ValueError(f"Invalid {operation} request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if not repository_access or (removing and dev):
+                if authenticated_id is None:
                     Log.warning("Backup set operation denied action=%s request_id=%d", action_name, request.request_id)
                     verb = "Removing" if removing else "Adding"
                     payload = f"{verb} a backup set is not authorized on this connection".encode("ascii")
@@ -233,7 +231,7 @@ async def _handle_connection(
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
                     raise ValueError("Invalid remove-repo request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Repository removal denied request_id=%d", request.request_id)
                     payload = b"Removing the repository is not authorized on this connection"
                 elif facade is None:
@@ -253,7 +251,7 @@ async def _handle_connection(
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
                     raise ValueError("Invalid list request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Snapshot listing denied request_id=%d", request.request_id)
                     payload = b"Listing snapshots is not authorized on this connection"
                 elif facade is None:
@@ -267,7 +265,7 @@ async def _handle_connection(
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
                     raise ValueError("Invalid prune request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Prune denied request_id=%d", request.request_id)
                     payload = b"Pruning snapshots is not authorized on this connection"
                 elif facade is None:
@@ -283,7 +281,7 @@ async def _handle_connection(
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
                     raise ValueError("Invalid compact request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Compaction denied request_id=%d", request.request_id)
                     payload = b"Compacting the repository is not authorized on this connection"
                 elif facade is None:
@@ -305,13 +303,13 @@ async def _handle_connection(
                         response_sub_action = header.NO_SUB_ACTION
                         payload = b""
             case header.Action.BACKUP:
-                await _receive_backup(reader, writer, request, facade, None if dev else authenticated_id)
+                await _receive_backup(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.CHECK if request.sub_action in (header.CheckSubAction.REPOSITORY, header.CheckSubAction.SNAPSHOTS):
                 if request.payload_length != 0:
                     raise ValueError("Invalid check request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Check denied request_id=%d", request.request_id)
                     payload = b"Checking the repository is not authorized on this connection"
                 elif facade is None:
@@ -320,13 +318,13 @@ async def _handle_connection(
                 else:
                     response_sub_action, payload = await asyncio.to_thread(_check_repository, facade, authenticated_id, request.sub_action)
             case header.Action.RECOVER | header.Action.RESTORE | header.Action.CHECK:
-                await _serve_snapshot(reader, writer, request, facade, None if dev else authenticated_id)
+                await _serve_snapshot(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
                     raise ValueError("Invalid protected key request header")
                 response_sub_action = header.ERROR_SUB_ACTION
-                if dev or authenticated_id is None:
+                if authenticated_id is None:
                     Log.warning("Protected key request denied request_id=%d", request.request_id)
                     payload = b"Retrieving a protected key is not authorized on this connection"
                 elif facade is None:
@@ -629,7 +627,7 @@ async def _backup_error(writer: asyncio.StreamWriter, request: header.FrameHeade
     await _reply(writer, request, header.ERROR_SUB_ACTION, payload)
 
 
-def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> bytes:
     """Validate the registration and store its opaque protected keys."""
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.repository import Repository
@@ -642,10 +640,10 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
         if not isinstance(raw_client_id, str) or not Repository.is_backup_mode(mode) or not is_json_object(sets):
             raise ValueError("Invalid init request")
         client_id = UUID(raw_client_id)
-        if authenticated_id is not None and authenticated_id != client_id:
+        if authenticated_id != client_id:
             raise ValueError("Client UUID does not match the connector identity")
         client_host_key = None
-        if authenticated_id is not None and mode == "pull":
+        if mode == "pull":
             key = request.get("client_host_key")
             if not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
                 raise ValueError("A client SSH host key is required for pull registration")
@@ -685,7 +683,7 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
     return b""
 
 
-def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> bytes:
+def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> bytes:
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.repository import Repository
 
@@ -697,52 +695,38 @@ def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID | Non
         if not Repository.is_backup_mode(mode):
             raise ValueError("Invalid backup mode")
         client_host_key = None
-        if authenticated_id is None:
-            raw_id = request.get("client_id")
-            if set(request) != {"mode", "client_id"} or not isinstance(raw_id, str):
-                raise ValueError("Invalid development set-mode request")
-            client_id = UUID(raw_id)
-        else:
-            client_id = authenticated_id
-            if mode == "pull":
-                key = request.get("client_host_key")
-                if set(request) != {"mode", "client_host_key"} or not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
-                    raise ValueError("A client SSH host key is required to switch to pull")
-                client_host_key = key.encode("ascii")
-            elif set(request) != {"mode"}:
-                raise ValueError("Invalid set-mode request")
+        if mode == "pull":
+            key = request.get("client_host_key")
+            if set(request) != {"mode", "client_host_key"} or not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
+                raise ValueError("A client SSH host key is required to switch to pull")
+            client_host_key = key.encode("ascii")
+        elif set(request) != {"mode"}:
+            raise ValueError("Invalid set-mode request")
 
-        facade.set_mode(client_id, mode, client_host_key=client_host_key)
+        facade.set_mode(authenticated_id, mode, client_host_key=client_host_key)
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
         Log.warning("Set-mode request failed reason=%s detail=%.256r", type(error).__name__, str(error))
         return b"Backup mode change failed"
     return b""
 
 
-def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> tuple[int, bytes]:
+def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
     from p8472backup.server.json_file import is_json_object
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        fields = {"name", "key_id"} if authenticated_id is not None else {"name", "key_id", "client_id"}
-        if not is_json_object(request) or set(request) != fields:
+        if not is_json_object(request) or set(request) != {"name", "key_id"}:
             raise ValueError("Invalid add-set request fields")
         name, raw_key_id = request["name"], request["key_id"]
         if not isinstance(name, str) or not isinstance(raw_key_id, str):
             raise ValueError("Invalid backup set name or key domain ID")
         key_id = UUID(raw_key_id)
-        client_id = authenticated_id
-        if client_id is None:
-            raw_client_id = request["client_id"]
-            if not isinstance(raw_client_id, str):
-                raise ValueError("Invalid development client ID")
-            client_id = UUID(raw_client_id)
     except (ValueError, RecursionError) as error:
         Log.warning("Add-set request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
         return header.ERROR_SUB_ACTION, b"Invalid add-set request"
 
     try:
-        set_id = facade.add_backup_set(client_id, uuid4(), key_id, name=name, resume=True)
+        set_id = facade.add_backup_set(authenticated_id, uuid4(), key_id, name=name, resume=True)
     except FileExistsError:
         return header.ERROR_SUB_ACTION, b"Backup set name conflicts with the existing registration"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
@@ -750,12 +734,12 @@ def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None
     return header.NO_SUB_ACTION, set_id.bytes
 
 
-def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID | None) -> tuple[int, bytes]:
+def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
     from p8472backup.server.json_file import is_json_object
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if authenticated_id is None or not is_json_object(request) or set(request) != {"name"}:
+        if not is_json_object(request) or set(request) != {"name"}:
             raise ValueError("Invalid remove-set request fields")
         name = request["name"]
         if not isinstance(name, str) or not name.strip() or not name.isprintable():

@@ -12,18 +12,18 @@ class Log:
 
     @classmethod
     def configure(cls, *, stdout_reserved: bool = False) -> None:
-        """Configure process logging, keeping stdout clear for command or protocol output when reserved."""
+        """Configure server logging or write command and connector diagnostics to stderr."""
         if cls._logger.handlers:
             return
-        mode = os.getenv("P8472BACKUP_ENV", "prod")
-        if mode not in ("dev", "intg", "prod"):
+        mode = None if stdout_reserved else os.getenv("P8472BACKUP_ENV", "prod")
+        if mode not in (None, "dev", "intg", "prod"):
             raise ValueError("P8472BACKUP_ENV must be dev, intg, or prod")
 
         stderr = logging.StreamHandler()
-        if mode == "dev":
+        if mode in (None, "dev"):
             console_format = logging.Formatter("%(levelname)s %(message)s")
             stderr.setFormatter(console_format)
-            if not stdout_reserved:
+            if mode == "dev":
                 stdout = logging.StreamHandler(sys.stdout)
                 stdout.addFilter(lambda record: record.levelno == logging.INFO)
                 stdout.setFormatter(console_format)

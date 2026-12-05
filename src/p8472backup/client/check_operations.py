@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 async def check(*, server: str | None, repository_only: bool, verify_data: bool) -> None:
     """Run the server check and, when requested, verify each checked snapshot locally."""
-    with locked_client_state(server, dev=False) as (_, state, _):
+    with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state)
     phase = CheckSubAction.REPOSITORY if repository_only else CheckSubAction.SNAPSHOTS
     payload = await ClientConnection.exchange(Action.CHECK, MAX_LIST_BYTES, sub_action=phase, command=command, timeout=None)

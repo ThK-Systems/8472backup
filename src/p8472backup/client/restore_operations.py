@@ -64,7 +64,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
         raise ValueError("Recovery selection exceeds the maximum size")
 
     config_directory = find_config_dir()
-    with locked_client_state(server, dev=False) as (_, state, _):
+    with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
     batch_request = dumps({**selection, "metadata_batch": True}).encode("utf-8")
     selected = None

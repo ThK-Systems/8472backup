@@ -18,8 +18,8 @@ from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
 
 
-def test_connector_dev_logs_leave_stdout_for_protocol_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
-    monkeypatch.setenv("P8472BACKUP_ENV", "dev")
+def test_connector_ignores_server_log_mode_and_preserves_protocol_stdout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfdbinary: pytest.CaptureFixture[bytes]) -> None:
+    monkeypatch.setenv("P8472BACKUP_ENV", "invalid")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(Log, "_logger", logging.Logger("test-connector"))
     (tmp_path / "server.toml").write_text('[socket]\nsocket_path = "custom.sock"\n', encoding="utf-8")
@@ -42,7 +42,7 @@ def test_connector_dev_logs_leave_stdout_for_protocol_bytes(tmp_path: Path, monk
 @asynccontextmanager
 async def _connector(path: Path, *, client_id: UUID | None = None, ssh_connection: str | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
     (path.parent / "server.toml").write_text(f'[socket]\nsocket_path = "{path.name}"\n', encoding="utf-8")
-    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_ENV": "dev", "P8472BACKUP_CONFIG_DIR": str(path.parent)}
+    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_CONFIG_DIR": str(path.parent)}
     if ssh_connection is None:
         env.pop("SSH_CONNECTION", None)
     else:

@@ -15,26 +15,36 @@ from p8472backup.common.log import Log
 from p8472backup.protocol.header import Action, InitSubAction
 
 
+@pytest.mark.parametrize("args", [("init", "backup.example.net"), ("set-mode", "pull"), ("add-set", "documents")])
+def test_client_rejects_removed_dev_option(args: tuple[str, ...], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as failure:
+        main.main([*args, "--dev"])
+
+    assert failure.value.code == 2
+    assert "unrecognized arguments: --dev" in capsys.readouterr().err
+
+
 @pytest.fixture
-def dev_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(state, "_STATE_DIRECTORY", tmp_path / "8472backup" / "state")
     monkeypatch.setattr(state, "getaddrinfo", lambda *args, **kwargs: [(AF_INET, SOCK_STREAM, 0, "", ("192.0.2.42", 0))])
     monkeypatch.setattr(state, "getfqdn", lambda host: host)
     return tmp_path
 
 
-def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config_directory = dev_home / "config"
+def test_init_creates_state_and_refuses_to_register_again(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config_directory = client_home / "config"
     config_directory.mkdir()
     for name in ("firstset", "second.set"):
         (config_directory / f"{name}.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
     user_input = 'example "🔑"\\\n\x7f'
-    args = ["init", "BACKUP.EXAMPLE.NET.", "--dev", f"--passphrase={user_input}"]
-    path = dev_home / ".state" / "8472backup" / "backup.example.net.toml"
+    args = ["init", "BACKUP.EXAMPLE.NET.", f"--passphrase={user_input}"]
+    path = client_home / "8472backup" / "state" / "backup.example.net.toml"
 
     with (
-        patch("builtins.input", return_value="Y") as prompt,
+        patch("builtins.input", side_effect=["M", "Y"]) as prompt,
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
@@ -47,7 +57,7 @@ def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, mo
         assert failure.value.code == 1
         assert path.read_bytes() == original
         register.assert_awaited_once()
-        prompt.assert_called_once()
+        assert prompt.call_count == 2
         info.assert_not_called()
         error.assert_called_once_with("%s failed: %s", "Init", f"Client state already exists: {path}")
 
@@ -64,11 +74,11 @@ def test_init_dev_creates_state_and_refuses_to_register_again(dev_home: Path, mo
     assert len(ids) == 4 and all(UUID(value).version == 4 for value in ids)
 
 
-def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    config_directory = dev_home / "config"
+def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    config_directory = client_home / "config"
     config_directory.mkdir()
     (config_directory / "firstset.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
-    state_directory = dev_home / "8472backup" / "state"
+    state_directory = client_home / "8472backup" / "state"
     client_id = str(UUID(int=1))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
     monkeypatch.setenv("P8472BACKUP_CLIENT_ID", client_id)
@@ -89,7 +99,7 @@ def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pyte
     assert request.kwargs["sub_action"] == InitSubAction.REGISTER
     assert loads(request.kwargs["payload"])["client_id"] == client_id
     assert request.kwargs["command"][-3:] == ["--", "backup.example.net", "8472backup-connector"]
-    assert not (dev_home / ".ssh").exists()
+    assert not (client_home / ".ssh").exists()
     assert not (config_directory / "client.toml").exists()
     saved = tomllib.loads((state_directory / "backup.example.net.toml").read_text(encoding="utf-8"))
     assert saved["client"]["client_id"] == client_id
@@ -97,127 +107,127 @@ def test_init_with_prepared_ssh_only_registers(dev_home: Path, monkeypatch: pyte
     assert capsys.readouterr().out == ""
 
 
-def test_dev_state_uses_ip_and_generates_passphrase(dev_home: Path) -> None:
-    with state.prepare_client_state("192.0.2.42", ("firstset",), dev=True) as (path, _):
+def test_state_uses_ip_and_generates_passphrase(client_home: Path) -> None:
+    with state.prepare_client_state("192.0.2.42", ("firstset",)) as (path, _):
         pass
 
-    assert path == dev_home / ".state" / "8472backup" / "192.0.2.42.toml"
+    assert path == client_home / "8472backup" / "state" / "192.0.2.42.toml"
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
     assert saved["server"] == {"ip": "192.0.2.42", "mode": "pull"}
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
 
 
-def test_set_mode_reports_matching_mode_without_a_request(dev_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    with state.prepare_client_state("backup.example.net", ("firstset",), dev=True) as (path, _):
+def test_set_mode_reports_matching_mode_without_a_request(client_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
         pass
     original = path.read_bytes()
 
     with patch.object(Log, "configure"), patch.object(RepositoryOperations, "_set_server_mode") as request:
-        main.main(["set-mode", "pull", "--dev"])
+        main.main(["set-mode", "pull"])
 
     request.assert_not_called()
     assert capsys.readouterr().out == "Backup mode for backup.example.net is already pull.\n"
     assert path.read_bytes() == original
 
 
-def test_select_existing_state_by_name_or_ip(dev_home: Path) -> None:
-    with state.prepare_client_state("first.example.net", ("firstset",), dev=True) as (first, first_state):
+def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:
+    with state.prepare_client_state("first.example.net", ("firstset",)) as (first, first_state):
         pass
-    with state.locked_client_state(first_state.ip, dev=True) as (path, selected, _):
+    with state.locked_client_state(first_state.ip) as (path, selected, _):
         assert (path, selected) == (first, first_state)
 
-    with state.prepare_client_state("second.example.net", ("firstset",), dev=True) as (second, second_state):
+    with state.prepare_client_state("second.example.net", ("firstset",)) as (second, second_state):
         pass
-    with state.locked_client_state("SECOND.EXAMPLE.NET.", dev=True) as (path, selected, _):
+    with state.locked_client_state("SECOND.EXAMPLE.NET.") as (path, selected, _):
         assert (path, selected) == (second, second_state)
-    with pytest.raises(ValueError, match="specify --server"), state.locked_client_state(None, dev=True):
+    with pytest.raises(ValueError, match="specify --server"), state.locked_client_state(None):
         pytest.fail("A server must be selected when multiple states exist")
-    with pytest.raises(ValueError, match="specify the server FQDN"), state.locked_client_state(first_state.ip, dev=True):
+    with pytest.raises(ValueError, match="specify the server FQDN"), state.locked_client_state(first_state.ip):
         pytest.fail("A shared IP must not select a server")
-    with pytest.raises(ValueError, match="No client state for server"), state.locked_client_state("absent.example.net", dev=True):
+    with pytest.raises(ValueError, match="No client state for server"), state.locked_client_state("absent.example.net"):
         pytest.fail("An unregistered server must not select a state")
 
 
-def test_set_mode_requires_a_stored_mode(dev_home: Path) -> None:
-    with state.prepare_client_state("backup.example.net", ("firstset",), dev=True) as (path, _):
+def test_set_mode_requires_a_stored_mode(client_home: Path) -> None:
+    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
         pass
     path.write_text(path.read_text(encoding="utf-8").replace('mode = "pull"\n', ""), encoding="utf-8")
-    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None, dev=True):
+    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
         pytest.fail("A mode change requires a known starting mode")
 
 
 @pytest.mark.parametrize(("initial", "retry"), [("backup.example.net", "192.0.2.42"), ("192.0.2.42", "backup.example.net")])
-def test_init_rejects_registered_server_by_saved_ip(dev_home: Path, initial: str, retry: str) -> None:
-    with state.prepare_client_state(initial, ("firstset",), dev=True) as (path, _):
+def test_init_rejects_registered_server_by_saved_ip(client_home: Path, initial: str, retry: str) -> None:
+    with state.prepare_client_state(initial, ("firstset",)) as (path, _):
         pass
-    with pytest.raises(FileExistsError, match=f"Client state already exists: {path}"), state.prepare_client_state(retry, ("firstset",), dev=True):
+    with pytest.raises(FileExistsError, match=f"Client state already exists: {path}"), state.prepare_client_state(retry, ("firstset",)):
         pytest.fail("The server already has a state")
     assert tuple(path.parent.iterdir()) == (path,)
 
 
 @pytest.fixture
-def pending_state(dev_home: Path) -> Path:
-    with pytest.raises(ConnectionError, match="Registration interrupted"), state.prepare_client_state("backup.example.net", ("firstset",), "original", dev=True):
+def pending_state(client_home: Path) -> Path:
+    with pytest.raises(ConnectionError, match="Registration interrupted"), state.prepare_client_state("backup.example.net", ("firstset",), "original"):
         raise ConnectionError("Registration interrupted")
-    return dev_home / ".state" / "8472backup" / "backup.example.net.toml.pending"
+    return client_home / "8472backup" / "state" / "backup.example.net.toml.pending"
 
 
-def test_dev_state_reports_conflicts_without_overwriting(pending_state: Path) -> None:
+def test_state_reports_conflicts_without_overwriting(pending_state: Path) -> None:
     path = pending_state
     original = path.read_bytes()
 
-    with pytest.raises(ValueError, match="Selected backup sets do not match"), state.prepare_client_state("backup.example.net", ("second",), "original", dev=True):
+    with pytest.raises(ValueError, match="Selected backup sets do not match"), state.prepare_client_state("backup.example.net", ("second",), "original"):
         pytest.fail("Invalid state was accepted")
-    with pytest.raises(ValueError, match="Passphrase does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "different", dev=True):
+    with pytest.raises(ValueError, match="Passphrase does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "different"):
         pytest.fail("Invalid state was accepted")
-    with pytest.raises(ValueError, match="Configured client ID does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "original", dev=True, client_id=UUID(int=1)):
+    with pytest.raises(ValueError, match="Configured client ID does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "original", client_id=UUID(int=1)):
         pytest.fail("A different client ID was accepted")
-    with pytest.raises(ValueError, match="Requested backup mode push does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), dev=True, mode=state.BackupMode.PUSH):
+    with pytest.raises(ValueError, match="Requested backup mode push does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), mode=state.BackupMode.PUSH):
         pytest.fail("Invalid state was accepted")
 
     assert path.read_bytes() == original
 
 
-def test_dev_state_does_not_replace_invalid_file(pending_state: Path) -> None:
+def test_state_does_not_replace_invalid_file(pending_state: Path) -> None:
     path = pending_state
     path.write_text("[server", encoding="utf-8")
-    with pytest.raises(ValueError, match="Invalid client state"), state.prepare_client_state("backup.example.net", ("firstset",), dev=True):
+    with pytest.raises(ValueError, match="Invalid client state"), state.prepare_client_state("backup.example.net", ("firstset",)):
         pytest.fail("Invalid state was accepted")
     assert path.read_text(encoding="utf-8") == "[server"
 
 
 @pytest.mark.parametrize(("directory", "bad_mode", "required"), [(True, 0o750, "0700"), (False, 0o640, "0600")])
-def test_dev_state_rejects_wrong_permissions(pending_state: Path, directory: bool, bad_mode: int, required: str) -> None:
+def test_state_rejects_wrong_permissions(pending_state: Path, directory: bool, bad_mode: int, required: str) -> None:
     path = pending_state
     target = path.parent if directory else path
     target.chmod(bad_mode)
 
-    with pytest.raises(PermissionError, match=rf"mode {required}: .*{target.name}$"), state.prepare_client_state("backup.example.net", ("firstset",), dev=True):
+    with pytest.raises(PermissionError, match=rf"mode {required}: .*{target.name}$"), state.prepare_client_state("backup.example.net", ("firstset",)):
         pytest.fail("Invalid state was accepted")
 
     assert S_IMODE(target.stat().st_mode) == bad_mode
 
 
-def test_production_state_rejects_wrong_root_permissions(dev_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = dev_home / "8472backup"
+def test_production_state_rejects_wrong_root_permissions(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = client_home / "8472backup"
     root.mkdir()
     root.chmod(0o755)
     directory = root / "state"
     monkeypatch.setattr(state, "_STATE_DIRECTORY", directory)
 
-    with pytest.raises(PermissionError, match=r"mode 0700: .*8472backup$"), state.prepare_client_state("backup.example.net", ("firstset",), dev=False):
+    with pytest.raises(PermissionError, match=r"mode 0700: .*8472backup$"), state.prepare_client_state("backup.example.net", ("firstset",)):
         pytest.fail("Invalid state was accepted")
 
     assert not directory.exists()
 
 
 @pytest.mark.parametrize("invalid", ['"backup"', "true"])
-def test_dev_state_does_not_replace_invalid_mode(pending_state: Path, invalid: str) -> None:
+def test_state_does_not_replace_invalid_mode(pending_state: Path, invalid: str) -> None:
     path = pending_state
     original = path.read_text(encoding="utf-8").replace('mode = "pull"', f"mode = {invalid}")
     path.write_text(original, encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Invalid client state"), state.prepare_client_state("backup.example.net", ("firstset",), dev=True):
+    with pytest.raises(ValueError, match="Invalid client state"), state.prepare_client_state("backup.example.net", ("firstset",)):
         pytest.fail("Invalid state was accepted")
 
     assert path.read_text(encoding="utf-8") == original
