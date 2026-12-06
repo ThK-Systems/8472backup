@@ -51,6 +51,8 @@ def main(argv: list[str] | None = None) -> None:
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
+    remove_snapshot = commands.add_parser("remove-snapshot", parents=[server_options], help="Remove one snapshot after its protection expires")
+    remove_snapshot.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for a registered set")
     backup.add_argument("name", help="Registered backup-set name")
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
@@ -125,6 +127,8 @@ def main(argv: list[str] | None = None) -> None:
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":
                 operations.remove_repo(server=args.server)
+            case "remove-snapshot":
+                operations.remove_snapshot(args.snapshot, server=args.server)
             case "backup":
                 asyncio.run(BackupOperations.push(args.name, server=args.server))
             case "pull":

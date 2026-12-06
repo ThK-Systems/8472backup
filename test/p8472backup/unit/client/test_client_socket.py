@@ -2419,6 +2419,83 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
         asyncio.run(check())
 
 
+def test_remove_snapshot_removes_only_the_selected_unprotected_snapshot(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = client_state._read_state(state_path)
+    first, second = state.backup_sets["first"], uuid4()
+    foreign_client, foreign_set = uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repo = facade.init_repository(state.client_id, dict.fromkeys((first, second), state.default_key_id), backup_set_names={first: "first", second: "second"})
+    facade.init_repository(foreign_client, {foreign_set: uuid4()})
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+
+    def published() -> set[UUID]:
+        return {entry.snapshot_id for backup_set in facade.list(state.client_id).backup_sets for entry in backup_set.snapshots}
+
+    async def check() -> None:
+        socket_path = tmp_path / "server.sock"
+        request = ("remove-snapshot", str(target.snapshot_id))
+        missing = (1, b"", b"ERROR Remove-snapshot failed: Snapshot not found on the server\n")
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Removing a snapshot is not authorized"):
+                await ClientConnection.exchange(Action.REMOVE_SNAPSHOT, 0, payload=target.snapshot_id.bytes, command=[connector])
+            with pytest.raises(asyncio.IncompleteReadError):
+                await ClientConnection.exchange(Action.REMOVE_SNAPSHOT, 0, command=[connector, str(state.client_id)])
+            assert await _run_client(version_environment, "remove-snapshot", str(foreign.snapshot_id)) == missing
+            with RepositoryLock(repo.path):
+                assert await _run_client(version_environment, *request) == (1, b"", b"ERROR Remove-snapshot failed: Backup repository is busy; retry later\n")
+            with patch.object(clock, "bounds", side_effect=TrustedTimeError("Trusted time expired")):
+                assert await _run_client(version_environment, *request) == (1, b"", b"ERROR Remove-snapshot failed: Trusted server time is unavailable\n")
+
+            clock.now.return_value = target.protected_until
+            deadline = target.protected_until.isoformat()
+            assert await _run_client(version_environment, *request) == (1, b"", f"ERROR Remove-snapshot failed: Snapshot is protected through {deadline}\n".encode())
+            assert published() == {old.snapshot_id, target.snapshot_id, other.snapshot_id}
+
+            clock.now.return_value += timedelta(microseconds=1)
+            assert await _run_client(version_environment, "prune", "--dry-run", "--set", "first") == (0, f"{old.snapshot_id}\n".encode(), b"")
+            retained_metadata = repo.snapshot_file(first, old.snapshot_id)
+            catalogue = retained_metadata.with_suffix(".catalog")
+            catalogue_contents = catalogue.read_bytes()
+            catalogue.unlink()
+            try:
+                assert await _run_client(version_environment, *request) == (1, b"", b"ERROR Remove-snapshot failed: Snapshot removal failed\n")
+            finally:
+                catalogue.write_bytes(catalogue_contents)
+            assert published() == {old.snapshot_id, target.snapshot_id, other.snapshot_id}
+            packs = set(repo.packs_root.rglob("*.pack"))
+            assert packs
+            assert await _run_client(version_environment, *request, "--server", "192.0.2.42") == (0, b"", b"")
+            assert published() == {old.snapshot_id, other.snapshot_id}
+            assert set(repo.packs_root.rglob("*.pack")) == packs
+            assert (repo.path / ".compaction-pending").is_file()
+            assert facade.list(foreign_client).backup_sets[0].snapshots[0].snapshot_id == foreign.snapshot_id
+            assert await _run_client(version_environment, *request) == missing
+
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, *request) == (1, b"", b"ERROR Remove-snapshot failed: storage.storage_root is not configured on the server\n")
+        empty_storage = tmp_path / "empty-storage"
+        empty_storage.mkdir()
+        async with open_unix_socket(socket_path, facade=ServerFacade(empty_storage, server_fqdn="backup.example.net")):
+            assert await _run_client(version_environment, *request) == (1, b"", b"ERROR Remove-snapshot failed: Backup repository or snapshot metadata not found on the server\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
+        old = facade.backup(state.client_id, first, iter(((root, BytesIO(b"r")),)), prune="1d")
+        other = facade.backup(state.client_id, second, iter(((root, BytesIO(b"r")),)), prune="")
+        foreign = facade.backup(foreign_client, foreign_set, iter(((root, BytesIO(b"r")),)), prune="")
+        clock.now.return_value += timedelta(days=1)
+        target = facade.backup(state.client_id, first, iter(((root, BytesIO(b"r")),)), prune="1d")
+        asyncio.run(check())
+
+    assert state_path.read_bytes() == original
+    assert f"Remove-snapshot completed client_id={state.client_id} snapshot_id={target.snapshot_id}" in caplog.messages
+
+
 def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()

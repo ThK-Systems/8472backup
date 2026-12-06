@@ -249,6 +249,40 @@ async def _handle_connection(
                     else:
                         response_sub_action = header.NO_SUB_ACTION
                         payload = b""
+            case header.Action.REMOVE_SNAPSHOT:
+                from p8472backup.server.snapshot_service import SnapshotNotPublishedError, SnapshotProtectedError
+                from p8472backup.server.trusted_time import TrustedTimeError
+
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
+                    raise ValueError("Invalid remove-snapshot request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if authenticated_id is None:
+                    Log.warning("Snapshot removal denied request_id=%d", request.request_id)
+                    payload = b"Removing a snapshot is not authorized on this connection"
+                elif facade is None:
+                    Log.warning("Snapshot removal requires storage.storage_root")
+                    payload = b"storage.storage_root is not configured on the server"
+                else:
+                    async with asyncio.timeout(10):
+                        snapshot_id = UUID(bytes=await reader.readexactly(request.payload_length))
+                    try:
+                        await asyncio.to_thread(facade.remove_snapshot, authenticated_id, snapshot_id)
+                    except SnapshotNotPublishedError:
+                        payload = b"Snapshot not found on the server"
+                    except FileNotFoundError:
+                        payload = b"Backup repository or snapshot metadata not found on the server"
+                    except SnapshotProtectedError as error:
+                        payload = str(error).encode("ascii")
+                    except BlockingIOError:
+                        payload = b"Backup repository is busy; retry later"
+                    except TrustedTimeError as error:
+                        Log.warning("Snapshot removal failed client_id=%s snapshot_id=%s reason=%s", authenticated_id, snapshot_id, error)
+                        payload = b"Trusted server time is unavailable"
+                    except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+                        payload = b"Snapshot removal failed"
+                    else:
+                        response_sub_action = header.NO_SUB_ACTION
+                        payload = b""
             case header.Action.LIST | header.Action.REPO_INFO:
                 action = header.Action(request.action)
                 listing = action == header.Action.LIST

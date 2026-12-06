@@ -192,6 +192,13 @@ class RepositoryOperations:
                 write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
 
     @staticmethod
+    def remove_snapshot(snapshot_id: UUID, *, server: str | None) -> None:
+        """Ask the selected server to remove one snapshot by UUID."""
+        with locked_client_state(server) as (_, state, _):
+            command = ClientConnection.ssh_command_for_state(state)
+        asyncio.run(ClientConnection.exchange(Action.REMOVE_SNAPSHOT, 0, payload=snapshot_id.bytes, command=command, timeout=None))
+
+    @staticmethod
     def _protect_new_key(state: ClientState, key_id: UUID) -> ProtectedKey:
         """Generate a domain key and wrap it with the local passphrase."""
         from p8472backup.client.encryption import protect_key

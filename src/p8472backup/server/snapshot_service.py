@@ -46,6 +46,10 @@ class SnapshotNotPublishedError(FileNotFoundError):
     """The snapshot is absent from the published register for the set."""
 
 
+class SnapshotProtectedError(ValueError):
+    """Minimum protection prevents removing the requested snapshot."""
+
+
 type _MountCatalogueKey = tuple[Path, UUID, ObjectId, bytes, bytes]
 
 
@@ -809,18 +813,43 @@ class SnapshotService:
         earliest, _ = trusted_time.server_clock.bounds()
         expired = tuple(snapshot_id for snapshot_id, metadata in snapshots.items() if snapshot_id not in keep and not self._is_protected(metadata, earliest, protection_duration))
         if expired:
-            for snapshot_id in snapshots.keys() - expired:
-                path = repository.snapshot_file(backup_set_id, snapshot_id)
-                catalogue_path = path.with_suffix(".catalog")
-                if not lock.require_held_for(catalogue_path).is_file():
-                    raise InconsistentStateError(f"Retained snapshot catalogue is missing: {snapshot_id}")
-                try:
-                    self._check_catalogue(path, lock, snapshots[snapshot_id], None)
-                except (OSError, ValueError) as error:
-                    raise InconsistentStateError(self._check_file_error(repository, catalogue_path, error)) from error
+            self._check_retained_catalogues(repository, backup_set_id, lock, snapshots, expired)
         if dry_run:
             return expired
         return self._delete_snapshots(repository, backup_set_id, lock, registry, expired)
+
+    def remove_snapshot(self, repository: Repository, snapshot_id: UUID, lock: RepositoryLock, *, protection_duration: timedelta) -> None:
+        """Unpublish a snapshot after minimum protection or finish a pending removal."""
+        registry = self._read_registry(repository, lock)
+        set_id = registry.snapshots.get(snapshot_id)
+        published = set_id is not None
+        if set_id is None:
+            set_id = registry.pending_deletions.get(snapshot_id)
+        if set_id is None:
+            raise SnapshotNotPublishedError(f"Snapshot is not published in this repository: {snapshot_id}")
+
+        earliest, _ = trusted_time.server_clock.bounds()
+        expired = (snapshot_id,) if published else ()
+        if published:
+            snapshots = self._read_set_snapshot_metadata(repository, set_id, lock, registry)
+            metadata = snapshots[snapshot_id]
+            if self._is_protected(metadata, earliest, protection_duration):
+                deadline = self._protection_deadline(metadata, protection_duration).astimezone(UTC)
+                raise SnapshotProtectedError(f"Snapshot is protected through {deadline.isoformat()}")
+            self._check_retained_catalogues(repository, set_id, lock, snapshots, expired)
+        self._delete_snapshots(repository, set_id, lock, registry, expired)
+
+    def _check_retained_catalogues(self, repository: Repository, set_id: UUID, lock: RepositoryLock, snapshots: dict[UUID, _SnapshotMetadata], expired: tuple[UUID, ...]) -> None:
+        """Validate the catalogues that must survive a snapshot removal."""
+        for snapshot_id in snapshots.keys() - expired:
+            path = repository.snapshot_file(set_id, snapshot_id)
+            catalogue_path = path.with_suffix(".catalog")
+            if not lock.require_held_for(catalogue_path).is_file():
+                raise InconsistentStateError(f"Retained snapshot catalogue is missing: {snapshot_id}")
+            try:
+                self._check_catalogue(path, lock, snapshots[snapshot_id], None)
+            except (OSError, ValueError) as error:
+                raise InconsistentStateError(self._check_file_error(repository, catalogue_path, error)) from error
 
     def remove_unprotected_snapshots(self, repository: Repository, backup_sets: Iterable[BackupSet], lock: RepositoryLock, *, protection_duration: timedelta) -> set[UUID]:
         """Remove expired snapshots and return retired sets with no remaining records."""
@@ -975,7 +1004,12 @@ class SnapshotService:
         return MetadataRecovery.initialize(repository.path, repository.client_id, lock, register, paths)
 
     def _is_protected(self, metadata: _SnapshotMetadata, earliest: datetime, protection_duration: timedelta) -> bool:
-        return earliest <= max(metadata.protected_until, metadata.committed_at + protection_duration)
+        return earliest <= self._protection_deadline(metadata, protection_duration)
+
+    @staticmethod
+    def _protection_deadline(metadata: _SnapshotMetadata, protection_duration: timedelta) -> datetime:
+        """Return the effective deadline from the stored and current protection."""
+        return max(metadata.protected_until, metadata.committed_at + protection_duration)
 
     def _save_snapshot(self, snapshot: Snapshot, repository: Repository, path: Path, lock: RepositoryLock, *, temporary_prefix: str) -> None:
         """Write the durable snapshot files before publishing their register entry."""

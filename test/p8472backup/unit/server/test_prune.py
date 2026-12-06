@@ -98,6 +98,8 @@ def test_prune_preserves_an_older_snapshot_if_the_retained_catalogue_is_invalid(
         for dry_run in (True, False):
             with pytest.raises(InconsistentStateError, match=message):
                 facade.prune(_CLIENT_ID, _BACKUP_SET_ID, dry_run=dry_run)
+        with pytest.raises(InconsistentStateError, match=message):
+            facade.remove_snapshot(_CLIENT_ID, old.snapshot_id)
 
     assert register.read_bytes() == original
     assert old_metadata.is_file()
@@ -197,7 +199,8 @@ def test_prune_rejects_an_invalid_stored_rule_before_changing_snapshots(tmp_path
     assert [path.read_bytes() for path in files] == contents
 
 
-def test_prune_resumes_a_partial_deletion_after_the_next_backup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("remove_snapshot", (False, True), ids=("prune", "remove-snapshot"))
+def test_prune_or_remove_snapshot_resumes_a_partial_deletion_after_the_next_backup(tmp_path: Path, remove_snapshot: bool) -> None:
     facade = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN, protection_duration=timedelta())
     repository = facade.init_repository(_CLIENT_ID, {_BACKUP_SET_ID: _KEY_ID, _OTHER_SET_ID: _KEY_ID})
     unlink = Path.unlink
@@ -230,7 +233,10 @@ def test_prune_resumes_a_partial_deletion_after_the_next_backup(tmp_path: Path) 
         assert facade.prune(_CLIENT_ID, _BACKUP_SET_ID, dry_run=True) == ()
         assert register.read_bytes() == pending
         assert catalogue.is_file()
-        assert facade.prune(_CLIENT_ID, _BACKUP_SET_ID) == (old.snapshot_id,)
+        if remove_snapshot:
+            facade.remove_snapshot(_CLIENT_ID, old.snapshot_id)
+        else:
+            assert facade.prune(_CLIENT_ID, _BACKUP_SET_ID) == (old.snapshot_id,)
 
     assert not catalogue.exists()
     assert "pending_deletions" not in json.loads((repository.path / "snapshot-registry.json").read_bytes())

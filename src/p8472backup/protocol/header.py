@@ -50,6 +50,7 @@ class Action(IntEnum):
     MOUNT = 15
     CLEANUP = 16
     REPO_INFO = 17
+    REMOVE_SNAPSHOT = 18
 
 
 class InitSubAction(IntEnum):

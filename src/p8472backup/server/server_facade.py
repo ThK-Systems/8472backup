@@ -91,6 +91,12 @@ class ServerFacade:
         with service.locked_repository(self._storage_root, client_id, operation="remove_repository") as (repository, lock):
             service.remove_repository(repository, lock, protection_duration=self._protection_duration)
 
+    def remove_snapshot(self, client_id: UUID, snapshot_id: UUID) -> None:
+        """Remove one snapshot from the authenticated client's repository."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="remove_snapshot", snapshot_id=snapshot_id) as (repository, lock):
+            SnapshotService().remove_snapshot(repository, snapshot_id, lock, protection_duration=self._protection_duration)
+        Log.info("Remove-snapshot completed client_id=%s snapshot_id=%s", client_id, snapshot_id)
+
     def set_mode(self, client_id: UUID, mode: BackupMode, *, client_host_key: bytes | None = None) -> None:
         """Set the backup mode for all sets of the verified client."""
         service = RepositoryService()
