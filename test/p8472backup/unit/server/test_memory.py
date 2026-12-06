@@ -1,3 +1,4 @@
+from array import array
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -18,7 +19,7 @@ from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_service import MountCatalogueCache
 from p8472backup.server.trusted_time import TrustedTime
-from p8472backup.storage.file.index import LocationIndex, ObjectLocation
+from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 
 
 _SET = UUID(int=2)
@@ -107,6 +108,28 @@ def test_mount_bitmap_reservation_is_optional_and_ends_with_the_connection(tmp_p
         cache.remember(key, bitmap)
         with memory.operation_memory(reserve_io=False), pytest.raises(MemoryBusyError):
             memory.MemoryReservation().resize(budget // 2)
+
+    with memory.operation_memory(reserve_io=False):
+        memory.MemoryReservation().resize(budget)
+
+
+def test_index_bucket_cache_accounts_for_its_copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    buckets = array("I", [1]) * 256
+    budget = len(buckets) * buckets.itemsize + 256
+    checksum = bytes(32)
+    monkeypatch.setattr(memory, "DEFAULT_MEMORY_BUDGET", budget)
+    with memory.operation_memory(reserve_io=False):
+        cache = IndexBucketCache()
+        with memory.operation_memory(reserve_io=False):
+            memory.MemoryReservation().resize(1)
+            cache.remember(tmp_path, checksum, buckets)
+            assert cache.get(tmp_path, checksum) is None
+        cache.remember(tmp_path, checksum, buckets)
+        expected = buckets.tobytes()
+        buckets[0] = 0
+        assert cache.get(tmp_path, checksum) == expected
+        with memory.operation_memory(reserve_io=False), pytest.raises(MemoryBusyError):
+            memory.MemoryReservation().resize(1)
 
     with memory.operation_memory(reserve_io=False):
         memory.MemoryReservation().resize(budget)

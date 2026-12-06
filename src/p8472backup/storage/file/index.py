@@ -14,6 +14,7 @@ from types import TracebackType
 from typing import Self
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, Object, ObjectId
+from p8472backup.common.error import MemoryBusyError, MemoryLimitError
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import MemoryReservation, reserve_workspace
 from p8472backup.storage.file.packs import Pack
@@ -38,6 +39,38 @@ class ObjectLocation:
     pack_id: int
     offset: int
     length: int
+
+
+class IndexBucketCache:
+    """Keep the lookup table of one verified index checkpoint in the caller's memory budget."""
+
+    def __init__(self) -> None:
+        self._entry: tuple[Path, bytes, bytes] | None = None
+        self._memory = MemoryReservation()
+
+    def get(self, path: Path, checksum: bytes) -> bytes | None:
+        """Look up the table for the freshly verified checkpoint, evicting an older one."""
+        if self._entry is not None:
+            cached_path, cached_checksum, table = self._entry
+            if (cached_path, cached_checksum) == (path, checksum):
+                return table
+            self.clear()
+        return None
+
+    def remember(self, path: Path, checksum: bytes, buckets: array[int]) -> None:
+        """Retain an immutable copy if the connection has room for it."""
+        try:
+            self._memory.resize(len(buckets) * _BUCKET_SIZE + 256)
+            self._entry = path, checksum, buckets.tobytes()
+        except MemoryBusyError, MemoryLimitError, MemoryError:
+            self.clear()
+
+    def clear(self) -> bool:
+        """Drop the table and return whether it was cached."""
+        cached = self._entry is not None
+        self._entry = None
+        self._memory.close()
+        return cached
 
 
 class LocationIndex:
@@ -278,7 +311,7 @@ class LocationIndex:
         return True
 
     @classmethod
-    def load_from(cls, path: Path, lock: RepositoryLock) -> Self:
+    def load_from(cls, path: Path, lock: RepositoryLock, *, bucket_cache: IndexBucketCache | None = None) -> Self:
         """Read and validate a checkpoint while the caller holds the repository lock.
 
         This method is part of the public location index API.
@@ -310,7 +343,16 @@ class LocationIndex:
                 if source.read(_CHECKSUM_SIZE) != checksum:
                     raise ValueError("Location index checksum mismatch")
                 index._count = count
-                index._rebuild_buckets(capacity)
+                cached_buckets = bucket_cache.get(path, checksum) if bucket_cache is not None else None
+                if cached_buckets is None:
+                    index._rebuild_buckets(capacity)
+                    if bucket_cache is not None:
+                        bucket_cache.remember(path, checksum, index._buckets)
+                else:
+                    # Keep this index's writable table independent of the cached copy.
+                    index._buckets = array("I", [0]) * capacity
+                    memoryview(index._buckets).cast("B")[:] = cached_buckets
+                    index._memory.resize(index._allocated_bytes())
             except BaseException:
                 index.close()
                 raise

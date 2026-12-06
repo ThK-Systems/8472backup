@@ -40,7 +40,7 @@ from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSess
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import decode_metadata_batch
 from p8472backup.client.state import BackupMode, ClientState
-from p8472backup.common.error import ServerBusyError
+from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
@@ -54,7 +54,7 @@ from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, Snapshot
 from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import open_unix_socket
-from p8472backup.storage.file.index import LocationIndex
+from p8472backup.storage.file.index import IndexBucketCache, LocationIndex
 
 
 @pytest.fixture
@@ -990,7 +990,7 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     asyncio.run(check())
 
 
-def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
@@ -1017,6 +1017,7 @@ def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_
             assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
             assert await read(first.snapshot_id, first_root) == first_root.to_header() + body
             assert catalogue_checks.call_count == 1
+            assert index_rebuilds.call_count == 1
 
             for path in (catalogue, checkpoint):
                 original = path.read_bytes()
@@ -1028,6 +1029,7 @@ def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_
                 with RepositoryLock(repo.path):
                     path.write_bytes(original)
             assert catalogue_checks.call_count == 1
+            assert index_rebuilds.call_count == 1
 
             with RepositoryLock(repo.path) as lock, LocationIndex.load_from(checkpoint, lock) as index, LocationIndex() as reordered:
                 # Move both snapshots' members to the other pair of bitmap slots.
@@ -1038,6 +1040,7 @@ def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_
                 assert reordered.record_number(first_object.object_id) != index.record_number(first_object.object_id)
                 reordered.save_to(checkpoint, lock)
 
+            index_rebuilds.reset_mock()
             assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
             with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                 await read(first.snapshot_id, other_object)
@@ -1045,9 +1048,25 @@ def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_
             assert await read(other.snapshot_id, other_object) == other_object.to_header() + body
             assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
             assert catalogue_checks.call_count == 4
+            assert index_rebuilds.call_count == 1
+
+            load_index = LocationIndex.load_from
+
+            def load_under_pressure(path: Path, lock: RepositoryLock, *, bucket_cache: IndexBucketCache | None = None) -> LocationIndex:
+                if bucket_cache is not None:
+                    raise MemoryBusyError("Server memory is currently reserved")
+                return load_index(path, lock)
+
+            with patch.object(LocationIndex, "load_from", side_effect=load_under_pressure) as attempts:
+                assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
+                assert attempts.call_count == 2
+            assert index_rebuilds.call_count == 2
             await connector.finish(Action.MOUNT)
 
-    with patch.object(SnapshotService, "_check_catalogue", autospec=True, side_effect=SnapshotService._check_catalogue) as catalogue_checks:
+    with (
+        patch.object(SnapshotService, "_check_catalogue", autospec=True, side_effect=SnapshotService._check_catalogue) as catalogue_checks,
+        patch.object(LocationIndex, "_rebuild_buckets", autospec=True, side_effect=LocationIndex._rebuild_buckets) as index_rebuilds,
+    ):
         asyncio.run(check())
 
 

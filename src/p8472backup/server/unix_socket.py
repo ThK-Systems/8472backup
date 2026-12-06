@@ -403,7 +403,13 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
         async with asyncio.timeout(10):
             payload = await reader.readexactly(length)
         try:
-            prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, cache)
+            try:
+                prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, cache)
+            except MemoryBusyError:
+                if not cache.index_buckets.clear():
+                    raise
+                cache.clear()
+                prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, None)
         except SnapshotNotPublishedError:
             await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
         except BlockingIOError as error:
@@ -433,7 +439,7 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             return
 
 
-def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
+def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache | None) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
     """Read small replies or retain a verified immutable pack descriptor for streaming."""
     if sub_action == header.MountSubAction.LIST:
         groups = facade.mount_listing(client_id)

@@ -29,7 +29,7 @@ from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snaps
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
 from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_writer import BackupInputClosedError, BackupRecords, SnapshotWriter
-from p8472backup.storage.file.index import LocationIndex, ObjectLocation
+from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
 
@@ -50,10 +50,11 @@ type _MountCatalogueKey = tuple[Path, UUID, ObjectId, bytes, bytes]
 
 
 class MountCatalogueCache:
-    """Keep the most recent validated membership bitmap for one mount connection."""
+    """Keep the most recent membership bitmap and index lookup for one mount connection."""
 
     def __init__(self) -> None:
         self.entry: tuple[_MountCatalogueKey, bytearray] | None = None
+        self.index_buckets = IndexBucketCache()
         self._memory = MemoryReservation()
 
     def remember(self, key: _MountCatalogueKey, bitmap: bytearray) -> None:
@@ -317,7 +318,11 @@ class SnapshotService:
         self._require_published_snapshot(repository, backup_set_id, snapshot_id, lock)
         metadata = self._read_snapshot_metadata(repository, backup_set_id, snapshot_id, lock)
         key_id = str(backup_set.key_id)
-        index = LocationIndex.load_from(repository.index_directory / key_id, lock)
+        index_path = repository.index_directory / key_id
+        if catalogue_cache is None:
+            index = LocationIndex.load_from(index_path, lock)
+        else:
+            index = LocationIndex.load_from(index_path, lock, bucket_cache=catalogue_cache.index_buckets)
         path = repository.snapshot_file(backup_set_id, snapshot_id)
         try:
             try:
