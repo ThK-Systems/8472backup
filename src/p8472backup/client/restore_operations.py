@@ -60,9 +60,21 @@ class _RestoredMetadata:
         self.failed = True
 
 
-async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
+async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False, strip_components: int = 0) -> bool:
     """Recreate one path under the current directory and report its completeness."""
-    return await _read_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
+    source = archive_path(path)
+    target = source
+    if strip_components < 0:
+        raise ValueError("--strip-components must be non-negative")
+    if strip_components:
+        components = source.parts[1 + strip_components :]
+        if not components:
+            raise ValueError("--strip-components would remove the entire destination path")
+        target = PurePosixPath("/", *components)
+    if not force and _destination_exists(target):
+        _confirm_overwrite(target)
+        force = True
+    return await _read_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=source, destination=target)
 
 
 async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
@@ -75,14 +87,11 @@ async def list_snapshot_paths(*, server: str | None, name: str | None, snapshot_
     await _read_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=False, path=None, list_paths=True)
 
 
-async def _read_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None, list_paths: bool = False) -> bool:
+async def _read_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None, destination: PurePosixPath | None = None, list_paths: bool = False) -> bool:
     """Select and unlock a snapshot, then list or install its entries."""
     from p8472backup.client.encryption import ReadSession
 
     overwrite = force
-    if path is not None and not overwrite and _destination_exists(path):
-        _confirm_overwrite(path)
-        overwrite = True
 
     selection: dict[str, str] = {}
     if name is not None:
@@ -180,7 +189,7 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
                     entries = [item async for item in _source_roots(root, read)]
                     entries.sort(key=lambda item: len(item[0].parts))
                 else:
-                    entries = [(path, await _find_entry(root, path, read))]
+                    entries = [(destination or path, await _find_entry(root, path, read))]
 
             existing = None if overwrite or path is not None else next((target for target, _ in entries if _destination_exists(target)), None)
             if existing is None:

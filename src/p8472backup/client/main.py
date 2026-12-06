@@ -77,6 +77,7 @@ def main(argv: list[str] | None = None) -> None:
     restore_options.add_argument("--force", action="store_true", help="Overwrite existing entries without asking")
     recovery = commands.add_parser("recover", parents=[restore_options], help="Recover a file or directory from a published snapshot")
     recovery.add_argument("path", help="File or directory path in the snapshot")
+    recovery.add_argument("--strip-components", type=int, default=0, metavar="N", help="Remove N leading components from the destination path")
     commands.add_parser("restore", parents=[restore_options], help="Restore all source roots from a published snapshot")
     mount = commands.add_parser("mount", parents=[server_options], help="Browse snapshots in a read-only filesystem")
     mount.add_argument("mountpoint", type=Path, help="Existing directory where snapshots will be mounted")
@@ -148,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
             case "check":
                 asyncio.run(check(server=args.server, repository_only=args.repository_only, verify_data=args.verify_data))
             case "recover":
-                if not asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
+                if not asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force, strip_components=args.strip_components)):
                     raise SystemExit(1)
             case "restore":
                 if not asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):

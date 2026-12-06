@@ -808,6 +808,23 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             assert recovered.stat().st_mode & 0o777 == 0o640
             assert recovered.stat().st_mtime_ns == 1234567890
 
+            strip = ("--strip-components", str(len(source.relative_to("/").parts) - 1))
+            shortened = destination / source.name
+            assert await _run_client(version_environment, "recover", str(source), *strip, "--set", "first", cwd=destination) == (0, b"", b"")
+            assert (shortened / "link").readlink() == Path("report.txt")
+            assert (shortened / report.name).read_bytes() == b"latest report"
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(report), *strip, "--snapshot", str(old.snapshot_id), cwd=destination, input_data=b"n\n")
+            assert status == 1 and b"Overwrite entries at source/report.txt?" in stdout and b"Recovery cancelled" in stderr
+            assert (shortened / report.name).read_bytes() == b"latest report"
+            assert await _run_client(version_environment, "recover", str(report), *strip, "--snapshot", str(old.snapshot_id), "--force", cwd=destination) == (0, b"", b"")
+            assert (shortened / report.name).read_bytes() == b"old report"
+            assert recovered.read_bytes() == b"latest report"
+            for count, diagnostic in (("-1", b"must be non-negative"), (str(len(source.relative_to("/").parts)), b"would remove the entire destination path")):
+                status, stdout, stderr = await _run_client(version_environment, "recover", str(source), "--strip-components", count, cwd=destination)
+                assert status == 1 and not stdout and diagnostic in stderr
+            status, stdout, stderr = await _run_client(version_environment, "restore", "--strip-components", "1", cwd=destination)
+            assert status == 2 and not stdout and b"unrecognized arguments: --strip-components" in stderr
+
             assert await _run_client(version_environment, "recover", str(source), "--set", "first", cwd=folder_destination) == (0, b"", b"")
             assert (folder / "link").is_symlink()
             keep = folder / "keep.txt"
@@ -826,6 +843,9 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             assert status == 1 and b"Invalid archive file or directory path" in stderr
 
             status, _, stderr = await _run_client(version_environment, "recover", str(report), "--set", "first", "--force", cwd=redirected)
+            assert status == 1 and b"Not a directory" in stderr
+            (redirected / source.name).symlink_to(outside, target_is_directory=True)
+            status, _, stderr = await _run_client(version_environment, "recover", str(report), *strip, "--set", "first", "--force", cwd=redirected)
             assert status == 1 and b"Not a directory" in stderr
             assert list(outside.iterdir()) == []
 
