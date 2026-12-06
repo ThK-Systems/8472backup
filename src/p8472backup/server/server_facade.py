@@ -223,9 +223,10 @@ class ServerFacade:
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="repo-info") as (repository, lock):
             backup_set = None if backup_set_name is None else repository.get_backup_set_by_name(backup_set_name)
             snapshot_count, pack_bytes = SnapshotService().repository_usage(repository, lock, backup_set=backup_set)
+            pack_size = _format_pack_size(pack_bytes)
             lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}", f"Mode: {repository.mode}"]
             if backup_set is None:
-                lines.extend((f"Backup sets: {len(repository.backup_sets)}", f"Published snapshots: {snapshot_count}", f"Pack bytes: {pack_bytes}"))
+                lines.extend((f"Backup sets: {len(repository.backup_sets)}", f"Published snapshots: {snapshot_count}", f"Pack size: {pack_size}"))
             else:
                 lines.extend(
                     (
@@ -233,7 +234,7 @@ class ServerFacade:
                         f"Backup set UUID: {backup_set.backup_set_id}",
                         f"Key domain UUID: {backup_set.key_id}",
                         f"Published snapshots: {snapshot_count}",
-                        f"Key domain pack bytes: {pack_bytes}",
+                        f"Key domain pack size: {pack_size}",
                     )
                 )
             return "\n".join(lines)
@@ -279,3 +280,18 @@ class ServerFacade:
         from p8472backup.server.main import VERSION
 
         return VERSION
+
+
+def _format_pack_size(byte_count: int) -> str:
+    """Render a binary size alongside the exact byte count."""
+    if byte_count < 1024:
+        return f"{byte_count} B ({byte_count} bytes)"
+
+    size = byte_count / 1024
+    unit = "KiB"
+    for next_unit in ("MiB", "GiB", "TiB"):
+        if size < 1024:
+            break
+        size /= 1024
+        unit = next_unit
+    return f"{size:.2f} {unit} ({byte_count} bytes)"

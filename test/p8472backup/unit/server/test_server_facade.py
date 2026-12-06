@@ -40,6 +40,18 @@ def test_server_facade_rejects_an_empty_fqdn(tmp_path: Path) -> None:
         ServerFacade(tmp_path, server_fqdn="")
 
 
+@pytest.mark.parametrize(
+    ("byte_count", "size"),
+    ((0, "0 B"), (1023, "1023 B"), (1024, "1.00 KiB"), (1536 * 1024, "1.50 MiB"), (5 * 1024**3, "5.00 GiB"), (1024**4, "1.00 TiB")),
+)
+def test_repo_info_formats_pack_size(tmp_path: Path, byte_count: int, size: str) -> None:
+    facade = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
+    facade.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID})
+    with patch.object(SnapshotService, "repository_usage", return_value=(0, byte_count)):
+        report = facade.repo_info(_CLIENT_ID)
+    assert report.splitlines()[-1] == f"Pack size: {size} ({byte_count} bytes)"
+
+
 def test_init_repository_registers_sets_and_prepares_each_key_domain(tmp_path: Path) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
     backup_sets = {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID, _THIRD_SET: _OTHER_KEY_ID}

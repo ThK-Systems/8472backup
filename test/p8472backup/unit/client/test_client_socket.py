@@ -1540,10 +1540,11 @@ def test_repo_info_counts_snapshots_and_finalized_packs_by_key_domain(tmp_path: 
                 await ClientConnection.exchange(Action.REPO_INFO, header.MAX_LIST_BYTES, payload=b"{}", command=[connector])
             with pytest.raises(ValueError, match="Invalid repo-info request"):
                 await ClientConnection.exchange(Action.REPO_INFO, header.MAX_LIST_BYTES, payload=b'{"newest":"1d"}', command=[connector, str(state.client_id)])
-            whole = f"{heading}Backup sets: 3\nPublished snapshots: 3\nPack bytes: {shared_bytes + archive_bytes}\n".encode()
+            total_bytes = shared_bytes + archive_bytes
+            whole = f"{heading}Backup sets: 3\nPublished snapshots: 3\nPack size: {total_bytes} B ({total_bytes} bytes)\n".encode()
             assert await _run_client(version_environment, "repo-info") == (0, whole, b"")
             for name, set_id, key_id, pack_bytes in (("photos", photos, shared_key, shared_bytes), ("archive", archive, archive_key, archive_bytes)):
-                expected = f"{heading}Backup set: {name}\nBackup set UUID: {set_id}\nKey domain UUID: {key_id}\nPublished snapshots: 1\nKey domain pack bytes: {pack_bytes}\n".encode()
+                expected = f"{heading}Backup set: {name}\nBackup set UUID: {set_id}\nKey domain UUID: {key_id}\nPublished snapshots: 1\nKey domain pack size: {pack_bytes} B ({pack_bytes} bytes)\n".encode()
                 assert await _run_client(version_environment, "repo-info", "--set", name, "--server", "192.0.2.42") == (0, expected, b"")
             assert await _run_client(version_environment, "repo-info", "--set", "Photos") == (1, b"", b"ERROR Repo-info failed: Backup repository or set not found on the server\n")
             assert await _run_client(version_environment, "repo-info", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Repo-info failed: Repo-info request exceeds the maximum size\n")
