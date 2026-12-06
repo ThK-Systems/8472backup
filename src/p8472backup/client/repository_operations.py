@@ -6,18 +6,18 @@ from json import dumps
 from os import getenv
 from pathlib import Path
 from secrets import token_bytes
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.config import backup_set_files, find_config_dir, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
-from p8472backup.client.state import BackupMode, ClientState, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
-from p8472backup.protocol.protected_key import KEY_SIZE
+from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 
 
 class RepositoryOperations:
@@ -74,7 +74,19 @@ class RepositoryOperations:
             asyncio.run(self._set_server_mode(state, mode, command))
             write_client_state(state_path, replace(state, mode=mode), directory_fd, replace_existing=True)
 
-    def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None) -> None:
+    def list_state(self, *, server: str | None) -> None:
+        """Print the saved server, client, sets and their key domains."""
+        with locked_client_state(server) as (_, state, _):
+            print(f"Server: {state.fqdn or state.ip}")
+            print(f"Client UUID: {state.client_id}")
+            print(f"Default key domain: {state.default_key_id}")
+            print("SET\tSET UUID\tKEY DOMAIN UUID\tSTATUS")
+            for name, set_id in sorted(state.backup_sets.items()):
+                domain = state.backup_set_keys.get(name, state.default_key_id)
+                status = "deleted" if name in state.deleted_backup_sets else "active"
+                print(f"{dumps(name, ensure_ascii=False)}\t{set_id}\t{domain}\t{status}")
+
+    def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None, key_id: UUID | None = None, new_key_domain: bool = False) -> None:
         """Register a configured backup set and record its confirmed UUID."""
         with locked_client_state(server) as (state_path, state, directory_fd):
             if name in state.deleted_backup_sets:
@@ -89,26 +101,46 @@ class RepositoryOperations:
             if name in state.backup_sets:
                 if id_hash is not None and id_hash != state.backup_set_hashes[name]:
                     raise ValueError(f"Cannot change the object ID hash of backup set {name!r}")
+                if key_id is not None and key_id != state.backup_set_keys.get(name, state.default_key_id):
+                    raise ValueError(f"Cannot change the key domain of backup set {name!r}")
                 return
 
             selected_hash = id_hash or ObjectIdHash.BLAKE3
-            pending_hash = state.pending_backup_sets.get(name)
-            if pending_hash is not None and pending_hash != selected_hash:
-                raise ValueError(f"Requested object ID hash {selected_hash} does not match the pending registration of backup set {name!r} ({pending_hash})")
-
-            request = {"name": name, "key_id": str(state.default_key_id)}
-            command = ClientConnection.ssh_command_for_state(state, directory=directory)
-            pending_sets = {**state.pending_backup_sets, name: selected_hash}
-            if pending_hash is None:
+            domain = key_id or state.default_key_id
+            if domain != state.default_key_id and domain not in state.backup_set_keys.values():
+                raise ValueError(f"Unknown key domain: {domain}")
+            pending_sets = state.pending_backup_sets.copy()
+            pending = pending_sets.get(name)
+            if pending is None:
+                if new_key_domain:
+                    domain = uuid4()
+                    pending = PendingBackupSet(selected_hash, domain, uuid4(), self._protect_new_key(state, domain))
+                else:
+                    pending = PendingBackupSet(selected_hash, domain)
+                pending_sets[name] = pending
                 write_client_state(state_path, replace(state, pending_backup_sets=pending_sets), directory_fd, replace_existing=True)
+            elif pending.id_hash != selected_hash:
+                raise ValueError(f"Requested object ID hash {selected_hash} does not match the pending registration of backup set {name!r} ({pending.id_hash})")
+            elif new_key_domain != (pending.protected_key is not None) or (not new_key_domain and domain != pending.key_id):
+                raise ValueError(f"Requested key domain does not match the pending registration of backup set {name!r}")
+
+            request: dict[str, object] = {"name": name, "key_id": str(pending.key_id)}
+            if pending.protected_key is not None:
+                request["set_id"] = str(pending.set_id)
+                request["protected_key"] = pending.protected_key.to_record()
+            command = ClientConnection.ssh_command_for_state(state, directory=directory)
             set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
-            if set_id in state.backup_sets.values():
-                raise InconsistentStateError("The server returned a backup set ID already in the client state")
+            if set_id in state.backup_sets.values() or (pending.set_id is not None and set_id != pending.set_id):
+                raise InconsistentStateError("The server returned an unexpected backup set ID")
             del pending_sets[name]
+            set_keys = state.backup_set_keys.copy()
+            if pending.key_id != state.default_key_id:
+                set_keys[name] = pending.key_id
             updated_state = replace(
                 state,
                 backup_sets={**state.backup_sets, name: set_id},
                 backup_set_hashes={**state.backup_set_hashes, name: selected_hash},
+                backup_set_keys=set_keys,
                 pending_backup_sets=pending_sets,
             )
             write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
@@ -135,19 +167,24 @@ class RepositoryOperations:
             if not state.repository_deleted:
                 write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
 
-    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
-        """Register the client and its initial sets after any required SSH setup."""
+    @staticmethod
+    def _protect_new_key(state: ClientState, key_id: UUID) -> ProtectedKey:
+        """Generate a domain key and wrap it with the local passphrase."""
         from p8472backup.client.encryption import protect_key
 
+        return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+
+    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
+        """Register the client and its initial sets after any required SSH setup."""
+        domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
             "client_id": str(state.client_id),
             "mode": state.mode,
-            "backup_sets": {str(set_id): {"name": name, "key_id": str(state.default_key_id)} for name, set_id in state.backup_sets.items()},
+            "backup_sets": {str(set_id): {"name": name, "key_id": str(domains[name])} for name, set_id in state.backup_sets.items()},
         }
         if state.mode == BackupMode.PULL:
             registration["client_host_key"] = local_host_public_key().decode("ascii")
-        protected_key = protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
-        registration["protected_keys"] = {str(state.default_key_id): protected_key.to_record()}
+        registration["protected_keys"] = {str(domain): self._protect_new_key(state, domain).to_record() for domain in dict.fromkeys(domains.values())}
         payload = dumps(registration).encode("utf-8")
         if len(payload) > MAX_INIT_BYTES:
             raise ValueError("Init request exceeds the maximum size")
@@ -182,7 +219,7 @@ class RepositoryOperations:
             raise ValueError(error)
 
     @staticmethod
-    async def _exchange_set(action: Action, request: dict[str, str], command: list[str]) -> UUID:
+    async def _exchange_set(action: Action, request: dict[str, object], command: list[str]) -> UUID:
         """Send a bounded JSON request to add or remove a set and return its UUID."""
         operation = action.name.lower().replace("_", "-")
         payload = dumps(request).encode("utf-8")

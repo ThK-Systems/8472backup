@@ -67,11 +67,11 @@ class ServerFacade:
             Log.warning("Operation init_repository failed client_id=%s reason=%s", client_id, type(error).__name__)
             raise
 
-    def add_backup_set(self, client_id: UUID, backup_set_id: UUID, key_id: UUID, *, name: str | None = None, resume: bool = False) -> UUID:
+    def add_backup_set(self, client_id: UUID, backup_set_id: UUID, key_id: UUID, *, name: str | None = None, resume: bool = False, protected_key: ProtectedKey | None = None) -> UUID:
         """Register a backup set for a verified client and return its ID."""
         service = RepositoryService()
         with service.locked_repository(self._storage_root, client_id, operation="add_backup_set", backup_set_id=backup_set_id) as (repository, lock):
-            return service.add_backup_set(repository, backup_set_id, key_id, lock, name=name, resume=resume)
+            return service.add_backup_set(repository, backup_set_id, key_id, lock, name=name, resume=resume, protected_key=protected_key)
 
     def remove_backup_set(self, client_id: UUID, backup_set_id: UUID | str) -> UUID:
         """Retire a registered set by UUID or exact name."""

@@ -84,14 +84,19 @@ class MetadataRecovery:
         for path in snapshots:
             recovery.save_snapshot(path)
         for primary in protected_key_files:
-            if lock.require_held_for(primary) != primary:
-                raise InconsistentStateError("Unexpected protected key path")
-            stored = recovery._path(directory / primary.relative_to(repository))
-            stored.parent.mkdir(mode=0o700, exist_ok=True)
-            recovery._copy_with_digest(primary, stored)
+            recovery.save_protected_key(primary)
         write_json_file(directory / _CONFIRMED_FILE, _RegisterGeneration(0, register).record())
         write_json(repository / _IDENTITY_FILE, lock, {"client_id": str(client_id), "id": str(identity)})
         return recovery
+
+    def save_protected_key(self, primary: Path) -> None:
+        """Store an encrypted domain key and its digest before enabling the domain."""
+        if self._lock.require_held_for(primary) != primary:
+            raise InconsistentStateError("Unexpected protected key path")
+        stored = self._path(self._directory / primary.relative_to(self._repository))
+        stored.parent.mkdir(mode=0o700, exist_ok=True)
+        sync_directory(stored.parent.parent)
+        self._copy_with_digest(primary, stored)
 
     def _path(self, path: Path) -> Path:
         self._lock.require_held_for(self._repository / _IDENTITY_FILE)

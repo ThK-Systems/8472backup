@@ -836,22 +836,31 @@ def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> b
 
 
 def _add_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
+    from p8472backup.protocol.protected_key import ProtectedKey
     from p8472backup.server.json_file import is_json_object
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or set(request) != {"name", "key_id"}:
+        if not is_json_object(request) or set(request) not in ({"name", "key_id"}, {"name", "key_id", "set_id", "protected_key"}):
             raise ValueError("Invalid add-set request fields")
         name, raw_key_id = request["name"], request["key_id"]
         if not isinstance(name, str) or not isinstance(raw_key_id, str):
             raise ValueError("Invalid backup set name or key domain ID")
         key_id = UUID(raw_key_id)
+        if "protected_key" in request:
+            raw_set_id = request["set_id"]
+            if not isinstance(raw_set_id, str):
+                raise ValueError("Invalid backup set ID")
+            set_id = UUID(raw_set_id)
+            protected_key = ProtectedKey.from_record(request["protected_key"])
+        else:
+            set_id, protected_key = uuid4(), None
     except (ValueError, RecursionError) as error:
         Log.warning("Add-set request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
         return header.ERROR_SUB_ACTION, b"Invalid add-set request"
 
     try:
-        set_id = facade.add_backup_set(authenticated_id, uuid4(), key_id, name=name, resume=True)
+        set_id = facade.add_backup_set(authenticated_id, set_id, key_id, name=name, resume=True, protected_key=protected_key)
     except FileExistsError:
         return header.ERROR_SUB_ACTION, b"Backup set name conflicts with the existing registration"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:

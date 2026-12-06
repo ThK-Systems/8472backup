@@ -92,7 +92,7 @@ async def _check_snapshot(command: list[str], state: ClientState, set_id: UUID, 
     """Follow the authenticated metadata tree and check its referenced chunks."""
     from p8472backup.client.encryption import ReadSession
 
-    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
+    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
     async with ClientConnection.open(command) as connection:
         root_id = await connection.request(Action.CHECK, OBJECT_ID_SIZE, payload=set_id.bytes + snapshot_id.bytes, sub_action=CheckSubAction.START, timeout=60)
         if len(root_id) != OBJECT_ID_SIZE:

@@ -1943,7 +1943,7 @@ def _check_repository(state_root: Path, storage: Path, mode: BackupMode) -> byte
     assert (repository / "data" / "packs" / default_key).is_dir()
     assert (repository / "data" / "index" / default_key).is_file()
     for name, entry in state["backup_sets"].items():
-        assert metadata["backup_sets"][entry["id"]]["key_id"] == default_key
+        assert metadata["backup_sets"][entry["id"]]["key_id"] == entry["key_id"]
         assert metadata["backup_sets"][entry["id"]]["name"] == name
         assert (repository / "snapshots" / entry["id"]).is_dir()
     return data
@@ -2075,6 +2075,97 @@ def test_init_rejects_a_protected_key_for_an_unregistered_domain(tmp_path: Path)
     assert not tuple(tmp_path.iterdir())
 
 
+def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Path, prepared_init_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    environment = prepared_init_environment
+    config = Path(environment["P8472BACKUP_CONFIG_DIR"])
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"same data in every set")
+    for name in ("first", "second", "shared", "default", "independent"):
+        (config / f"{name}.toml").write_text('[common]\npaths = ["../source.txt"]\n')
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    monkeypatch.setenv("PYTHONPATH", environment["PYTHONPATH"])
+    state_root = Path(environment["TEST_STATE_ROOT"])
+    output = tmp_path / "output"
+    output.mkdir()
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(environment, "init", "127.0.0.1", "--push", "--skip-ssh", "--skip-confirmation", "--sets", "first,second") == (0, b"", b"")
+            (state_path,) = state_root.glob("*.toml")
+            state = client_state._read_state(state_path)
+            second = state.backup_set_keys["second"]
+            assert second != state.default_key_id
+            assert await _run_client(environment, "add-set", "shared", f"--key-domain={second}") == (0, b"", b"")
+            assert await _run_client(environment, "add-set", "default") == (0, b"", b"")
+
+            arguments = ("add-set", "independent", "--new-key-domain")
+            with patch.object(RepositoryService, "_write_metadata", side_effect=OSError("interrupted publication")):
+                status, _, _ = await _run_client(environment, *arguments)
+            assert status == 1
+            pending = client_state._read_state(state_path).pending_backup_sets["independent"]
+            primary_key = storage / str(state.client_id) / "keys" / f"{pending.key_id}.json"
+            original_key = primary_key.read_bytes()
+            register = unix_socket._add_set
+
+            def register_without_reply(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
+                assert register(facade, payload, authenticated_id)[0] == 0
+                raise ConnectionResetError("Registration confirmation lost")
+
+            with patch.object(unix_socket, "_add_set", register_without_reply):
+                status, _, _ = await _run_client(environment, *arguments)
+            assert status == 1
+            assert client_state._read_state(state_path).pending_backup_sets["independent"] == pending
+            assert await _run_client(environment, *arguments) == (0, b"", b"")
+            assert primary_key.read_bytes() == original_key
+            (recovery_key,) = (tmp_path / "recovery-state").glob(f"recovery/*/*/keys/{pending.key_id}.json")
+            assert recovery_key.read_bytes() == original_key
+
+            state = client_state._read_state(state_path)
+            assert state.key_id_for_set(state.backup_sets["shared"]) == second
+            assert state.key_id_for_set(state.backup_sets["default"]) == state.default_key_id
+            assert state.key_id_for_set(state.backup_sets["independent"]) == pending.key_id
+            assert state.backup_sets["independent"] == pending.set_id
+            assert not state.pending_backup_sets
+            for name in ("first", "independent"):
+                assert await _run_client(environment, "backup", name) == (0, b"", b"")
+            assert await _run_client(environment, "check", "--verify-data") == (0, b"", b"")
+            assert await _run_client(environment, "recover", str(source), "--set", "independent", cwd=output) == (0, b"", b"")
+            assert (output / source.relative_to("/")).read_bytes() == source.read_bytes()
+
+            fuse_asyncio = SimpleNamespace()
+            fuse = SimpleNamespace(Operations=object, ROOT_INODE=1, EntryAttributes=SimpleNamespace, asyncio=fuse_asyncio)
+            monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+            monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse_asyncio)
+            mount = import_module("p8472backup.client.mount_operations")
+            command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
+            published = {entry.backup_set_id: entry.snapshots[0].snapshot_id for entry in facade.list(state.client_id).backup_sets if entry.snapshots}
+            async with ClientConnection.open(command) as connection:
+                listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST)
+                tree = mount._mount_tree(listing, name=None, snapshot_id=None)
+                operations = mount._MountOperations(tree, connection, state, command, 0)
+                for name in ("first", "independent", "first"):
+                    set_id = state.backup_sets[name]
+                    root, _ = await operations._root((set_id, published[set_id]))
+                    assert len(root.metadata_ids) == 1
+
+        assert await _run_client(environment | {"PATH": ""}, "list-state", "--server", "127.0.0.1") == (
+            0,
+            (
+                f"Server: {state.fqdn or state.ip}\nClient UUID: {state.client_id}\nDefault key domain: {state.default_key_id}\n"
+                "SET\tSET UUID\tKEY DOMAIN UUID\tSTATUS\n" + "".join(f'"{name}"\t{set_id}\t{state.key_id_for_set(set_id)}\tactive\n' for name, set_id in sorted(state.backup_sets.items()))
+            ).encode(),
+            b"",
+        )
+
+    asyncio.run(check())
+
+
 def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init_environment: dict[str, str]) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()
@@ -2137,7 +2228,7 @@ def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_
     client_id = UUID(state["client"]["client_id"])
     first = UUID(state["backup_sets"]["first"]["id"])
     key_id = UUID(state["client"]["default_key_id"])
-    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
+    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"}, protected_keys={key_id: ProtectedKey(bytes(16), bytes(12), bytes(48))})
     if conflict:
         facade.add_backup_set(client_id, uuid4(), uuid4(), name="second")
     metadata = storage / str(client_id) / "repository.json"
@@ -2173,7 +2264,7 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
     client_id = UUID(state["client"]["client_id"])
     first = UUID(state["backup_sets"]["first"]["id"])
     key_id = UUID(state["client"]["default_key_id"])
-    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"})
+    facade.init_repository(client_id, {first: key_id}, mode="push", backup_set_names={first: "first"}, protected_keys={key_id: ProtectedKey(bytes(16), bytes(12), bytes(48))})
     name = "first" if known_locally else "second"
     set_id = first
     config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / f"{name}.toml"

@@ -94,8 +94,9 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
     selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
-    encryption_key = await BackupOperations.unlock_key(state, UUID(bytes=selected[:UUID_BYTES]), command=command)
-    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
+    set_id = UUID(bytes=selected[:UUID_BYTES])
+    encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
+    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
     headroom = client_rss_headroom(config_directory)
     read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
     metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1

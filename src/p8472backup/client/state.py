@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from fcntl import LOCK_EX, flock
 from ipaddress import ip_address
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from secrets import token_urlsafe
 from socket import AI_CANONNAME, SOCK_STREAM, getaddrinfo, getfqdn
@@ -18,6 +18,7 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
+from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -33,8 +34,18 @@ class BackupMode(StrEnum):
 
 
 @dataclass(frozen=True)
+class PendingBackupSet:
+    """Keep the request identity and protected key stable across registration retries."""
+
+    id_hash: ObjectIdHash
+    key_id: UUID
+    set_id: UUID | None = None
+    protected_key: ProtectedKey | None = None
+
+
+@dataclass(frozen=True)
 class ClientState:
-    """Keep the identity, address and shared key domain of one server."""
+    """Keep the identity, address and set-to-key assignments of one server."""
 
     fqdn: str | None
     ip: str
@@ -46,7 +57,15 @@ class ClientState:
     deleted_backup_sets: frozenset[str] = frozenset()
     repository_deleted: bool = False
     backup_set_hashes: dict[str, ObjectIdHash] = field(kw_only=True)
-    pending_backup_sets: dict[str, ObjectIdHash] = field(default_factory=dict[str, ObjectIdHash], kw_only=True)
+    backup_set_keys: dict[str, UUID] = field(default_factory=dict[str, UUID], kw_only=True)
+    pending_backup_sets: dict[str, PendingBackupSet] = field(default_factory=dict[str, PendingBackupSet], kw_only=True)
+
+    def key_id_for_set(self, set_id: UUID) -> UUID:
+        """Find the key domain of an archived set, including retired sets."""
+        for name, saved_id in self.backup_sets.items():
+            if saved_id == set_id:
+                return self.backup_set_keys.get(name, self.default_key_id)
+        raise ValueError(f"Backup set is not registered in client state: {set_id}")
 
     def to_toml(self) -> str:
         """Render the client state using the fixed TOML layout."""
@@ -67,13 +86,23 @@ class ClientState:
         if self.repository_deleted:
             lines.append("repository_deleted = true")
         lines.extend(("", f'[key_domains."{key_id}"]', f"passphrase = {_quote(self.passphrase)}"))
+        for domain in sorted(set(self.backup_set_keys.values()) - {self.default_key_id}):
+            lines.extend(("", f'[key_domains."{domain}"]', f"passphrase = {_quote(self.passphrase)}"))
         for name, set_id in self.backup_sets.items():
-            lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{key_id}"', f'hash = "{self.backup_set_hashes[name]}"'))
+            domain = self.backup_set_keys.get(name, self.default_key_id)
+            lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{domain}"', f'hash = "{self.backup_set_hashes[name]}"'))
             if name in self.deleted_backup_sets:
                 lines.append("deleted = true")
-        if self.pending_backup_sets:
+        default_requests = {name: pending for name, pending in self.pending_backup_sets.items() if pending.key_id == self.default_key_id and pending.protected_key is None}
+        if default_requests:
             lines.extend(("", "[pending_backup_sets]"))
-            lines.extend(f'{_quote(name)} = "{id_hash}"' for name, id_hash in self.pending_backup_sets.items())
+            lines.extend(f'{_quote(name)} = "{pending.id_hash}"' for name, pending in default_requests.items())
+        for name, pending in self.pending_backup_sets.items():
+            if name in default_requests:
+                continue
+            lines.extend(("", f"[pending_backup_sets.{_quote(name)}]", f'hash = "{pending.id_hash}"', f'key_id = "{pending.key_id}"'))
+            if pending.protected_key is not None:
+                lines.extend((f'set_id = "{pending.set_id}"', f"protected_key = {_quote(dumps(pending.protected_key.to_record()))}"))
         return "\n".join(lines) + "\n"
 
 
@@ -123,6 +152,7 @@ def prepare_client_state(
                 {name: uuid4() for name in backup_sets},
                 mode,
                 backup_set_hashes=dict.fromkeys(backup_sets, id_hash),
+                backup_set_keys={name: uuid4() for name in backup_sets[1:]},
             )
             write_client_state(pending, state, directory_fd)
         else:
@@ -275,11 +305,15 @@ def _read_state(path: Path) -> ClientState:
                 raise ValueError
             default_key_id = UUID(key)
             backup_sets: dict[str, UUID] = {}
+            backup_set_keys: dict[str, UUID] = {}
             backup_set_hashes: dict[str, ObjectIdHash] = {}
             deleted_backup_sets: set[str] = set()
             for name, entry in data["backup_sets"].items():
-                if UUID(entry["key_id"]) != default_key_id:
+                set_key = UUID(entry["key_id"])
+                if data["key_domains"][str(set_key)]["passphrase"] != passphrase:
                     raise ValueError
+                if set_key != default_key_id:
+                    backup_set_keys[name] = set_key
                 deleted = entry.get("deleted", False)
                 if not isinstance(deleted, bool):
                     raise ValueError
@@ -287,7 +321,19 @@ def _read_state(path: Path) -> ClientState:
                     deleted_backup_sets.add(name)
                 backup_sets[name] = UUID(entry["id"])
                 backup_set_hashes[name] = ObjectIdHash(entry["hash"])
-            pending_backup_sets = {name: ObjectIdHash(value) for name, value in data.get("pending_backup_sets", {}).items()}
+            pending_backup_sets: dict[str, PendingBackupSet] = {}
+            for name, value in data.get("pending_backup_sets", {}).items():
+                if isinstance(value, str):
+                    pending_backup_sets[name] = PendingBackupSet(ObjectIdHash(value), default_key_id)
+                else:
+                    domain = UUID(value["key_id"])
+                    id_hash = ObjectIdHash(value["hash"])
+                    if "protected_key" in value:
+                        set_id = UUID(value["set_id"])
+                        protected = ProtectedKey.from_record(loads(value["protected_key"]))
+                        pending_backup_sets[name] = PendingBackupSet(id_hash, domain, set_id, protected)
+                    else:
+                        pending_backup_sets[name] = PendingBackupSet(id_hash, domain)
             if pending_backup_sets.keys() & backup_sets.keys():
                 raise ValueError
             return ClientState(
@@ -301,7 +347,8 @@ def _read_state(path: Path) -> ClientState:
                 frozenset(deleted_backup_sets),
                 repository_deleted,
                 backup_set_hashes=backup_set_hashes,
+                backup_set_keys=backup_set_keys,
                 pending_backup_sets=pending_backup_sets,
             )
-        except AttributeError, KeyError, TypeError, ValueError:
+        except AttributeError, KeyError, RecursionError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

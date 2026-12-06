@@ -71,12 +71,14 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
     assert S_IMODE(path.parent.stat().st_mode) == 0o700
     assert S_IMODE(path.stat().st_mode) == 0o600
     key = saved["client"]["default_key_id"]
-    assert saved["key_domains"] == {key: {"passphrase": user_input}}
     assert set(saved["backup_sets"]) == {"firstset", "second.set"}
-    assert all(backup_set["key_id"] == key for backup_set in saved["backup_sets"].values())
+    assert saved["backup_sets"]["firstset"]["key_id"] == key
+    other_key = saved["backup_sets"]["second.set"]["key_id"]
+    assert key != other_key
+    assert saved["key_domains"] == {domain: {"passphrase": user_input} for domain in (key, other_key)}
     assert all(backup_set["hash"] == (id_hash or ObjectIdHash.BLAKE3) for backup_set in saved["backup_sets"].values())
-    ids = {saved["client"]["client_id"], key, *(backup_set["id"] for backup_set in saved["backup_sets"].values())}
-    assert len(ids) == 4 and all(UUID(value).version == 4 for value in ids)
+    ids = {saved["client"]["client_id"], key, other_key, *(backup_set["id"] for backup_set in saved["backup_sets"].values())}
+    assert len(ids) == 5 and all(UUID(value).version == 4 for value in ids)
 
 
 def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

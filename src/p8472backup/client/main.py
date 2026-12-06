@@ -39,6 +39,10 @@ def main(argv: list[str] | None = None) -> None:
     add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
     add_set.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), help="Object ID hash for the new set (default: blake3)")
+    domain = add_set.add_mutually_exclusive_group()
+    domain.add_argument("--key-domain", type=UUID, metavar="UUID", help="Reuse an existing key domain (default: the repository's domain)")
+    domain.add_argument("--new-key-domain", action="store_true", help="Create a separate key domain for this set")
+    commands.add_parser("list-state", parents=[server_options], help="Show local client, set and key domain IDs")
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
@@ -93,7 +97,9 @@ def main(argv: list[str] | None = None) -> None:
             case "set-mode":
                 operations.set_mode(args.mode, server=args.server)
             case "add-set":
-                operations.add_set(args.name, server=args.server, id_hash=args.hash)
+                operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
+            case "list-state":
+                operations.list_state(server=args.server)
             case "remove-set":
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":

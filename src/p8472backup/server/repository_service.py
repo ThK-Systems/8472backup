@@ -225,7 +225,7 @@ class RepositoryService:
         pin_known_host(ssh_directory() / "known_hosts", (alias,), key)
         Log.info("Client SSH host key pinned client_id=%s", repository.client_id)
 
-    def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None, resume: bool = False) -> UUID:
+    def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None, resume: bool = False, protected_key: ProtectedKey | None = None) -> UUID:
         """Register a set or confirm a matching named registration under the held lock."""
         if not isinstance(backup_set_id, UUID) or not isinstance(key_id, UUID):
             raise ValueError("Backup set and key domain IDs must be UUIDs")
@@ -241,6 +241,9 @@ class RepositoryService:
                 if len(matches) != 1 or matches[0].key_id != key_id:
                     raise FileExistsError("Backup set name conflicts with the existing registration.")
                 registered_id = matches[0].backup_set_id
+                stored_key = self.read_protected_key(repository, key_id, lock)
+                if protected_key is not None and (registered_id != backup_set_id or protected_key != stored_key):
+                    raise FileExistsError("Backup set key conflicts with the existing registration.")
                 sync_directory(repository.path)
                 Log.info("Backup set registration confirmed client_id=%s backup_set_id=%s", repository.client_id, registered_id)
                 return registered_id
@@ -251,16 +254,36 @@ class RepositoryService:
         existing_key_ids = {backup_set.key_id for backup_set in repository.backup_sets.values()}
         packs_directory = repository.packs_root / str(key_id)
         index_file = repository.index_directory / str(key_id)
-        if os.path.lexists(repository.snapshots_root / str(backup_set_id)):
+        continuing = False
+        if protected_key is not None:
+            if key_id in existing_key_ids:
+                raise FileExistsError("Key domain already exists.")
+            if os.path.lexists(repository.protected_key_file(key_id)):
+                if self.read_protected_key(repository, key_id, lock) != protected_key:
+                    raise FileExistsError("Protected key conflicts with the existing key domain.")
+                continuing = True
+        elif resume:
+            self.read_protected_key(repository, key_id, lock)
+        if not continuing and os.path.lexists(repository.snapshots_root / str(backup_set_id)):
             raise InconsistentStateError(f"Backup set storage already exists. {_INTERRUPTED_BACKUP_SET_REGISTRATION}")
         if key_id in existing_key_ids:
             if not packs_directory.is_dir() or not index_file.is_file():
                 raise InconsistentStateError("Existing key domain storage is incomplete.")
             LocationIndex.load_from(index_file, lock).close()
-        elif os.path.lexists(packs_directory) or os.path.lexists(index_file):
+        elif not continuing and (os.path.lexists(packs_directory) or os.path.lexists(index_file)):
             raise InconsistentStateError(f"Key domain storage already exists. {_INTERRUPTED_BACKUP_SET_REGISTRATION}")
 
-        self._create_backup_set_storage(repository, (new_set,), lock, existing_key_ids=existing_key_ids)
+        if protected_key is not None:
+            key_file = repository.protected_key_file(key_id)
+            if not continuing:
+                lock.require_held_for(repository.keys_directory).mkdir(mode=0o700, exist_ok=True)
+                write_json(key_file, lock, protected_key.to_record())
+            sync_directory(repository.keys_directory)
+            sync_directory(repository.path)
+            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
+            if recovery is not None:
+                recovery.save_protected_key(key_file)
+        self._create_backup_set_storage(repository, (new_set,), lock, existing_key_ids=existing_key_ids, resume_empty=continuing)
         self._write_metadata(replace(repository, backup_sets={**repository.backup_sets, backup_set_id: new_set}), lock)
         Log.info("Backup set registered client_id=%s backup_set_id=%s", repository.client_id, backup_set_id)
         return backup_set_id
@@ -415,21 +438,33 @@ class RepositoryService:
     def _raise_missing_repository_metadata(error: FileNotFoundError) -> NoReturn:
         raise InconsistentStateError("Repository metadata is missing. A previous initialization may have been interrupted.") from error
 
-    def _create_backup_set_storage(self, repository: Repository, backup_sets: Collection[BackupSet], lock: RepositoryLock, *, existing_key_ids: Collection[UUID] = ()) -> None:
+    def _create_backup_set_storage(self, repository: Repository, backup_sets: Collection[BackupSet], lock: RepositoryLock, *, existing_key_ids: Collection[UUID] = (), resume_empty: bool = False) -> None:
         """Create snapshot directories and storage for new key domains."""
         new_key_ids = dict.fromkeys(backup_set.key_id for backup_set in backup_sets if backup_set.key_id not in existing_key_ids)
         directories = [repository.snapshots_root / str(backup_set.backup_set_id) for backup_set in backup_sets]
         directories.extend(repository.packs_root / str(key_id) for key_id in new_key_ids)
         for directory in directories:
-            lock.require_held_for(directory).mkdir(mode=0o700)
+            checked = lock.require_held_for(directory)
+            if resume_empty and (checked != directory or (directory.is_dir() and any(directory.iterdir()))):
+                raise InconsistentStateError("Unexpected data in pending backup set storage")
+            checked.mkdir(mode=0o700, exist_ok=resume_empty)
 
         parents = dict.fromkeys(directory.parent for directory in directories)
         for directory in (*directories, *parents):
             sync_directory(directory)
 
         for key_id in new_key_ids:
-            with LocationIndex() as index:
-                index.save_to(repository.index_directory / str(key_id), lock)
+            path = repository.index_directory / str(key_id)
+            if resume_empty and os.path.lexists(path):
+                if lock.require_held_for(path) != path:
+                    raise InconsistentStateError("Unexpected pending location index path")
+                with LocationIndex.load_from(path, lock) as index:
+                    if len(index):
+                        raise InconsistentStateError("Pending location index contains objects")
+                sync_directory(path.parent)
+            else:
+                with LocationIndex() as index:
+                    index.save_to(path, lock)
 
     def set_mode(self, repository: Repository, mode: BackupMode, lock: RepositoryLock, *, client_host_key: bytes | None = None) -> None:
         """Persist the mode using the repository and lock from locked_repository()."""

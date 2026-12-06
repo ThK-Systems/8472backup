@@ -133,17 +133,18 @@ class BackupOperations:
 
         from p8472backup.client.encryption import unprotect_key
 
+        key_id = state.key_id_for_set(backup_set_id)
         if command is None:
             command = ClientConnection.ssh_command_for_state(state)
         response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
         try:
             protected_key = ProtectedKey.from_record(loads(response))
         except ValueError:
-            raise ValueError(f"Invalid protected key response for key domain {state.default_key_id}") from None
+            raise ValueError(f"Invalid protected key response for key domain {key_id}") from None
         try:
-            return unprotect_key(protected_key, state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
+            return unprotect_key(protected_key, state.passphrase, client_id=state.client_id, key_id=key_id)
         except InvalidTag:
-            raise ValueError(f"Could not unlock key domain {state.default_key_id}: wrong passphrase or damaged protected key") from None
+            raise ValueError(f"Could not unlock key domain {key_id}: wrong passphrase or damaged protected key") from None
 
     @staticmethod
     def backup(set_file: Path, *, server: str | None = None) -> Generator[tuple[Path, bytes]]:
@@ -322,7 +323,7 @@ class BackupOperations:
                 set_id,
                 encryption_key,
                 client_id=state.client_id,
-                key_id=state.default_key_id,
+                key_id=state.key_id_for_set(set_id),
                 id_hash=state.backup_set_hashes[name],
                 command=command,
                 settings=settings,

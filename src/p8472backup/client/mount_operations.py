@@ -223,6 +223,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._state = state
         self._command = command
         self._session: ReadSession | None = None
+        self._session_domain: UUID | None = None
         self._verified_root: _Snapshot | None = None
         self._unpublished: set[_Snapshot] = set()
         self._disconnected = False
@@ -263,14 +264,17 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             raise OSError("Mount connection interrupted. Mount the snapshots again.") from error
 
     async def _root(self, scope: _Snapshot) -> tuple[SnapshotRootContent, ReadSession]:
-        """Unlock the shared key once and verify this snapshot's root."""
+        """Select the set's key domain and authenticate its snapshot root."""
         payload = await self._request(MountSubAction.ROOT, scope, _RECORD_LIMIT)
-        if self._session is None:
+        domain = self._state.key_id_for_set(scope[0])
+        if self._session is None or domain != self._session_domain:
             try:
                 key = await BackupOperations.unlock_key(self._state, scope[0], command=self._command)
             except SystemExit as error:
                 raise OSError("Mount could not retrieve the key domain") from error
-            self._session = ReadSession(key, client_id=self._state.client_id, key_id=self._state.default_key_id)
+            self._session = ReadSession(key, client_id=self._state.client_id, key_id=domain)
+            self._session_domain = domain
+            self._verified_root = None
         root = cast("SnapshotRootContent", decode_snapshot_object(payload, None, TYPE_SNAPSHOT, session=self._session))
         self._verified_root = scope
         return root, self._session
