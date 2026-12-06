@@ -783,11 +783,11 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_client(version_environment, "check", "--verify-data") == (0, b"", b"")
-            assert await _run_client(version_environment, "list", "--snapshot", str(old.snapshot_id), "--set", "first") == (0, f"{source}\n{source / 'link'}\n{report}\n".encode(), b"")
-            assert await _run_client(version_environment, "list", "--snapshot", str(old.snapshot_id), "--set", "second") == (
+            assert await _run_client(version_environment, "list-paths", str(old.snapshot_id), "--set", "first") == (0, f"{source}\n{source / 'link'}\n{report}\n".encode(), b"")
+            assert await _run_client(version_environment, "list-paths", str(old.snapshot_id), "--set", "second") == (
                 1,
                 b"",
-                b"ERROR List failed: Snapshot is not published in the selected backup set\n",
+                b"ERROR List-paths failed: Snapshot is not published in the selected backup set\n",
             )
             assert await _run_client(version_environment, "recover", str(report), cwd=destination) == (1, b"", b"ERROR Recover failed: Multiple backup sets found; specify --set or --snapshot\n")
             assert await _run_client(version_environment, "recover", str(report), "--snapshot", str(old.snapshot_id), "--set", "second", cwd=destination) == (
@@ -950,13 +950,15 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
                     yield obj, body
 
             with patch.object(SnapshotReader, "open_object", metadata_only):
-                status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id), "--server", "192.0.2.42", cwd=recovered)
+                status, stdout, stderr = await _run_client(version_environment, "list-paths", str(snapshot.snapshot_id), "--server", "192.0.2.42", cwd=recovered)
             assert status == 0 and not stderr
             assert sorted(stdout.decode().splitlines()) == sorted((str(docs), str(nested), str(large), repr(str(escaped)), str(peer), str(report), str(notes)))
             assert not any(recovered.iterdir())
-            assert await _run_client(version_environment, "list", "--snapshot", str(uuid4())) == (1, b"", b"ERROR List failed: Snapshot is not published in the selected backup set\n")
-            status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id), "--newest", "7d")
-            assert status == 2 and not stdout and b"not allowed with argument" in stderr
+            assert await _run_client(version_environment, "list-paths", str(uuid4())) == (1, b"", b"ERROR List-paths failed: Snapshot is not published in the selected backup set\n")
+            status, stdout, stderr = await _run_client(version_environment, "list-paths")
+            assert status == 2 and not stdout and b"required: SNAPSHOT-UUID" in stderr
+            status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id))
+            assert status == 2 and not stdout and b"unrecognized arguments: --snapshot" in stderr
 
             with (
                 patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")),

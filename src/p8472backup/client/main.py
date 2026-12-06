@@ -51,11 +51,12 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
     backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for a registered set")
     backup.add_argument("name", help="Registered backup-set name")
-    list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots or the paths in a snapshot")
+    list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
-    list_selection = list_command.add_mutually_exclusive_group()
-    list_selection.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
-    list_selection.add_argument("--snapshot", type=UUID, metavar="UUID", help="List the archived paths of this snapshot")
+    list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
+    list_paths = commands.add_parser("list-paths", parents=[server_options], help="List the archived paths in a snapshot")
+    list_paths.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
+    list_paths.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
     cleanup = commands.add_parser("cleanup", parents=[server_options], help="Clean up interrupted backup runs")
@@ -126,10 +127,9 @@ def main(argv: list[str] | None = None) -> None:
                     raise ValueError("Pull requires the restricted SSH command")
                 asyncio.run(BackupOperations.pull(args.server))
             case "list":
-                if args.snapshot is None:
-                    BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
-                else:
-                    asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
+                BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
+            case "list-paths":
+                asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
             case "prune":
                 BackupOperations.prune(server=args.server, name=args.set_name)
             case "cleanup":
