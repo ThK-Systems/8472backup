@@ -1,6 +1,6 @@
 # 8472backup — Communication, Configuration, and Operations
 
-Specification version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
+Specification version: 0.74 — Define the version 1.0 server administration CLI, 2026-12-06
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -270,9 +270,8 @@ OPEN: privilege model, service accounts, source filesystem privileges, schedules
 
 ### 17.1 Local server administration
 
-The planned `8472backup-admin` CLI runs on the backup server. Its entry point belongs in `src/p8472backup/server/admin.py`.
+The planned `8472backup-admin` CLI runs locally on the backup server. Its entry point belongs in `src/p8472backup/server/admin.py`. The only admin command planned for version 1.0 is `8472backup-admin rebuild-index <client-id>`.
 
-- `list [<client-id>]` lists repositories and their client UUIDs. With a client UUID, it lists that repository's backup sets and published snapshots, including their UUIDs.
-- `check <client-id>` checks repository integrity in read-only mode, including snapshot catalogues, location indexes, and pack checksums, as described in section 13.5.
-- `rebuild-index <client-id> <set-id>` rebuilds the location index for the selected backup set's key domain from its packs.
-- `recover` is planned. Its scope remains open. The two options under consideration are repairing the snapshot register and metadata from the server's recovery copy, or restoring selected files and directories on the server host using client recovery keys as described in chapter 16.
+The command holds the exclusive repository lock for the entire operation. It rebuilds the location index from finalized packs once for each distinct key domain registered in the client's repository, including domains shared by several sets or used only by retired sets. Each rebuild follows the [location index recovery procedure](10c-SnapshotsCommitAndRetention.md#location-index-recovery).
+
+Repository listing (`list`), integrity checking (`check`), and `recover` are deferred for the admin CLI. The scope of `recover` remains open. It could repair snapshot metadata from the server's recovery copy or restore selected files and directories on the server host using client recovery keys.

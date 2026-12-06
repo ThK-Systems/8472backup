@@ -1,6 +1,6 @@
 # 8472backup — Verification and Development
 
-Specification version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
+Specification version: 0.74 — Define the version 1.0 server administration CLI, 2026-12-06
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
