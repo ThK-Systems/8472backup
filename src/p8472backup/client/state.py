@@ -183,37 +183,60 @@ def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState,
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
         if not paths:
             raise ValueError(f"No client state files in {directory}")
-        if server is None:
-            if len(paths) != 1:
-                raise ValueError("Multiple client state files found; specify --server")
-            state = _read_state(paths[0])
-            yield paths[0], state, directory_fd
-            return
-
-        fqdn = _as_fqdn(server)
-        if fqdn is not None:
-            path = directory / f"{fqdn}.toml"
-            if path in paths:
-                state = _read_state(path)
-                if state.fqdn == fqdn:
-                    yield path, state, directory_fd
-                    return
-
-        try:
-            ip = str(ip_address(server))
-        except ValueError:
-            ip = None
-        matches: list[tuple[Path, ClientState]] = []
-        for path in paths:
-            state = _read_state(path)
-            if (fqdn is not None and state.fqdn == fqdn) or (ip is not None and state.ip == ip):
-                matches.append((path, state))
-        if not matches:
+        selected = _select_client_state(paths, server)
+        if selected is None:
             raise ValueError(f"No client state for server {server}")
-        if len(matches) != 1:
-            raise ValueError(f"Multiple client state files match {server}; specify the server FQDN")
-        path, state = matches[0]
+        path, state = selected
         yield path, state, directory_fd
+
+
+def config_server_names(server: str | None) -> tuple[str | None, str | None]:
+    """Read the saved FQDN and IP for a preview, or use the supplied override name."""
+    if server is None:
+        return None, None
+    directory = _STATE_DIRECTORY
+    try:
+        _check_state_directory(directory, directory.lstat())
+        _check_state_directory(directory.parent, directory.parent.lstat())
+        paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
+    except FileNotFoundError:
+        return server, None
+    selected = _select_client_state(paths, server)
+    if selected is None:
+        return server, None
+    _, state = selected
+    return state.fqdn, state.ip
+
+
+def _select_client_state(paths: list[Path], server: str | None) -> tuple[Path, ClientState] | None:
+    """Select a saved server, preferring the state file named after its FQDN."""
+    if not paths:
+        return None
+    if server is None:
+        if len(paths) != 1:
+            raise ValueError("Multiple client state files found; specify --server")
+        return paths[0], _read_state(paths[0])
+
+    fqdn = _as_fqdn(server)
+    if fqdn is not None:
+        path = paths[0].with_name(f"{fqdn}.toml")
+        if path in paths:
+            state = _read_state(path)
+            if state.fqdn == fqdn:
+                return path, state
+
+    try:
+        ip = str(ip_address(server))
+    except ValueError:
+        ip = None
+    matches: list[tuple[Path, ClientState]] = []
+    for path in paths:
+        state = _read_state(path)
+        if (fqdn is not None and state.fqdn == fqdn) or (ip is not None and state.ip == ip):
+            matches.append((path, state))
+    if len(matches) > 1:
+        raise ValueError(f"Multiple client state files match {server}; specify the server FQDN")
+    return matches[0] if matches else None
 
 
 @contextmanager

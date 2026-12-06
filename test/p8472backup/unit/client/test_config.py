@@ -4,14 +4,16 @@ from pathlib import Path
 from tomllib import loads
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client import config, main, repository_operations
-from p8472backup.client.config import backup_batch_window, backup_retry_seconds, client_rss_headroom, load_backup_set, read_client_config, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client import config, main, repository_operations, state as client_state
+from p8472backup.client.config import backup_batch_window, backup_retry_seconds, client_rss_headroom, format_backup_set, load_backup_set, read_client_config, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.state import BackupMode
+from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet
 from p8472backup.common import config as common_config
 from p8472backup.common.log import Log
 
@@ -91,6 +93,121 @@ def test_select_backup_sets_includes_symlinks_and_ignores_client_config(config_d
     (config_dir / "second.toml").symlink_to(saved)
 
     assert select_backup_sets(config_dir) == ("firstset", "second")
+
+
+@pytest.mark.parametrize("server", (None, "backup.example.net"))
+def test_show_set_config_previews_defaults_and_unregistered_servers(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], server: str | None) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
+    state_directory = config_dir / "missing-state"
+    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    (config_dir / "client.toml").write_text('[common]\none_file_system = true\n[scripts]\nbefore-backup = ["client-before"]\n')
+    (config_dir / "firstset.toml").write_text(_SET_CONFIG + '[retention]\ndays = 7\n[retention.server."backup.example.net"]\nmonths = 3\n[scripts]\nbefore-backup = ["set-before"]\n')
+    arguments = ["--show-set-config", "firstset"]
+    if server is not None:
+        arguments.extend(("--server", server))
+
+    with patch.object(Log, "configure"), patch.object(ClientConnection, "ssh_command_for_state", side_effect=AssertionError("Config preview must be local")):
+        main.main(arguments)
+
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert loads(output.out) == {
+        "common": {"paths": ["/source"], "one_file_system": True},
+        "retention": {"days": 7} if server is None else {"months": 3},
+        "scripts": {"before-backup": ["client-before", "set-before"]},
+        "compression": {"algorithm": "zstd"},
+    }
+    assert not state_directory.exists()
+
+
+def test_show_set_config_matches_fqdn_and_ip_for_a_pending_set(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
+    root = config_dir / "client-state"
+    root.mkdir(mode=0o700)
+    directory = root / "state"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", directory)
+    domain = uuid4()
+    state = ClientState(
+        "backup.example.net",
+        "192.0.2.42",
+        uuid4(),
+        uuid4(),
+        "test state secret",
+        {"firstset": uuid4(), "secondset": uuid4()},
+        BackupMode.PUSH,
+        backup_set_hashes=dict.fromkeys(("firstset", "secondset"), ObjectIdHash.BLAKE3),
+        backup_set_keys={"secondset": domain},
+        pending_backup_sets={"preview": PendingBackupSet(ObjectIdHash.BLAKE3, domain)},
+    )
+    path = directory / "backup.example.net.toml"
+    path.write_text(state.to_toml())
+    path.chmod(0o600)
+    (config_dir / "preview.toml").write_text(
+        _SET_CONFIG
+        + """
+[retention.server."backup.example.net"]
+weeks = 3
+[retention.server."192.0.2.42"]
+weeks = 1
+[cleanup.server."192.0.2.42"]
+auto-cleanup = true
+[retention.server."unregistered.example.net"]
+days = 5
+""",
+    )
+
+    with patch.object(Log, "configure"):
+        main.main(["--server", "192.0.2.42", "--show-set-config", "preview"])
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert state.passphrase not in output.out
+    settings = loads(output.out)
+    assert settings["retention"] == {"weeks": 3}
+    assert settings["cleanup"] == {"auto-cleanup": True}
+
+    with patch.object(Log, "configure"):
+        main.main(["--show-set-config", "preview", "--server", "unregistered.example.net"])
+    assert loads(capsys.readouterr().out)["retention"] == {"days": 5}
+    assert path.read_text() == state.to_toml()
+
+
+def test_format_backup_set_round_trips_additional_toml_values() -> None:
+    settings = loads(
+        r"""
+enabled = true
+[common]
+paths = ["/source\u007f", "name \"with quotes\""]
+["extra.table"]
+"date.key" = 2026-12-06
+values = [{level = 1.5, starts = 07:00:00}, {limit = inf}]
+"""
+    )
+    assert loads(format_backup_set(settings)) == settings
+
+
+def test_show_set_config_reports_a_missing_set(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
+    with patch.object(Log, "configure"), patch.object(Log, "error") as error, pytest.raises(SystemExit) as failure:
+        main.main(["--show-set-config", "missing"])
+    assert failure.value.code == 1
+    error.assert_called_once_with("%s failed: %s", "Show-set-config", "Unknown backup set: missing")
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    (
+        (["--show-set-config", "firstset", "backup", "firstset"], "--show-set-config cannot be combined with a command"),
+        (["--server", "backup.example.net", "version"], "--server before a command requires --show-set-config"),
+        ([], "the following arguments are required: command"),
+    ),
+)
+def test_show_set_config_cannot_be_combined_with_other_commands(arguments: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as failure:
+        main.main(arguments)
+    assert failure.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(("mode_options", "mode"), [((), BackupMode.PULL), (("--push",), BackupMode.PUSH)])

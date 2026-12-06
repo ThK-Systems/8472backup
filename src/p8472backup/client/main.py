@@ -5,6 +5,7 @@ import asyncio
 import sys
 from os import getenv
 from pathlib import Path
+from typing import cast
 from uuid import UUID
 
 from p8472backup.archive.objects import ObjectIdHash
@@ -22,7 +23,9 @@ from p8472backup.protocol.header import MAX_VERSION_BYTES, Action
 def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = argparse.ArgumentParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--show-set-config", metavar="SET", help="Print the effective backup set configuration as TOML")
+    parser.add_argument("--server", dest="config_server", metavar="SERVER", help="Apply server overrides to --show-set-config")
+    commands = parser.add_subparsers(dest="command")
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     commands.add_parser("version", parents=[server_options], help="Show the server version")
@@ -79,11 +82,21 @@ def main(argv: list[str] | None = None) -> None:
         args = pull.parse_args(arguments[1:], namespace=argparse.Namespace(command="pull"))
     else:
         args = parser.parse_args(arguments)
+        if args.show_set_config is not None:
+            if args.command is not None:
+                parser.error("--show-set-config cannot be combined with a command")
+            args.command = "show-set-config"
+        elif args.config_server is not None:
+            parser.error("--server before a command requires --show-set-config")
+        elif args.command is None:
+            parser.error("the following arguments are required: command")
 
     try:
         Log.configure(stdout_reserved=True)
         operations = RepositoryOperations()
         match args.command:
+            case "show-set-config":
+                operations.show_set_config(cast("str", args.show_set_config), server=args.config_server)
             case "init":
                 operations.init(
                     args.server,

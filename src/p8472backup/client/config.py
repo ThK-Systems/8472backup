@@ -4,6 +4,7 @@ import os
 import re
 import stat
 import tomllib
+from datetime import date, time
 from fcntl import LOCK_EX, flock
 from json import dumps
 from math import isfinite
@@ -242,6 +243,41 @@ def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | N
     compression = cast("dict[str, object]", settings.setdefault("compression", {}))
     compression.setdefault("algorithm", _DEFAULT_COMPRESSION)
     return settings
+
+
+def format_backup_set(settings: dict[str, object]) -> str:
+    """Render the merged settings as TOML with readable top-level tables."""
+    lines = [f"{_toml_name(name)} = {_toml_value(value)}" for name, value in settings.items() if not isinstance(value, dict)]
+    for name, table in settings.items():
+        if not isinstance(table, dict):
+            continue
+        if lines:
+            lines.append("")
+        lines.append(f"[{_toml_name(name)}]")
+        lines.extend(f"{_toml_name(key)} = {_toml_value(value)}" for key, value in cast("dict[str, object]", table).items())
+    return "\n".join(lines)
+
+
+def _toml_name(name: str) -> str:
+    """Quote table and key names when TOML bare names cannot represent them."""
+    return name if re.fullmatch(r"[a-zA-Z0-9_-]+", name) else _toml_value(name)
+
+
+def _toml_value(value: object) -> str:
+    """Render the value types accepted by tomllib."""
+    if isinstance(value, str):
+        return dumps(value, ensure_ascii=False).replace("\x7f", r"\u007f")
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, (date, time)):
+        return value.isoformat()
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(item) for item in cast("list[object]", value)) + "]"
+    if isinstance(value, dict):
+        return "{" + ", ".join(f"{_toml_name(key)} = {_toml_value(item)}" for key, item in cast("dict[str, object]", value).items()) + "}"
+    raise ValueError(f"Unsupported TOML value: {type(value).__name__}")
 
 
 def _section_for_server(name: str, table: object, server: str | None, *, server_ip: str | None = None) -> object:

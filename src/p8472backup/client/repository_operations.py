@@ -9,10 +9,10 @@ from secrets import token_bytes
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client.config import backup_set_files, find_config_dir, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
+from p8472backup.client.config import backup_set_files, find_config_dir, format_backup_set, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
-from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
@@ -85,6 +85,17 @@ class RepositoryOperations:
                 domain = state.backup_set_keys.get(name, state.default_key_id)
                 status = "deleted" if name in state.deleted_backup_sets else "active"
                 print(f"{dumps(name, ensure_ascii=False)}\t{set_id}\t{domain}\t{status}")
+
+    def show_set_config(self, name: str, *, server: str | None) -> None:
+        """Print the effective set configuration using only local files."""
+        directory = find_config_dir()
+        if directory is None:
+            raise ValueError("No client configuration directory found")
+        set_config = backup_set_files(directory).get(name)
+        if set_config is None:
+            raise ValueError(f"Unknown backup set: {name}")
+        fqdn, ip = config_server_names(server)
+        print(format_backup_set(load_backup_set(set_config, server=fqdn, server_ip=ip)))
 
     def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None, key_id: UUID | None = None, new_key_domain: bool = False) -> None:
         """Register a configured backup set and record its confirmed UUID."""
