@@ -10,7 +10,7 @@ Package the [sample systemd unit](../samples/8472backupd.service) with journal i
 
 `RepositoryService.list_pull_jobs()` selects active backup sets in registered pull repositories using repository metadata under lock. A busy or invalid repository is logged and skipped for that scan.
 
-The scheduler groups discovery results per client and starts one SSH trigger per pull client. Define retries for jobs deferred by contention and translate capacity exhaustion into a wait response in the client protocol. See the [configuration roadmap](70-ConfigurationRoadmap.md).
+The scheduler groups discovery results per client and starts one SSH trigger per pull client. The backup protocol returns `WAIT` when admission capacity is unavailable at `START`. Define retries for pull jobs skipped during repository discovery. See the [configuration roadmap](70-ConfigurationRoadmap.md).
 
 ## 3. Client transport
 

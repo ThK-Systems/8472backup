@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, Object
-from p8472backup.common.error import InconsistentStateError, MemoryLimitError
+from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -617,6 +617,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
     from p8472backup.server.snapshot_writer import BackupInputClosedError
 
     current = request
+    admitted = False
     try:
         if client_id is None or facade is None:
             raise ValueError("Backup is not authorized on this connection")
@@ -635,11 +636,12 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
             asyncio.run_coroutine_threadsafe(asyncio.wait_for(_reply(writer, frame, frame.sub_action, payload), 60), loop).result()
 
         def records(snapshot: SnapshotWriter) -> Iterator[tuple[Object, BinaryIO]]:
-            nonlocal current
+            nonlocal admitted, current
             received_objects = False
             # The repository worker holds its lock while asyncio handles the socket.
             try:
                 reply(request)
+                admitted = True
                 while True:
                     current = asyncio.run_coroutine_threadsafe(asyncio.wait_for(header.FrameHeader.read_from(reader), 60), loop).result()
                     if current.protocol_version != header.PROTOCOL_VERSION or current.action != header.Action.BACKUP:
@@ -678,7 +680,10 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         Log.warning("Backup connection interrupted request_id=%d reason=%s", current.request_id, error)
     except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
         with suppress(ConnectionError):
-            await _backup_error(writer, current, error)
+            if isinstance(error, ServerBusyError) and not admitted:
+                await _reply(writer, request, header.BackupSubAction.WAIT, b"")
+            else:
+                await _backup_error(writer, current, error)
 
 
 def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Iterator[tuple[Object, BinaryIO]]:

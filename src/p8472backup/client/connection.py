@@ -11,7 +11,8 @@ from typing import Self
 from p8472backup.client.config import find_config_dir, ssh_config_for_server
 from p8472backup.client.ssh import registered_ssh_command
 from p8472backup.client.state import ClientState
-from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.common.error import ServerBusyError
+from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, BackupSubAction, FrameHeader, InitSubAction
 
 
 _WRITE_BLOCK_SIZE = 64 * 1024
@@ -92,9 +93,10 @@ class ClientConnection:
             try:
                 response = await FrameHeader.read_from(self._reader)
                 failed_request = response.sub_action == ERROR_SUB_ACTION
+                waiting = action == Action.BACKUP and request.sub_action == BackupSubAction.START and response.sub_action == BackupSubAction.WAIT
                 response_limit = MAX_ERROR_BYTES if failed_request else max_response
-                expected = replace(request, sub_action=ERROR_SUB_ACTION if failed_request else request.sub_action, payload_length=response.payload_length)
-                if response != expected or response.payload_length > response_limit or (action == Action.VERSION and response.payload_length == 0):
+                expected = replace(request, sub_action=response.sub_action if failed_request or waiting else request.sub_action, payload_length=response.payload_length)
+                if response != expected or response.payload_length > response_limit or (waiting and response.payload_length) or (action == Action.VERSION and response.payload_length == 0):
                     raise ValueError(f"Invalid {action.name.lower()} response header")
                 result = await self._reader.readexactly(response.payload_length)
             except ConnectionError, asyncio.IncompleteReadError:
@@ -103,6 +105,8 @@ class ClientConnection:
 
             if final:
                 await self.finish(action)
+            if waiting:
+                raise ServerBusyError("Server operation capacity is currently unavailable")
             if failed_request or (action == Action.INIT and request.sub_action == InitSubAction.REGISTER and result):
                 error = result.decode("utf-8")
                 if not error.isprintable():

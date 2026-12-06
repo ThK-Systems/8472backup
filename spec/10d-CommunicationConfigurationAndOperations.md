@@ -42,7 +42,7 @@ Pull uses server-side scheduling and push uses client-side scheduling. The authe
 
 The server admits up to ten concurrent repository operations and up to three concurrent backups per server process. Each backup uses one slot from both limits. Repository operations reserve their capacity before acquiring the exclusive repository lock. The operation releases capacity after closing the reader or finishing its storage work, including on failure. Maintenance uses the same repository capacity and starts while no backups hold slots. The limits use code defaults until server configuration is available.
 
-The local façade reports capacity exhaustion as `ServerBusyError`. The scheduler waits for capacity before dispatching a pull job and retries on this error if a competing operation claimed a slot first. On the wire, an unavailable push slot produces a wait response. The client reports the wait and retries after its configured interval, which defaults to 60 seconds. Queue ordering across remote jobs, retry limits, cancellation, and the wire format of the wait response remain open.
+The local façade reports capacity exhaustion as `ServerBusyError`. The scheduler waits for capacity before dispatching a pull job and retries on this error if a competing operation claimed a slot first. If capacity is unavailable at `BACKUP START`, the server replies with `WAIT`. The client closes that connection and retries silently after `[backup].retry_timeout`, which defaults to `"1m"`. Further `WAIT` replies use the same delay. Queue ordering across remote jobs remains open.
 
 ### 13.3 Client SSH access to the server service
 
@@ -110,9 +110,11 @@ On the local Unix socket, an authenticated connector prefixes the request with a
 
 Both existing and requested IDs join the snapshot membership. Each requested non-root record is sent once. The server requires all requested records before accepting the final snapshot root. An error reply uses sub-action `3` with a bounded UTF-8 message and the matching request ID. A broken connection before the complete root leaves the run unpublished, subject to the cleanup policy in chapter 11. An interrupted or missing completion reply can be checked against the list of published snapshots.
 
+Sub-action `6` (`WAIT`) is an empty response to `START` with the matching request ID. It indicates that the server could not admit the backup. The client retries `START` on a new SSH connection only after this response. Errors or lost replies after admission require the usual failure handling.
+
 The client uses pipelined groups of ID announcements and reads their replies in order before uploading the requested bodies. It charges pending plaintext by the uncompressed record length and caps each group at 32 MiB, allowing one larger record on its own. An upload frame can carry at most 32 MiB of records or a single larger record up to the object size limit. The server reads one body at a time in bounded blocks and uses a temporary file for bodies larger than the in-memory limit.
 
-OPEN: capability negotiation and a wire-level wait response for backup admission.
+OPEN: capability negotiation.
 
 ### 13.5 Push/pull boundary and common backup sessions
 
@@ -185,6 +187,8 @@ Switch the server's SSH authentication key to a post-quantum signature key once 
 The client uses `client.toml` in the selected configuration directory for SSH connection settings. The default `[ssh]` table can specify `config`, the path passed to `ssh -F`. Relative paths are resolved from the client configuration directory. The table `[ssh.server."<fqdn-or-ip>"]` replaces the default for that server. An empty table selects the managed key pair. The `init` command records the SSH choice for the server when it differs from the effective setting. Subsequent SSH commands such as `set-mode` use that choice. The client continues to use the saved server IP address and strict host key verification.
 
 The optional `client.toml` setting `[backup].max_in_flight_batches` limits the number of outstanding backup object ID announcements. It is a positive integer with a default of 2. A value of 1 waits for each reply before sending another batch. The upload byte budget can further reduce the number of outstanding batches.
+
+The optional `client.toml` setting `[backup].retry_timeout` is the pause between backup admission attempts. It accepts a positive integer followed by `s`, `m`, `h`, or `d` in a quoted string and defaults to `"1m"`.
 
 `[common].max_rss` in `client.toml` sets a soft resident memory target in MiB. It accepts a positive integer and defaults to 128. The client uses its estimated headroom after unlocking the key to size backup batches and decide whether to read ahead during recovery. Key derivation and processing a single object can exceed this target.
 

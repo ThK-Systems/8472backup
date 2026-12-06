@@ -1,10 +1,12 @@
 """Read and validate client and backup set configuration."""
 
 import os
+import re
 import stat
 import tomllib
 from fcntl import LOCK_EX, flock
 from json import dumps
+from math import isfinite
 from os import scandir
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -16,6 +18,7 @@ from p8472backup.common.log import Log
 
 
 _DEFAULT_MAX_IN_FLIGHT_BATCHES = 2
+_RETRY_SECONDS_PER_UNIT = {"s": 1, "m": 60, "h": 3600, "d": 86400}
 _DEFAULT_MAX_RSS_MIB = 128
 _DEFAULT_COMPRESSION = "zstd"
 _BACKUP_DEFAULTS = ("common", "exclusions", "cleanup", "retention", "compression")
@@ -57,6 +60,17 @@ def backup_batch_window(directory: Path, *, client_config: dict[str, dict[str, o
         client_config = read_client_config(directory / "client.toml")
     settings = client_config.get("backup", {})
     return cast("int", settings.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES))
+
+
+def backup_retry_seconds(client_config: dict[str, dict[str, object]]) -> float:
+    """Return the delay between backup admission attempts."""
+    value = client_config.get("backup", {}).get("retry_timeout", "1m")
+    match = re.fullmatch(r"([0-9]+)([smhd])", value) if isinstance(value, str) else None
+    if match is not None:
+        seconds = float(match[1]) * _RETRY_SECONDS_PER_UNIT[match[2]]
+        if seconds > 0 and isfinite(seconds):
+            return seconds
+    raise ValueError("backup.retry_timeout must be a positive duration such as 30s or 1m")
 
 
 def client_rss_headroom(directory: Path | None, *, client_config: dict[str, dict[str, object]] | None = None) -> int:
@@ -138,11 +152,15 @@ def read_client_config(path: Path) -> dict[str, dict[str, object]]:
                     raise ValueError(f"{path}: unsupported {name} option")
         sections[name] = settings
     if backup := sections.get("backup"):
-        if set(backup) != {"max_in_flight_batches"}:
-            raise ValueError(f"{path}: backup supports only max_in_flight_batches")
-        count = backup["max_in_flight_batches"]
+        if backup.keys() - {"max_in_flight_batches", "retry_timeout"}:
+            raise ValueError(f"{path}: backup supports only max_in_flight_batches and retry_timeout")
+        count = backup.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES)
         if type(count) is not int or count < 1:
             raise ValueError(f"{path}: backup.max_in_flight_batches must be a positive integer")
+        try:
+            backup_retry_seconds(sections)
+        except ValueError as error:
+            raise ValueError(f"{path}: {error}") from error
     return sections
 
 

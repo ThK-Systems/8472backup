@@ -6,7 +6,7 @@ import asyncio
 import os
 from base64 import b64encode
 from collections.abc import AsyncGenerator, Collection, Generator
-from contextlib import closing, contextmanager, suppress
+from contextlib import AsyncExitStack, closing, contextmanager, suppress
 from io import BytesIO
 from itertools import islice
 from json import dumps, loads
@@ -20,12 +20,12 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
+from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state
-from p8472backup.common.error import InconsistentStateError
+from p8472backup.common.error import InconsistentStateError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -326,6 +326,7 @@ class BackupOperations:
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
         client_config = read_client_config(set_file.with_name("client.toml"))
+        retry_seconds = backup_retry_seconds(client_config)
         if settings is None:
             settings = load_backup_set(set_file, server=server, client_config=client_config)
         compression_settings = cast("dict[str, object]", settings["compression"])
@@ -358,8 +359,16 @@ class BackupOperations:
         batch: dict[ObjectId, tuple[int, ArchiveContent]] = {}
         buffered = batch_size = 0
 
-        async with ClientConnection.open(command) as connection:
-            await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+        async with AsyncExitStack() as connections:
+            while True:
+                connection = await connections.enter_async_context(ClientConnection.open(command))
+                try:
+                    await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+                except ServerBusyError:
+                    await connections.aclose()
+                    await asyncio.sleep(retry_seconds)
+                else:
+                    break
 
             async def upload_pending() -> None:
                 nonlocal buffered

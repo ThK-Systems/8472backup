@@ -9,7 +9,7 @@ import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client import config, main, repository_operations
-from p8472backup.client.config import backup_batch_window, client_rss_headroom, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
+from p8472backup.client.config import backup_batch_window, backup_retry_seconds, client_rss_headroom, load_backup_set, read_client_config, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.state import BackupMode
 from p8472backup.common import config as common_config
@@ -159,6 +159,22 @@ def test_backup_batch_window_rejects_non_positive_integers(config_dir: Path, val
     (config_dir / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="backup.max_in_flight_batches must be a positive integer"):
         backup_batch_window(config_dir)
+
+
+def test_backup_retry_timeout_is_optional_and_independent_of_batch_size(config_dir: Path) -> None:
+    client_config = config_dir / "client.toml"
+    assert backup_retry_seconds(read_client_config(client_config)) == 60
+    client_config.write_text('[backup]\nretry_timeout = "2m"\n', encoding="utf-8")
+    assert backup_retry_seconds(read_client_config(client_config)) == 120
+    assert backup_batch_window(config_dir) == 2
+
+
+@pytest.mark.parametrize("value", ('"0m"', '"-1m"', '"1x"', "60"))
+def test_backup_retry_timeout_rejects_invalid_durations(config_dir: Path, value: str) -> None:
+    client_config = config_dir / "client.toml"
+    client_config.write_text(f"[backup]\nretry_timeout = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"client\.toml: backup\.retry_timeout must be a positive duration"):
+        read_client_config(client_config)
 
 
 def test_client_rss_target_is_local_and_defaults_to_128_mib(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:

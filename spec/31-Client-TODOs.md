@@ -18,7 +18,7 @@ The `backup` command starts SSH to the server for a registered push set. The res
 
 Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
 
-When the server returns a wait response because the backup-set concurrency limit is reached, report the wait and retry after the configurable client interval, default 60 seconds. Retry after subsequent wait responses as well.
+When the server replies `WAIT` to backup start, the client retries silently after the configured interval in `client.toml`, default `"1m"`.
 
 ## 4. Source filesystem traversal
 
@@ -66,4 +66,4 @@ Measure the storage overhead and impact on size-based fingerprinting of optional
 
 ## 15. Logging
 
-Use the shared `Log` class for operational logging. Report backup, restore, and mount failures with enough context for diagnosis. Include the backup set and run or snapshot ID where available. Report push waits and retries. Send diagnostics to stderr and reserve stdout for protocol messages during SSH sessions. Keep credentials and file contents out of logs.
+Use the shared `Log` class for operational logging. Report backup, restore, and mount failures with enough context for diagnosis. Include the backup set and run or snapshot ID where available. Send diagnostics to stderr and reserve stdout for protocol messages during SSH sessions. Keep credentials and file contents out of logs.

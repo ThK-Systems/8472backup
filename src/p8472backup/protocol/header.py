@@ -58,12 +58,13 @@ class InitSubAction(IntEnum):
 
 
 class BackupSubAction(IntEnum):
-    """Define the requests exchanged within one backup connection."""
+    """Define backup exchanges, including the reply when admission is deferred."""
 
     START = 1
     ANNOUNCE_OBJECTS = 2
     UPLOAD_OBJECTS = 4
     FINISH = 5
+    WAIT = 6
 
 
 class RecoverSubAction(IntEnum):

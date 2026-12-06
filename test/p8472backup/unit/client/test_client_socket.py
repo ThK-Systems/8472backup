@@ -9,7 +9,7 @@ import tomllib
 from base64 import b64encode
 from collections import Counter
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -40,11 +40,12 @@ from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSess
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import decode_metadata_batch
 from p8472backup.client.state import BackupMode, ClientState
+from p8472backup.common.error import ServerBusyError
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
-from p8472backup.server.admission import reserve_operation
+from p8472backup.server.admission import operation_limits_override, reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
@@ -135,6 +136,77 @@ def test_backup_rejects_an_invalid_batch_after_start(tmp_path: Path, connector_e
                 await connector.finish(Action.BACKUP)
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(("setting", "delay"), ((None, 60), ("2m", 120)), ids=("default", "configured"))
+def test_backup_retries_admission_silently_until_a_slot_is_available(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], setting: str | None, delay: int) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    (tmp_path / "source").write_bytes(b"backup data")
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    if setting is not None:
+        (tmp_path / "client.toml").write_text(f'[backup]\nretry_timeout = "{setting}"\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+    actual_sleep = asyncio.sleep
+    delays: list[float] = []
+
+    async def check() -> UUID:
+        with ExitStack() as active_backup:
+            active_backup.enter_context(reserve_operation("backup"))
+
+            async def sleep(seconds: float) -> None:
+                if seconds == 0:
+                    await actual_sleep(0)
+                    return
+                delays.append(seconds)
+                assert not tuple((repository.snapshots_root / str(set_id)).iterdir())
+                if len(delays) == 2:
+                    active_backup.close()
+
+            monkeypatch.setattr(asyncio, "sleep", sleep)
+            async with open_unix_socket(tmp_path / "server.sock", facade=facade), asyncio.timeout(10):
+                return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+
+    limits = operation_limits_override.set((10, 1))
+    try:
+        committed = asyncio.run(check())
+    finally:
+        operation_limits_override.reset(limits)
+
+    assert delays == [delay, delay]
+    assert capfd.readouterr() == ("", "")
+    assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
+
+
+def test_backup_does_not_retry_capacity_errors_after_admission(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id}, mode="push")
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    (tmp_path / "source").write_bytes(b"backup data")
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), asyncio.timeout(10):
+            with pytest.raises(ValueError, match="Backup announcement failed"):
+                await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+
+    with patch.object(SnapshotWriter, "announce_objects", side_effect=ServerBusyError("Capacity unavailable")) as announce:
+        asyncio.run(check())
+    announce.assert_called_once()
 
 
 @pytest.mark.parametrize(("setting", "window"), ((None, 2), (1, 1), (3, 3)))
