@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
@@ -9,7 +10,8 @@ import pytest
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError
-from p8472backup.server import trusted_time
+from p8472backup.common.log import Log
+from p8472backup.server import admin, metadata_recovery, trusted_time
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository import Repository
 from p8472backup.server.server_facade import ServerFacade
@@ -39,11 +41,73 @@ def rebuild_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple
     return facade, repository
 
 
+@pytest.fixture
+def admin_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    state_directory = metadata_recovery.server_state_directory()
+    (tmp_path / "server.toml").write_text(f'[storage]\nstorage_root = "."\nstate_directory = "{state_directory.name}"\n', encoding="utf-8")
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.admin"))
+
+
 def _backup(facade: ServerFacade, set_id: UUID, value: int) -> Snapshot:
     body = bytes((value,))
     data = Object(TYPE_DATA, b"d" * (OBJECT_ID_SIZE - 1) + body, len(body))
     root = Object(TYPE_SNAPSHOT, b"r" * (OBJECT_ID_SIZE - 1) + body, len(body))
     return facade.backup(_CLIENT_ID, set_id, iter(((data, BytesIO(body)), (root, BytesIO(body)))), prune="")
+
+
+@pytest.mark.usefixtures("admin_config")
+def test_admin_rebuilds_every_domain_once_under_one_lock(rebuild_repository: tuple[ServerFacade, Repository], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    facade, repository = rebuild_repository
+    for value, set_id in enumerate((_SET_ID, _SHARED_SET_ID, _OTHER_SET_ID), start=1):
+        _backup(facade, set_id, value)
+    facade.remove_backup_set(_CLIENT_ID, _SHARED_SET_ID)
+    facade.remove_backup_set(_CLIENT_ID, _OTHER_SET_ID)
+    for key_id in (_KEY_ID, _OTHER_KEY_ID):
+        (repository.index_directory / str(key_id)).unlink()
+
+    with monkeypatch.context() as invocation, patch.object(LocationIndex, "rebuild_from_packs", wraps=LocationIndex.rebuild_from_packs) as rebuild:
+        invocation.setattr(metadata_recovery, "DEFAULT_STATE_DIRECTORY", tmp_path / "unused-state")
+        admin.main(["rebuild-index", str(_CLIENT_ID)])
+
+    first, second = rebuild.call_args_list
+    assert first.args[1] is second.args[1]
+    assert capsys.readouterr().out == f"Location indexes rebuilt for client {_CLIENT_ID}\n"
+    facade.check(_CLIENT_ID)
+
+
+@pytest.mark.usefixtures("admin_config")
+def test_admin_reports_a_locked_repository(rebuild_repository: tuple[ServerFacade, Repository], capsys: pytest.CaptureFixture[str]) -> None:
+    _, repository = rebuild_repository
+    with RepositoryLock(repository.path), pytest.raises(SystemExit) as failure:
+        admin.main(["rebuild-index", str(_CLIENT_ID)])
+
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "BlockingIOError" in output.err
+
+
+def test_rebuild_can_retry_after_a_later_domain_fails(rebuild_repository: tuple[ServerFacade, Repository]) -> None:
+    facade, repository = rebuild_repository
+    _backup(facade, _SET_ID, 1)
+    _backup(facade, _OTHER_SET_ID, 2)
+    first_index = repository.index_directory / str(_KEY_ID)
+    first_index.unlink()
+    other_index = repository.index_directory / str(_OTHER_KEY_ID)
+    original = other_index.read_bytes(), other_index.stat().st_ino
+    pack = repository.packs_root / str(_OTHER_KEY_ID) / "1.pack"
+    data = pack.read_bytes()
+    pack.write_bytes(data[:-1])
+
+    with pytest.raises(InconsistentStateError, match="Pack file length does not match its header"):
+        facade.rebuild_index(_CLIENT_ID)
+
+    assert first_index.is_file()
+    assert (other_index.read_bytes(), other_index.stat().st_ino) == original
+    pack.write_bytes(data)
+    facade.rebuild_index(_CLIENT_ID)
+    facade.check(_CLIENT_ID)
 
 
 def test_rebuild_checks_shared_sets_and_writes_only_the_selected_index(rebuild_repository: tuple[ServerFacade, Repository]) -> None:

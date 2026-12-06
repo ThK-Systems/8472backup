@@ -269,11 +269,19 @@ class ServerFacade:
         """Open a published snapshot for client-side integrity checks."""
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="check")
 
-    def rebuild_index(self, client_id: UUID, backup_set_id: UUID) -> None:
-        """Rebuild and validate the location index for the set's key domain."""
+    def rebuild_index(self, client_id: UUID, backup_set_id: UUID | None = None) -> None:
+        """Rebuild the repository's location indexes or the selected set's domain index."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="rebuild_index", backup_set_id=backup_set_id) as (repository, lock):
-            backup_set = repository.get_backup_set(backup_set_id)
-            SnapshotService().rebuild_index(repository, backup_set, lock)
+            service = SnapshotService()
+            if backup_set_id is not None:
+                service.rebuild_index(repository, repository.get_backup_set(backup_set_id), lock)
+                return
+
+            rebuilt_keys: set[UUID] = set()
+            for backup_set in repository.backup_sets.values():
+                if backup_set.key_id not in rebuilt_keys:
+                    service.rebuild_index(repository, backup_set, lock)
+                    rebuilt_keys.add(backup_set.key_id)
 
     def repair_snapshot_metadata(self, client_id: UUID) -> int:
         """Restore the verified repository's snapshot metadata from its recovery copy."""

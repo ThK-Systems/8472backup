@@ -10,6 +10,7 @@ requires-python = ">=3.14,<4"
 
 [project.scripts]
 8472backup = "p8472backup.client.main:main"
+8472backup-admin = "p8472backup.server.admin:main"
 8472backup-connector = "p8472backup.connector.main:main"
 8472backupd = "p8472backup.server.main:main"
 
