@@ -67,6 +67,7 @@ def main(argv: list[str] | None = None) -> None:
     mount_sets.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
     mount_sets.add_argument("--sets", action="append", metavar="NAMES", help="Show only these backup sets, separated by commas")
     mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
+    mount.add_argument("--foreground", action="store_true", help="Keep the mount process attached to the terminal")
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["pull"]:
         pull = argparse.ArgumentParser(prog="8472backup pull", add_help=False)
@@ -117,13 +118,13 @@ def main(argv: list[str] | None = None) -> None:
                 asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
             case "mount":
                 try:
-                    from p8472backup.client.mount_operations import mount_snapshots
+                    from .mount_operations import run_mount
                 except ModuleNotFoundError as error:
                     if error.name not in ("pyfuse3", "trio"):
                         raise
                     raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
 
-                asyncio.run(mount_snapshots(args.mountpoint, server=args.server, name=args.set_name, sets=args.sets, snapshot_id=args.snapshot))
+                run_mount(args.mountpoint, server=args.server, name=args.set_name, sets=args.sets, snapshot_id=args.snapshot, foreground=args.foreground)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
@@ -150,4 +151,5 @@ async def _server_version(command: list[str]) -> str:
 
 
 if __name__ == "__main__":
+    __package__ = __package__ or "p8472backup.client"
     main()

@@ -43,7 +43,7 @@ Both modes use SSH and the same server-side retention and protection rules.
 
 8472backup uses Python 3.14 or later. External runtime dependencies must be available as Debian Forky packages. The client uses `python3-blake3` for keyed BLAKE3 object IDs. The project aims to keep dependencies small.
 
-`8472backup mount` requires Linux FUSE, `python3-pyfuse3`, and `fusermount3`. Run `8472backup mount /mnt/backup` to browse sets and their published snapshots. With `--set daily`, the snapshot directories appear directly at the mountpoint. Add `--snapshot UUID` to open the archived tree directly. Unmount with `fusermount3 -u /mnt/backup` or press Ctrl+C in the mount process.
+`8472backup mount` requires Linux FUSE, `python3-pyfuse3`, and `fusermount3`. Run `8472backup mount /mnt/backup` to browse sets and their published snapshots. The command returns when the background mount is ready. With `--set daily`, the snapshot directories appear directly at the mountpoint. Add `--snapshot UUID` to open the archived tree directly. Unmount with `fusermount3 -u /mnt/backup`. Use `--foreground` to keep the mount and its diagnostics attached to the terminal, then press Ctrl+C to unmount.
 
 ---
 

@@ -7,16 +7,19 @@ import errno
 import os
 import signal
 import stat
+import sys
 from array import array
 from bisect import bisect_right
 from collections import OrderedDict, deque
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import batched, chain, count, islice
 from json import loads
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from selectors import EVENT_READ, DefaultSelector
+from typing import TYPE_CHECKING, Never, cast
 from uuid import UUID
 
 import pyfuse3  # type: ignore[import-not-found, unused-ignore]
@@ -203,7 +206,7 @@ def _symlink_target(metadata: MetaContent) -> bytes:
 class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
     """Resolve snapshot paths and serve reads with one ordered SSH stream."""
 
-    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int) -> None:
+    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int, on_ready: Callable[[], None] | None = None) -> None:
         self._connection = connection
         self._state = state
         self._command = command
@@ -214,9 +217,15 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._chunks: OrderedDict[tuple[_Snapshot, ObjectId], bytes] = OrderedDict()
         self._cached_bytes = 0
         self._cache_limit = cache_limit
+        self._on_ready = on_ready
         self._next_inode = count(pyfuse3.ROOT_INODE + 1)
         self.root = _Inode(pyfuse3.ROOT_INODE, b"", None, tree, _attributes(pyfuse3.ROOT_INODE, tree), tree.snapshot, references=1)
         self._inodes = {self.root.number: self.root}
+
+    def init(self) -> None:
+        """Report readiness after processing the kernel's FUSE initialization."""
+        if self._on_ready is not None:
+            asyncio.get_running_loop().call_soon(self._on_ready)
 
     async def _request(self, operation: MountSubAction, scope: _Snapshot, limit: int, *ids: ObjectId) -> bytes:
         """Read one frame and retire the connection if its framing was interrupted."""
@@ -523,8 +532,115 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._drop_reference(self._inode(fh), 1)
 
 
-async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None) -> None:
-    """Run the read-only FUSE mount in the foreground until unmounted."""
+def run_mount(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None, foreground: bool) -> None:
+    """Run the mount directly or wait for a detached mount to become ready."""
+    mount = partial(mount_snapshots, mountpoint, server=server, name=name, sets=sets, snapshot_id=snapshot_id)
+    if foreground:
+        asyncio.run(mount())
+        return
+
+    with ExitStack() as streams:
+        null = streams.enter_context(open(os.devnull, "r+b"))
+        ready_read, ready_write = os.pipe()
+        ready = streams.enter_context(os.fdopen(ready_read, "rb", buffering=0))
+        notify = streams.enter_context(os.fdopen(ready_write, "wb", buffering=0))
+        diagnostics_read, diagnostics_write = os.pipe()
+        streams.callback(os.close, diagnostics_read)
+        errors = streams.enter_context(os.fdopen(diagnostics_write, "wb", buffering=0))
+        os.set_blocking(diagnostics_read, False)
+
+        def discard_diagnostics() -> None:
+            # SSH can still write to this pipe after the launcher exits.
+            with suppress(BlockingIOError):
+                os.read(diagnostics_read, 4096)
+
+        def announce_ready() -> None:
+            try:
+                asyncio.get_running_loop().add_reader(diagnostics_read, discard_diagnostics)
+                notify.write(b"1")
+            except BrokenPipeError:
+                # The invoking process exited during startup.
+                pyfuse3.terminate()
+            finally:
+                notify.close()
+
+        def serve_mount() -> Never:
+            """Detach the worker and keep it alive until the mount stops."""
+            ready.close()
+            exit_code = 1
+            try:
+                os.dup2(errors.fileno(), 2)
+                errors.close()
+                os.setsid()
+                os.dup2(null.fileno(), 0)
+                os.dup2(null.fileno(), 1)
+                asyncio.run(mount(on_ready=announce_ready))
+                exit_code = 0
+            except KeyboardInterrupt:
+                exit_code = 130
+            except SystemExit as error:
+                if isinstance(error.code, int):
+                    exit_code = error.code
+            except Exception as error:
+                Log.error("Mount failed: %s", str(error) or type(error).__name__)
+            finally:
+                os._exit(exit_code)
+
+        # Fork before starting the event loop, the SSH connection, or FUSE.
+        pid = os.fork()
+        if pid == 0:
+            serve_mount()
+        notify.close()
+        errors.close()
+        _wait_for_mount(pid, ready.fileno(), diagnostics_read)
+
+
+def _wait_for_mount(pid: int, ready: int, diagnostics: int) -> None:
+    """Forward startup diagnostics and wait for the worker's readiness signal."""
+    reported_error = False
+
+    def relay_diagnostics() -> bool:
+        message = os.read(diagnostics, 4096)
+        if message and sys.stderr is not None:
+            sys.stderr.buffer.write(message)
+            sys.stderr.buffer.flush()
+        return bool(message)
+
+    try:
+        with DefaultSelector() as selector:
+            selector.register(ready, EVENT_READ)
+            selector.register(diagnostics, EVENT_READ)
+            waiting = True
+            while waiting:
+                for key, _ in selector.select():
+                    if key.fd == ready:
+                        if os.read(ready, 1):
+                            return
+                        waiting = False
+                    else:
+                        with suppress(BlockingIOError):
+                            if relay_diagnostics():
+                                reported_error = True
+                            else:
+                                selector.unregister(diagnostics)
+    except KeyboardInterrupt:
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGINT)
+        os.waitpid(pid, 0)
+        raise
+
+    _, status = os.waitpid(pid, 0)
+    with suppress(BlockingIOError):
+        while relay_diagnostics():
+            reported_error = True
+    exit_code = os.waitstatus_to_exitcode(status)
+    if reported_error and exit_code > 0:
+        raise SystemExit(exit_code)
+    raise OSError("Mount process exited before FUSE was ready")
+
+
+async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None, on_ready: Callable[[], None] | None = None) -> None:
+    """Serve the read-only FUSE mount until unmounted."""
     mountpoint = mountpoint.resolve(strict=True)
     if not mountpoint.is_dir():
         raise ValueError(f"Not a mount directory: {mountpoint}")
@@ -535,31 +651,35 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
     async with ClientConnection.open(command) as connection:
         data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
         tree = _mount_tree(data, name=name, sets=sets, snapshot_id=snapshot_id)
-        operations = _MountOperations(tree, connection, state, command, cache_limit)
+        operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready)
         await operations.load_roots(operations.root)
         pyfuse3.asyncio.enable()
-        try:
-            # FUSE limits access to the mounting user. Archived modes and owners
-            # are displayed, while the read-only mount enforces immutability.
-            pyfuse3.init(operations, str(mountpoint), {"ro", "nodev", "nosuid", "noexec", "fsname=8472backup"})
-        except RuntimeError as error:
-            raise OSError(f"Could not mount {mountpoint}: {error}") from error
         loop = asyncio.get_running_loop()
+        mounted = False
         interrupted = False
 
         def terminate(signum: signal.Signals) -> None:
             nonlocal interrupted
             interrupted = signum == signal.SIGINT
-            pyfuse3.terminate()
+            if mounted:
+                pyfuse3.terminate()
 
         try:
             for signum in (signal.SIGINT, signal.SIGTERM):
                 loop.add_signal_handler(signum, terminate, signum)
+            try:
+                # FUSE limits access to the mounting user. Archived modes and owners
+                # are displayed, while the read-only mount enforces immutability.
+                pyfuse3.init(operations, str(mountpoint), {"ro", "nodev", "nosuid", "noexec", "fsname=8472backup"})
+            except RuntimeError as error:
+                raise OSError(f"Could not mount {mountpoint}: {error}") from error
+            mounted = True
             # One callback at a time shares the SSH stream and the inode state.
             await pyfuse3.main(max_tasks=1)
         finally:
             for signum in (signal.SIGINT, signal.SIGTERM):
                 loop.remove_signal_handler(signum)
-            pyfuse3.close(unmount=True)
+            if mounted:
+                pyfuse3.close(unmount=True)
         if interrupted:
             raise SystemExit(130)

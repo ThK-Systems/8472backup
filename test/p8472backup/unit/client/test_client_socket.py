@@ -1050,6 +1050,96 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         sys.modules.pop(mount.__name__, None)
 
 
+@pytest.mark.parametrize("foreground", (False, True))
+def test_mount_cli_waits_for_fuse_and_reports_startup_errors(tmp_path: Path, version_environment: dict[str, str], foreground: bool) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(state.client_id, {state.backup_sets["first"]: state.default_key_id})
+
+    stub = tmp_path / "pyfuse3"
+    stub.mkdir()
+    (stub / "asyncio.py").write_text("def enable(): pass\n", encoding="utf-8")
+    (stub / "__init__.py").write_text(
+        """from asyncio import sleep, timeout
+from os import getpid
+from pathlib import Path
+from sys import stderr
+from types import SimpleNamespace
+
+ROOT_INODE = 1
+Operations = object
+EntryAttributes = SimpleNamespace
+
+def init(ops, mountpoint, options):
+    global operations, point
+    operations, point = ops, Path(mountpoint)
+    if point.name == "denied":
+        print("FUSE diagnostic", file=stderr)
+        raise RuntimeError("test mount rejected")
+    (point / "pid").write_text(str(getpid()))
+
+async def main(*, max_tasks):
+    if point.name == "closed-before-ready":
+        return
+    async with timeout(12):
+        while not (point / "start").exists():
+            await sleep(0.01)
+        operations.init()
+        (point / "serving").touch()
+        while not (point / "stop").exists():
+            await sleep(0.01)
+
+def terminate():
+    (point / "stop").touch()
+
+def close(*, unmount):
+    (point / "closed").touch()
+""",
+        encoding="utf-8",
+    )
+    env = version_environment | {"PYTHONPATH": f"{tmp_path}{os.pathsep}{version_environment['PYTHONPATH']}"}
+    mountpoint, denied = tmp_path / "mnt", tmp_path / "denied"
+    mountpoint.mkdir()
+    denied.mkdir()
+    options = ["--foreground"] if foreground else []
+
+    async def wait_for_file(path: Path) -> None:
+        async with asyncio.timeout(8):
+            while not path.exists():
+                await asyncio.sleep(0.01)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            command = asyncio.create_task(_run_client(env, "mount", str(mountpoint), *options))
+            try:
+                await wait_for_file(mountpoint / "pid")
+                assert not command.done()
+                (mountpoint / "start").touch()
+                await wait_for_file(mountpoint / "serving")
+                if foreground:
+                    assert not command.done()
+                else:
+                    assert await asyncio.wait_for(asyncio.shield(command), 8) == (0, b"", b"")
+                    pid = int((mountpoint / "pid").read_text(encoding="utf-8"))
+                    assert os.getsid(pid) == pid
+                    assert not (mountpoint / "closed").exists()
+            finally:
+                (mountpoint / "start").touch()
+                (mountpoint / "stop").touch()
+                await command
+            assert command.result() == (0, b"", b"")
+            await wait_for_file(mountpoint / "closed")
+
+            assert await _run_client(env, "mount", str(denied), *options) == (1, b"", f"FUSE diagnostic\nERROR Mount failed: Could not mount {denied}: test mount rejected\n".encode())
+            if not foreground:
+                early = tmp_path / "closed-before-ready"
+                early.mkdir()
+                assert await _run_client(env, "mount", str(early)) == (1, b"", b"ERROR Mount failed: Mount process exited before FUSE was ready\n")
+
+    asyncio.run(check())
+
+
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
     storage = tmp_path / "storage"
     storage.mkdir()

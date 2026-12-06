@@ -66,7 +66,7 @@ exclude = '(^tests/|^tests_.*|^test_.*|^/tests/|^/tests_.*)'
 pythonVersion = "3.14"
 
 [tool.coverage.run]
-patch = ["subprocess"]
+patch = ["subprocess", "fork", "_exit"]
 
 [tool.pytest.ini_options]
 minversion = "8.0"
