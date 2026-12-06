@@ -56,6 +56,8 @@ The `recover` command opens a published snapshot over SSH and installs a selecte
 
 The Linux FUSE mount loads authenticated metadata and file chunks on demand. It learns chunk boundaries during reads and limits cached file data according to the client memory target. See the [mount spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
 
+Profile the remaining mount copy overhead on larger directory trees and over realistic SSH links before optimizing further.
+
 ## 13. End-to-end tests
 
 Back up real files twice, change part of the source data between runs, and verify that unchanged objects are reused. Restore a single file on a fresh client using the recovery export. Exercise the same backup workflow over push and pull.
