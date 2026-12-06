@@ -62,16 +62,21 @@ class _RestoredMetadata:
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
     """Recreate one path under the current directory and report its completeness."""
-    return await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
+    return await _read_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
 
 
 async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
     """Recreate the archived source roots and report their completeness."""
-    return await _restore_snapshot(Action.RESTORE, server=server, name=name, snapshot_id=snapshot_id, force=force, path=None)
+    return await _read_snapshot(Action.RESTORE, server=server, name=name, snapshot_id=snapshot_id, force=force, path=None)
 
 
-async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> bool:
-    """Select and unlock a snapshot, then verify and install the requested entries."""
+async def list_snapshot_paths(*, server: str | None, name: str | None, snapshot_id: UUID) -> None:
+    """Print the archived paths from one snapshot over the recovery connection."""
+    await _read_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=False, path=None, list_paths=True)
+
+
+async def _read_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None, list_paths: bool = False) -> bool:
+    """Select and unlock a snapshot, then list or install its entries."""
     from p8472backup.client.encryption import ReadSession
 
     overwrite = force
@@ -166,6 +171,11 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
 
             if entries is None:
                 root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
+                if list_paths:
+                    async for source, entry in _source_roots(root, read):
+                        await _print_snapshot_tree(source, entry, read_metadata)
+                    await connection.finish(action)
+                    return True
                 if path is None:
                     entries = [item async for item in _source_roots(root, read)]
                     entries.sort(key=lambda item: len(item[0].parts))
@@ -257,6 +267,16 @@ async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int
     for metadata_id in root.metadata_ids:
         entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
         yield archive_path(metadata_path(entry, "path_b64")), entry
+
+
+async def _print_snapshot_tree(path: PurePosixPath, entry: MetaContent, read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]]) -> None:
+    """Print one archived path per line and follow its directory entries."""
+    display = str(path)
+    print(display if display.isprintable() else repr(display))
+    if entry.children:
+        async with aclosing(read_metadata(entry.children.values())) as children:
+            for name in entry.children:
+                await _print_snapshot_tree(path / os.fsdecode(name), await anext(children), read_metadata)
 
 
 async def _find_entry(root: SnapshotRootContent, path: PurePosixPath, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> MetaContent:

@@ -759,6 +759,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     old = facade.backup(state.client_id, first, iter(old_objects), prune="")
     clock.now.return_value += timedelta(seconds=1)
     report.write_bytes(b"latest report")
+    (source / "latest-only").touch()
     os.utime(report, ns=(1234567890, 1234567890))
     new_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id, id_hash=ObjectIdHash.BLAKE3))
     foreign_id = next(obj.object_id for obj, _ in new_objects if obj.object_type == TYPE_METADATA and obj.object_id not in old_metadata)
@@ -782,6 +783,12 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_client(version_environment, "check", "--verify-data") == (0, b"", b"")
+            assert await _run_client(version_environment, "list", "--snapshot", str(old.snapshot_id), "--set", "first") == (0, f"{source}\n{source / 'link'}\n{report}\n".encode(), b"")
+            assert await _run_client(version_environment, "list", "--snapshot", str(old.snapshot_id), "--set", "second") == (
+                1,
+                b"",
+                b"ERROR List failed: Snapshot is not published in the selected backup set\n",
+            )
             assert await _run_client(version_environment, "recover", str(report), cwd=destination) == (1, b"", b"ERROR Recover failed: Multiple backup sets found; specify --set or --snapshot\n")
             assert await _run_client(version_environment, "recover", str(report), "--snapshot", str(old.snapshot_id), "--set", "second", cwd=destination) == (
                 1,
@@ -912,6 +919,8 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     large = nested / "large.bin"
     large_data = bytes(range(256)) * (33 * 1024**2 // 256)
     large.write_bytes(large_data)
+    escaped = nested / "line\nbreak"
+    escaped.touch()
     skipped.write_bytes(b"excluded by the archived rules")
     notes.write_bytes(b"archived notes")
 
@@ -931,6 +940,23 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             local.write_bytes(b"added to the local config after the backup")
             docs.rename(tmp_path / "offline-docs")
             notes.rename(tmp_path / "offline-notes")
+
+            open_object = SnapshotReader.open_object
+
+            @contextmanager
+            def metadata_only(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+                with open_object(reader, object_id) as (obj, body):
+                    assert obj.object_type != TYPE_DATA
+                    yield obj, body
+
+            with patch.object(SnapshotReader, "open_object", metadata_only):
+                status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id), "--server", "192.0.2.42", cwd=recovered)
+            assert status == 0 and not stderr
+            assert sorted(stdout.decode().splitlines()) == sorted((str(docs), str(nested), str(large), repr(str(escaped)), str(peer), str(report), str(notes)))
+            assert not any(recovered.iterdir())
+            assert await _run_client(version_environment, "list", "--snapshot", str(uuid4())) == (1, b"", b"ERROR List failed: Snapshot is not published in the selected backup set\n")
+            status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id), "--newest", "7d")
+            assert status == 2 and not stdout and b"not allowed with argument" in stderr
 
             with (
                 patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")),
@@ -978,8 +1004,6 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert await _run_client(version_environment, "restore", "--force", "--server", "192.0.2.42", cwd=restored) == (0, b"", b"")
             assert (restored / notes_path).read_bytes() == b"archived notes"
             assert extra.read_bytes() == b"unrelated file"
-
-            open_object = SnapshotReader.open_object
 
             @contextmanager
             def truncated(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
