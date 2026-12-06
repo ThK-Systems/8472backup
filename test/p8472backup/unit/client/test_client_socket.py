@@ -1087,7 +1087,8 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
         asyncio.run(check())
 
 
-def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("batch_error", (None, BlockingIOError, ValueError), ids=("batch", "busy-batch", "rejected-batch"))
+def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, batch_error: type[Exception] | None) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
@@ -1171,7 +1172,21 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         await operations.readdir(folder, 0, files)
         assert set(files) == {b"report", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
         small_inode = await browse(operations, (b"small",), folder)
-        with patch.object(operations, "_cache_limit", 1024**2), patch.object(operations, "_request", wraps=operations._request) as reads:
+        read_records = unix_socket._read_object_records
+        batch_rejected = False
+
+        def read_with_batch_error(snapshot: SnapshotReader, ids: bytes, *, data_batch: bool) -> bytes:
+            nonlocal batch_rejected
+            if data_batch and batch_error is not None and not batch_rejected:
+                batch_rejected = True
+                raise batch_error("Injected data batch failure")
+            return read_records(snapshot, ids, data_batch=data_batch)
+
+        with (
+            patch.object(operations, "_cache_limit", 1024**2),
+            patch.object(operations, "_request", wraps=operations._request) as reads,
+            patch.object(unix_socket, "_read_object_records", side_effect=read_with_batch_error),
+        ):
             listed: list[bytes] = []
             await operations.readdir(small_inode, 0, listed)
             assert set(listed) == small_files.keys()
@@ -1180,7 +1195,12 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             for name in listed:
                 inode = await browse(operations, (name,), small_inode)
                 assert await operations.read(inode, 0, 100) == small_files[name]
-            assert [call.args[0] for call in reads.call_args_list] == [header.MountSubAction.OBJECT, header.MountSubAction.DATA_BATCH]
+            expected_reads = [header.MountSubAction.OBJECT, header.MountSubAction.DATA_BATCH]
+            if batch_error is not None:
+                expected_reads += [header.MountSubAction.OBJECT, header.MountSubAction.DATA_BATCH]
+                failed_batch, retry = reads.call_args_list[1:3]
+                assert retry.args[3:] == failed_batch.args[3:4]
+            assert [call.args[0] for call in reads.call_args_list] == expected_reads
         link = await browse(operations, (b"symlink",), folder)
         assert await operations.readlink(link, None) == b"report"
         from_root = b"../" * len(docs.parts[1:])
