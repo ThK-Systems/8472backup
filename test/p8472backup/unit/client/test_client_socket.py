@@ -1306,6 +1306,12 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             await operations.read(info.fh, 0, 3)
         assert stale.value.errno == errno.ESTALE
         await operations.release(info.fh)
+        # Both names were returned by readdir, then looked up individually.
+        await operations.forget([(old_file, 4)])
+        with pytest.raises(FuseError) as forgotten:
+            await operations.getattr(old_file, None)
+        assert forgotten.value.errno == errno.ESTALE
+        assert {b"report", b"hardlink"}.isdisjoint(operations._inode(folder).children)
         assert await operations.read(new_file, 0, 3) == b"new"
 
     fuse.main = mounted
