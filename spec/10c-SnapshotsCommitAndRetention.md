@@ -194,7 +194,7 @@ The backup-run lock identifies the admitted run for one set. The exclusive repos
 
 Each backup client has its own repository and location index. A repository's index covers only its own packs, with separate checkpoints and identifier namespaces for independent key domains. The server MUST grant exclusive access to one operation at a time per client repository. This applies to push, pull, mounts, restores, and maintenance that accesses the repository. All sets and key domains of the client share this lock.
 
-Acquire the repository lock before opening the index or accessing packs. Hold it through durable snapshot publication or safe abort for a backup, through unmount or session cleanup for a mount, and through completion or safe abort for restore and maintenance. An active mount can delay a scheduled backup. The server must report the lock conflict and its cause. Queueing, timeouts, lock ownership, and restart recovery remain OPEN.
+Acquire the repository lock before opening the index or accessing packs. Hold it through durable snapshot publication or safe abort for a backup and through completion or safe abort for restore and maintenance. A mount acquires the lock for each bounded read request. After validating a pack record, the server can stream from its open immutable pack descriptor outside the lock. The server must report a lock conflict and its cause. Queueing, timeouts, lock ownership, and restart recovery remain OPEN.
 
 Different client repositories may run independently within the shared server memory budget. Once maintenance owns a repository's lock, it uses the authoritative retained-snapshot catalogues and effective protection rules to determine liveness.
 

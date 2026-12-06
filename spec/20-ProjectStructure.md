@@ -60,7 +60,7 @@ src/
       server.py
       backup.py
       restore.py
-      mount.py
+      mount_operations.py
 test/
   p8472backup/
     unit/

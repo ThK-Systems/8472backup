@@ -42,6 +42,10 @@ _COMPACTION_MARKER = ".compaction-pending"
 _COMPACTION_TEMPORARY_PREFIX = ".compact-"
 
 
+class SnapshotNotPublishedError(FileNotFoundError):
+    """The snapshot is absent from the published register for the set."""
+
+
 def configured_protection_duration(override: timedelta | None) -> timedelta:
     """Use the common protection default unless a duration is supplied."""
     if override is None:
@@ -304,7 +308,11 @@ class SnapshotService:
 
     def _require_published_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock) -> None:
         if self._read_registry(repository, lock).snapshots.get(snapshot_id) != backup_set_id:
-            raise FileNotFoundError(f"Snapshot is not published in this set: {snapshot_id}")
+            raise SnapshotNotPublishedError(f"Snapshot is not published in this set: {snapshot_id}")
+
+    def published_snapshot_ids(self, repository: Repository, lock: RepositoryLock) -> dict[UUID, UUID]:
+        """Return the published snapshot-to-set mapping from the verified register."""
+        return self._read_registry(repository, lock).snapshots
 
     def list_snapshots(self, repository: Repository, lock: RepositoryLock) -> frozenset[Snapshot]:
         """Load published snapshot metadata under the given lock."""

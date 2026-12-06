@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import sys
 from os import getenv
+from pathlib import Path
 from uuid import UUID
 
 from p8472backup.archive.objects import ObjectIdHash
@@ -60,6 +61,12 @@ def main(argv: list[str] | None = None) -> None:
     recovery = commands.add_parser("recover", parents=[restore_options], help="Recover a file or directory from a published snapshot")
     recovery.add_argument("path", help="File or directory path in the snapshot")
     commands.add_parser("restore", parents=[restore_options], help="Restore all source roots from a published snapshot")
+    mount = commands.add_parser("mount", parents=[server_options], help="Browse snapshots in a read-only filesystem")
+    mount.add_argument("mountpoint", type=Path, help="Existing directory where snapshots will be mounted")
+    mount_sets = mount.add_mutually_exclusive_group()
+    mount_sets.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
+    mount_sets.add_argument("--sets", action="append", metavar="NAMES", help="Show only these backup sets, separated by commas")
+    mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
     arguments = sys.argv[1:] if argv is None else argv
     if arguments[:1] == ["pull"]:
         pull = argparse.ArgumentParser(prog="8472backup pull", add_help=False)
@@ -108,6 +115,15 @@ def main(argv: list[str] | None = None) -> None:
                 asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
             case "restore":
                 asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
+            case "mount":
+                try:
+                    from p8472backup.client.mount_operations import mount_snapshots
+                except ModuleNotFoundError as error:
+                    if error.name not in ("pyfuse3", "trio"):
+                        raise
+                    raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
+
+                asyncio.run(mount_snapshots(args.mountpoint, server=args.server, name=args.set_name, sets=args.sets, snapshot_id=args.snapshot))
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:

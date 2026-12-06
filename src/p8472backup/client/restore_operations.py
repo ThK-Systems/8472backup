@@ -37,7 +37,7 @@ _READ_AHEAD_HEADROOM = 1024**2
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
     """Recreate one archived path under the current directory."""
-    await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=_archive_path(path))
+    await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
 
 
 async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
@@ -107,7 +107,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                         records = await connection.request(action, MAX_METADATA_BATCH_BYTES, payload=b"".join(group), sub_action=RecoverSubAction.METADATA_BATCH, timeout=60)
                         buffered_metadata += len(records)
                         try:
-                            for entry in _decode_metadata_batch(records, group, session):
+                            for entry in decode_metadata_batch(records, group, session):
                                 received += 1
                                 yield entry
                                 del entry
@@ -161,7 +161,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
         overwrite = True
 
 
-def _decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession) -> Iterator[MetaContent]:
+def decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession) -> Iterator[MetaContent]:
     """Verify each returned record against its position in the requested ID list."""
     offset = 0
     for index, object_id in enumerate(group, start=1):
@@ -181,11 +181,16 @@ async def read_snapshot_object(connection: ClientConnection, action: Action, obj
         payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
     else:
         payload = await connection.read_response(request, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, timeout=60)
+    return decode_snapshot_object(payload, object_id, object_type, session=session)
+
+
+def decode_snapshot_object(payload: bytes, object_id: ObjectId | None, object_type: int, *, session: ReadSession) -> ArchiveContent:
+    """Authenticate an encrypted record. A root reply may carry its own object ID."""
     obj = Object.from_header(payload[:HEADER_SIZE])
-    return session.decrypt_content(obj, payload[HEADER_SIZE:], expected_id=object_id, expected_type=object_type)
+    return session.decrypt_content(obj, payload[HEADER_SIZE:], expected_id=obj.object_id if object_id is None else object_id, expected_type=object_type)
 
 
-def _archive_path(path: str) -> PurePosixPath:
+def archive_path(path: str) -> PurePosixPath:
     """Normalize an archive path and reject parent traversal."""
     archive_path = PurePosixPath("/" + path.lstrip("/"))
     if not path or ".." in archive_path.parts or "\0" in path:
@@ -197,7 +202,7 @@ async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int
     """Read the roots recorded after the snapshot's include and exclude rules were applied."""
     for metadata_id in root.metadata_ids:
         entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
-        yield _archive_path(_metadata_path(entry, "path_b64")), entry
+        yield archive_path(metadata_path(entry, "path_b64")), entry
 
 
 async def _find_entry(root: SnapshotRootContent, path: PurePosixPath, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> MetaContent:
@@ -217,7 +222,7 @@ async def _find_entry(root: SnapshotRootContent, path: PurePosixPath, read: Call
     return entry
 
 
-def _metadata_path(entry: MetaContent, field: str) -> str:
+def metadata_path(entry: MetaContent, field: str) -> str:
     """Decode a stored filesystem path with its original bytes."""
     encoded = entry.metadata.get(field)
     if not isinstance(encoded, str):
@@ -311,7 +316,7 @@ async def _write_entry(
             for name in entry.children:
                 await _write_entry(await anext(children), path / os.fsdecode(name), read_metadata, read_ahead)
     elif entry_type == "symlink":
-        path.symlink_to(_metadata_path(entry, "target_b64"))
+        path.symlink_to(metadata_path(entry, "target_b64"))
     else:
         size = entry.metadata.get("size")
         if type(size) is not int or size < 0:

@@ -44,7 +44,7 @@ Use **chunk** when discussing file-content boundaries and chunking sizes. Use **
 | **Backup run** | The server-managed operation creating a snapshot, with coarse states `in_progress`, `failed`, and `committed`. Successful durable publication produces a visible snapshot. Run state and snapshot contents are distinct. |
 | **Staging** | Informal name for the phase in which a run creates packs and catalogues before publication. It does not introduce a separate domain structure, class, catalogue, or required directory. Provisional work belongs to an admitted run; cleanup must preserve data needed by retained snapshots or active operations. |
 | **Backup-run lock** | The server-enforced exclusive lock for one stable `(client_id, backup_set_id)` pair, shared by push and pull. It is owned by an admitted run and prevents overlapping backups of the same set. Its scope is distinct from synchronization of shared repository storage and protection of active object dependencies. |
-| **Repository lock** | The server-owned exclusive lock for access to one backup client's repository. All of that client's backup sets share it. It covers the lifetime of a backup, mount, restore, or maintenance operation. |
+| **Repository lock** | The server-owned exclusive lock for access to one backup client's repository. All of that client's backup sets share it. It covers a backup, restore, or maintenance operation and the repository access in each mount request. |
 | **Key domain** | The scope in which objects use compatible identifier and encryption key material and may be deduplicated. There is no cross-host deduplication; independently keyed backup sets have separate domains. |
 
 ## Trusted time

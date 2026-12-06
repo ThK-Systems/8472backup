@@ -15,7 +15,7 @@ from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
 from p8472backup.server.snapshot_reader import SnapshotReader
-from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, SnapshotService, backup_temporary_prefix, configured_protection_duration
+from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, SnapshotNotPublishedError, SnapshotService, backup_temporary_prefix, configured_protection_duration
 from p8472backup.server.snapshot_writer import BackupRecords
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
@@ -146,21 +146,33 @@ class ServerFacade:
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="recover")
 
     @contextmanager
-    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> Generator[SnapshotReader]:
+    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, log_access: bool = True) -> Generator[SnapshotReader]:
         """Open a published snapshot for a read-only mount."""
-        yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="mount")
+        yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="mount", log_access=log_access)
 
-    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str) -> Generator[SnapshotReader]:
+    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str, log_access: bool = True) -> Generator[SnapshotReader]:
         """Keep the snapshot reader and repository lock active for the operation."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation=operation, backup_set_id=backup_set_id, snapshot_id=snapshot_id) as (repository, lock):
+            if operation == "mount" and backup_set_id not in repository.backup_sets:
+                raise SnapshotNotPublishedError(f"Snapshot is not published in this set: {snapshot_id}")
             backup_set = repository.get_backup_set(backup_set_id)
             reader = SnapshotService().open_snapshot(repository, backup_set, snapshot_id, lock)
             try:
-                Log.info("Snapshot opened for %s client_id=%s backup_set_id=%s snapshot_id=%s", operation, client_id, backup_set_id, snapshot_id)
+                if log_access:
+                    Log.info("Snapshot opened for %s client_id=%s backup_set_id=%s snapshot_id=%s", operation, client_id, backup_set_id, snapshot_id)
                 yield reader
             finally:
                 reader.close()
-        Log.info("%s completed client_id=%s backup_set_id=%s snapshot_id=%s", operation.capitalize(), client_id, backup_set_id, snapshot_id)
+        if log_access:
+            Log.info("%s completed client_id=%s backup_set_id=%s snapshot_id=%s", operation.capitalize(), client_id, backup_set_id, snapshot_id)
+
+    def mount_listing(self, client_id: UUID) -> dict[UUID, tuple[str, list[UUID]]]:
+        """Group published snapshot UUIDs by the registered names for a mount."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="mount_listing") as (repository, lock):
+            groups: dict[UUID, tuple[str, list[UUID]]] = {set_id: (entry.name or str(set_id), []) for set_id, entry in repository.backup_sets.items()}
+            for snapshot_id, set_id in SnapshotService().published_snapshot_ids(repository, lock).items():
+                groups[set_id][1].append(snapshot_id)
+            return groups
 
     def cleanup(self, client_id: UUID, backup_set_id: UUID) -> int:
         """Clean up stopped backup runs for the selected set."""

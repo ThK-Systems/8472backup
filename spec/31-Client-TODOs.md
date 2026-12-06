@@ -14,7 +14,7 @@ Support the per-set `auto-cleanup` setting, default `false`, and send it with th
 
 ## 3. CLI and SSH
 
-The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration. Provide a CLI command for mounting, with clear exit codes and useful diagnostics for automation.
+The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration.
 
 Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
 
@@ -54,7 +54,7 @@ The `recover` command opens a published snapshot over SSH and installs a selecte
 
 ## 12. Read-only mount
 
-Add Linux FUSE support and load metadata on demand. Include chunk lengths or offsets in file metadata so the client can find the chunks covering a read. Define cache limits and behavior on disconnect.
+The Linux FUSE mount loads authenticated metadata and file chunks on demand. It learns chunk boundaries during reads and limits cached file data according to the client memory target. See the [mount spec](10d-CommunicationConfigurationAndOperations.md#16-restore-and-read-only-mounting).
 
 ## 13. End-to-end tests
 

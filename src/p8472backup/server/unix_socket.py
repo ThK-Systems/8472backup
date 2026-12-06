@@ -29,6 +29,7 @@ from p8472backup.protocol.protected_key import ProtectedKey
 
 if TYPE_CHECKING:
     from p8472backup.server.server_facade import ServerFacade
+    from p8472backup.server.snapshot_reader import SnapshotReader
     from p8472backup.server.snapshot_writer import SnapshotWriter
 
 
@@ -320,6 +321,9 @@ async def _handle_connection(
             case header.Action.RECOVER | header.Action.RESTORE | header.Action.CHECK:
                 await _serve_snapshot(reader, writer, request, facade, authenticated_id)
                 return
+            case header.Action.MOUNT:
+                await _serve_mount(reader, writer, request, facade, authenticated_id)
+                return
             case header.Action.GET_PROTECTED_KEY:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
                     raise ValueError("Invalid protected key request header")
@@ -361,6 +365,104 @@ async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_
     """Send the response with the request's correlation ID."""
     writer.write(replace(request, sub_action=sub_action, payload_length=len(payload)).to_bytes() + payload)
     await writer.drain()
+
+
+async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
+    """Serve mount reads over one connection, releasing locks between requests."""
+    from p8472backup.server.snapshot_service import SnapshotNotPublishedError
+
+    if client_id is None or facade is None:
+        Log.warning("Mount denied request_id=%d", request.request_id)
+        await _reply(writer, request, header.ERROR_SUB_ACTION, b"Mounting is not authorized on this connection")
+        return
+
+    loop = asyncio.get_running_loop()
+    while True:
+        length = request.payload_length
+        pair_size = 2 * header.UUID_BYTES
+        match request.sub_action:
+            case header.MountSubAction.LIST:
+                valid_length = length == 0
+            case header.MountSubAction.ROOT:
+                valid_length = length == pair_size
+            case header.MountSubAction.OBJECT:
+                valid_length = length == pair_size + OBJECT_ID_SIZE
+            case header.MountSubAction.METADATA_BATCH:
+                ids_size = length - pair_size
+                valid_length = 0 < ids_size <= header.MAX_METADATA_BATCH_IDS * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
+            case _:
+                valid_length = False
+        if (request.protocol_version, request.action) != (header.PROTOCOL_VERSION, header.Action.MOUNT) or not valid_length:
+            await _reply(writer, request, header.ERROR_SUB_ACTION, b"Invalid mount request header")
+            return
+        async with asyncio.timeout(10):
+            payload = await reader.readexactly(length)
+        try:
+            prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload)
+        except SnapshotNotPublishedError:
+            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
+        except BlockingIOError:
+            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_REPOSITORY_BUSY.encode("ascii"))
+        except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
+            Log.warning("Mount request failed client_id=%s request_id=%d reason=%s", client_id, request.request_id, type(error).__name__)
+            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_READ_FAILED.encode("ascii"))
+        else:
+            async with asyncio.timeout(60):
+                if body is None:
+                    await _reply(writer, request, request.sub_action, prefix)
+                else:
+                    source, offset, count = body
+                    with source:
+                        response = replace(request, payload_length=len(prefix) + count)
+                        writer.write(response.to_bytes() + prefix)
+                        await writer.drain()
+                        if await loop.sendfile(writer.transport, source, offset, count) != count:
+                            raise OSError("Truncated mount object")
+        try:
+            request = await header.FrameHeader.read_from(reader)
+        except asyncio.IncompleteReadError as error:
+            if error.partial:
+                raise
+            return
+
+
+def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
+    """Read small replies or retain a verified immutable pack descriptor for streaming."""
+    if sub_action == header.MountSubAction.LIST:
+        groups = facade.mount_listing(client_id)
+        listing = json.dumps([[str(set_id), name, list(map(str, snapshots))] for set_id, (name, snapshots) in groups.items()], separators=(",", ":")).encode("ascii")
+        if len(listing) > header.MAX_LIST_BYTES:
+            raise ValueError("Mount listing exceeds the maximum response size")
+        return listing, None
+
+    set_id = UUID(bytes=payload[: header.UUID_BYTES])
+    snapshot_id = UUID(bytes=payload[header.UUID_BYTES : 2 * header.UUID_BYTES])
+    ids = payload[2 * header.UUID_BYTES :]
+    with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT) as snapshot:
+        if sub_action == header.MountSubAction.METADATA_BATCH:
+            return _read_metadata_records(snapshot, ids), None
+        object_id = snapshot.root_id if sub_action == header.MountSubAction.ROOT else ids
+        with snapshot.open_object(object_id) as (obj, source):
+            if obj.length < ENCRYPTED_BODY_OVERHEAD:
+                raise ValueError("Invalid encrypted object length")
+            # Compaction publishes new packs and unlinks old ones. An open descriptor
+            # remains readable after the lock is released and the pack is unlinked.
+            offset = source.tell()
+            return obj.to_header(), (os.fdopen(os.dup(source.fileno()), "rb"), offset, obj.length)
+
+
+def _read_metadata_records(snapshot: SnapshotReader, ids: bytes) -> bytes:
+    """Read the ordered prefix of metadata records that fits in one batch."""
+    records = bytearray()
+    for object_id in read_object_ids(ids):
+        with snapshot.open_object(object_id) as (obj, body):
+            if obj.object_type != TYPE_METADATA:
+                raise ValueError("Recovery metadata batch contains a non-metadata object")
+            if len(records) + HEADER_SIZE + obj.length > header.MAX_METADATA_BATCH_BYTES:
+                break
+            records.extend(obj.to_header())
+            obj.read_body(body, on_block=records.extend)
+    return bytes(records)
 
 
 def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: bytes) -> bytes:
@@ -465,17 +567,9 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
                         continue
                     if current.sub_action == header.RecoverSubAction.METADATA_BATCH:
-                        records = bytearray()
-                        for object_id in read_object_ids(payload):
-                            with snapshot.open_object(object_id) as (obj, body):
-                                if obj.object_type != TYPE_METADATA:
-                                    raise ValueError("Recovery metadata batch contains a non-metadata object")
-                                if len(records) + HEADER_SIZE + obj.length > header.MAX_METADATA_BATCH_BYTES:
-                                    break
-                                records.extend(obj.to_header())
-                                obj.read_body(body, on_block=records.extend)
+                        records = _read_metadata_records(snapshot, payload)
                         response = replace(current, payload_length=len(records))
-                        asyncio.run_coroutine_threadsafe(send(response.to_bytes(), bytes(records)), loop).result()
+                        asyncio.run_coroutine_threadsafe(send(response.to_bytes(), records), loop).result()
                         continue
                     with snapshot.open_object(payload) as (obj, body):
                         # The read block and the transport buffer fit in the reserved I/O workspace.

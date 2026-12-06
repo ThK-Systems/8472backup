@@ -20,6 +20,9 @@ MAX_LIST_BYTES = 4 * 1024 * 1024
 MAX_ERROR_BYTES = 256
 MAX_METADATA_BATCH_IDS = 16
 MAX_METADATA_BATCH_BYTES = 64 * 1024
+MOUNT_SNAPSHOT_UNAVAILABLE = "Snapshot is no longer published"
+MOUNT_REPOSITORY_BUSY = "Backup repository is busy; retry later"
+MOUNT_READ_FAILED = "Mount request failed"
 UUID_BYTES = 16
 CLIENT_ID_BYTES = UUID_BYTES
 _HEADER = Struct("!HHHIQ")
@@ -42,6 +45,7 @@ class Action(IntEnum):
     PRUNE = 12
     COMPACT = 13
     CHECK = 14
+    MOUNT = 15
 
 
 class InitSubAction(IntEnum):
@@ -79,6 +83,15 @@ class CheckSubAction(IntEnum):
     OBJECT = RecoverSubAction.OBJECT
     SNAPSHOTS = 4
     CONTAINS = 5
+
+
+class MountSubAction(IntEnum):
+    """List published snapshots or read encrypted records without a session lock."""
+
+    LIST = NO_SUB_ACTION
+    ROOT = RecoverSubAction.START
+    OBJECT = RecoverSubAction.OBJECT
+    METADATA_BATCH = RecoverSubAction.METADATA_BATCH
 
 
 @dataclass(frozen=True)

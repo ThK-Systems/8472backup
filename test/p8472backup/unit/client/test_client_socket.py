@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import logging
 import os
@@ -13,12 +14,14 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from hmac import digest
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from shutil import which
 from struct import pack
 from tempfile import TemporaryFile
-from typing import BinaryIO
+from types import SimpleNamespace
+from typing import Any, BinaryIO
 from unittest.mock import Mock, patch
 from uuid import UUID, uuid4
 
@@ -35,7 +38,7 @@ from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.restore_operations import _decode_metadata_batch
+from p8472backup.client.restore_operations import decode_metadata_batch
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
@@ -634,14 +637,14 @@ def test_metadata_batch_verifies_complete_records_in_requested_order() -> None:
     second_record = second_header.to_header() + second_body
     ids = (first_header.object_id, second_header.object_id)
 
-    assert list(_decode_metadata_batch(first_record + second_record, ids, reader)) == [first, second]
-    assert list(_decode_metadata_batch(first_record, ids, reader)) == [first]
-    assert list(_decode_metadata_batch(b"", ids, reader)) == []
+    assert list(decode_metadata_batch(first_record + second_record, ids, reader)) == [first, second]
+    assert list(decode_metadata_batch(first_record, ids, reader)) == [first]
+    assert list(decode_metadata_batch(b"", ids, reader)) == []
     with pytest.raises(ValueError, match="Unexpected object ID"):
-        list(_decode_metadata_batch(second_record + first_record, ids, reader))
+        list(decode_metadata_batch(second_record + first_record, ids, reader))
     for malformed in (first_record + second_record[:-1], first_record + second_record + b"extra"):
         with pytest.raises(ValueError, match="Invalid recovery metadata batch response"):
-            list(_decode_metadata_batch(malformed, ids, reader))
+            list(decode_metadata_batch(malformed, ids, reader))
 
 
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -913,6 +916,138 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert (restored / large.relative_to("/")).read_bytes() == b"local contents"
 
     asyncio.run(check())
+
+
+def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
+        monkeypatch.setenv(name, version_environment[name])
+    state_directory = Path(version_environment["TEST_STATE_ROOT"])
+    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    (state_path,) = state_directory.glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, second, key_id = state.backup_sets["first"], uuid4(), state.default_key_id
+    key = bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(
+        state.client_id, {set_id: key_id, second: key_id}, backup_set_names={set_id: "first", second: "empty"}, protected_keys={key_id: protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)}
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    docs, note = tmp_path / "docs", tmp_path / "note"
+    docs.mkdir()
+    report = docs / "report"
+    contents = b"a" * (8 * 1024**2) + b"b" * (1024**2)
+    report.write_bytes(contents)
+    (docs / "symlink").symlink_to(report.name)
+    (docs / "absolute").symlink_to(report)
+    (docs / "pivot").symlink_to(tmp_path)
+    (docs / "traverse").symlink_to(f"pivot/../{tmp_path.name}/note")
+    (docs / "escape").symlink_to("../../../../../../../../etc/passwd")
+    note.write_text("second root", encoding="utf-8")
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config.write_text('[common]\npaths = ["../docs", "../note"]\n', encoding="utf-8")
+    old = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="1d")
+    clock.now.return_value += timedelta(seconds=1)
+    report.write_bytes(b"new")
+    latest = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id, id_hash=ObjectIdHash.BLAKE3), prune="1d")
+    config.unlink()
+
+    def readdir_reply(token: list[bytes], name: bytes, attributes: object, offset: int) -> bool:
+        token.append(name)
+        return True
+
+    class FuseError(Exception):
+        def __init__(self, code: int) -> None:
+            super().__init__(os.strerror(code))
+            self.errno = code
+
+    fuse_asyncio = SimpleNamespace(enable=Mock())
+    fuse = SimpleNamespace(Operations=object, ROOT_INODE=1, EntryAttributes=SimpleNamespace, FileInfo=SimpleNamespace, FUSEError=FuseError, asyncio=fuse_asyncio, init=Mock(), close=Mock(), readdir_reply=readdir_reply)
+    monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse_asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    monkeypatch.setattr(mount, "client_rss_headroom", lambda _: 0)
+    mountpoint = tmp_path / "mnt"
+    mountpoint.mkdir()
+    old_name = str(old.snapshot_id).encode()
+    latest_name = str(latest.snapshot_id).encode()
+
+    async def browse(operations: Any, path: tuple[bytes, ...], start: int = 1) -> int:
+        for component in path:
+            found = await operations.lookup(start, component, None)
+            start = found.st_ino
+        return start
+
+    async def mounted(*, max_tasks: int) -> None:
+        assert max_tasks == 1
+        operations, path, options = fuse.init.call_args.args
+        assert path == str(mountpoint) and "ro" in options
+        snapshots: list[bytes] = []
+        await operations.readdir(1, 0, snapshots)
+        assert set(snapshots) == {old_name, latest_name}
+        old_inode, latest_inode = await browse(operations, (old_name,)), await browse(operations, (latest_name,))
+        new_file = await browse(operations, tuple(map(os.fsencode, report.parts[1:])), latest_inode)
+        assert await operations.read(new_file, 0, 3) == b"new"
+        note_inode = await browse(operations, tuple(map(os.fsencode, note.parts[1:])), old_inode)
+        assert await operations.read(note_inode, 0, 30) == b"second root"
+        folder = await browse(operations, tuple(map(os.fsencode, docs.parts[1:])), old_inode)
+        files: list[bytes] = []
+        await operations.readdir(folder, 0, files)
+        assert set(files) == {b"report", b"symlink", b"absolute", b"pivot", b"traverse", b"escape"}
+        link = await browse(operations, (b"symlink",), folder)
+        assert await operations.readlink(link, None) == b"report"
+        from_root = b"../" * len(docs.parts[1:])
+        for name, target in ((b"absolute", os.fsencode(report.relative_to("/"))), (b"traverse", os.fsencode(note.relative_to("/"))), (b"escape", b"etc")):
+            link = await browse(operations, (name,), folder)
+            assert await operations.readlink(link, None) == from_root + target
+        old_file = await browse(operations, (b"report",), folder)
+        info = await operations.open(old_file, os.O_RDONLY, None)
+        offset = 8 * 1024**2 - 3
+        assert await operations.read(info.fh, offset, 6) == b"aaabbb"
+        assert await operations.read(info.fh, 0, 3) == b"aaa"
+        assert await operations.read(info.fh, len(contents), 3) == b""
+        with pytest.raises(FuseError) as write_error:
+            await operations.open(old_file, os.O_WRONLY, None)
+        assert write_error.value.errno == errno.EROFS
+        with RepositoryLock(repository.path), pytest.raises(FuseError) as busy:
+            await operations.read(info.fh, 0, 3)
+        assert busy.value.errno == errno.EAGAIN
+        clock.now.return_value += timedelta(days=8)
+        assert facade.prune(state.client_id, set_id) == (old.snapshot_id,)
+        with pytest.raises(FuseError) as stale:
+            await operations.read(info.fh, 0, 3)
+        assert stale.value.errno == errno.ESTALE
+        await operations.release(info.fh)
+        assert await operations.read(new_file, 0, 3) == b"new"
+
+    fuse.main = mounted
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            command = [connector, str(state.client_id)]
+            with pytest.raises(ValueError, match="Mounting is not authorized"):
+                await ClientConnection.exchange(Action.MOUNT, 0, command=[connector])
+            listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
+            scope = set_id.bytes + old.snapshot_id.bytes
+            with pytest.raises(ValueError, match="Invalid mount request header"):
+                await ClientConnection.exchange(Action.MOUNT, 0, payload=scope, sub_action=header.MountSubAction.OBJECT, command=command)
+            with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + latest.root_id, sub_action=header.MountSubAction.OBJECT, command=command)
+            assert set(mount._mount_tree(listing, name=None, sets=None, snapshot_id=None).children) == {b"first", b"empty"}
+            assert set(mount._mount_tree(listing, name=None, sets=["first,empty"], snapshot_id=None).children) == {b"first", b"empty"}
+            assert mount._mount_tree(listing, name="first", sets=None, snapshot_id=old.snapshot_id).snapshot == (set_id, old.snapshot_id)
+            with pytest.raises(ValueError, match="Snapshot is not published in the selected backup sets"):
+                mount._mount_tree(listing, name="empty", sets=None, snapshot_id=old.snapshot_id)
+            await mount.mount_snapshots(mountpoint, server=None, name="first", sets=None, snapshot_id=None)
+            fuse.close.assert_called_once_with(unmount=True)
+
+    try:
+        asyncio.run(check())
+    finally:
+        sys.modules.pop(mount.__name__, None)
 
 
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:

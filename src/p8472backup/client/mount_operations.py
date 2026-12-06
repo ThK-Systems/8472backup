@@ -1,0 +1,565 @@
+"""Browse authenticated snapshots in a read-only Linux filesystem."""
+
+from __future__ import annotations
+
+import asyncio
+import errno
+import os
+import signal
+import stat
+from array import array
+from bisect import bisect_right
+from collections import OrderedDict, deque
+from collections.abc import Generator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from itertools import batched, chain, count, islice
+from json import loads
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+from uuid import UUID
+
+import pyfuse3  # type: ignore[import-not-found, unused-ignore]
+import pyfuse3.asyncio  # type: ignore[import-not-found, unused-ignore]
+
+from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, ObjectId
+from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
+from p8472backup.client.backup_operations import BackupOperations
+from p8472backup.client.config import client_rss_headroom, find_config_dir
+from p8472backup.client.connection import ClientConnection
+from p8472backup.client.encryption import ReadSession
+from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_snapshot_object, metadata_path
+from p8472backup.client.state import ClientState, locked_client_state
+from p8472backup.common.log import Log
+from p8472backup.protocol.header import (
+    MAX_LIST_BYTES,
+    MAX_METADATA_BATCH_BYTES,
+    MAX_METADATA_BATCH_IDS,
+    MOUNT_READ_FAILED,
+    MOUNT_REPOSITORY_BUSY,
+    MOUNT_SNAPSHOT_UNAVAILABLE,
+    Action,
+    MountSubAction,
+)
+
+
+if TYPE_CHECKING:
+    from p8472backup.client.encryption import ArchiveContent
+
+type _Snapshot = tuple[UUID, UUID]
+
+_RECORD_LIMIT = HEADER_SIZE + MAX_OBJECT_BODY_SIZE
+_CACHE_LIMIT = 16 * 1024**2
+
+
+@dataclass(slots=True)
+class _Entry:
+    """Describe a virtual directory or an authenticated archive entry."""
+
+    snapshot: _Snapshot | None = None
+    metadata: MetaContent | None = None
+    children: dict[bytes, _Entry] = field(default_factory=dict[bytes, "_Entry"])
+
+
+@dataclass(slots=True)
+class _Inode:
+    """Keep the live kernel references and discovered file chunk boundaries."""
+
+    number: int
+    name: bytes
+    parent: _Inode | None
+    entry: _Entry
+    attributes: pyfuse3.EntryAttributes
+    scope: _Snapshot | None
+    references: int = 0
+    children: dict[bytes, _Inode] = field(default_factory=dict[bytes, "_Inode"])
+    chunk_ends: array[int] = field(default_factory=lambda: array("Q"))
+
+
+def _mount_tree(data: bytes, *, name: str | None, sets: list[str] | None, snapshot_id: UUID | None) -> _Entry:
+    """Build the set and snapshot directories from the server's published listing."""
+    names = {name} if name is not None else {item.strip() for selection in sets or () for item in selection.split(",")}
+    if "" in names:
+        raise ValueError("Empty backup set name")
+
+    listing: object = loads(data)
+    if not isinstance(listing, list):
+        raise ValueError("Invalid mount listing")
+    root = _Entry()
+    chosen: _Entry | None = None
+    seen_names: set[str] = set()
+    seen_sets: set[UUID] = set()
+    seen_snapshots: set[UUID] = set()
+    for raw_row in cast("list[object]", listing):
+        if not isinstance(raw_row, list):
+            raise ValueError("Invalid mount listing row")
+        row = cast("list[object]", raw_row)
+        if len(row) != 3:
+            raise ValueError("Invalid mount listing row")
+        raw_id, set_name, snapshots = row
+        if not isinstance(raw_id, str) or not isinstance(set_name, str) or not set_name.isprintable() or not isinstance(snapshots, list):
+            raise ValueError("Invalid backup set in mount listing")
+        set_id = UUID(raw_id)
+        if set_id in seen_sets or set_name in seen_names:
+            raise ValueError("Duplicate backup set in mount listing")
+        seen_sets.add(set_id)
+        seen_names.add(set_name)
+        entries: dict[bytes, _Entry] = {}
+        for raw_snapshot in cast("list[object]", snapshots):
+            if not isinstance(raw_snapshot, str):
+                raise ValueError("Invalid snapshot in mount listing")
+            published_id = UUID(raw_snapshot)
+            if published_id in seen_snapshots:
+                raise ValueError("Duplicate snapshot in mount listing")
+            seen_snapshots.add(published_id)
+            entry = _Entry(snapshot=(set_id, published_id))
+            entries[str(published_id).encode("ascii")] = entry
+            if published_id == snapshot_id and (not names or set_name in names):
+                chosen = entry
+        if snapshot_id is not None or (names and set_name not in names):
+            continue
+        if len(names) == 1:
+            root.children = entries
+            continue
+        component = os.fsencode(set_name)
+        if component in (b".", b"..") or b"/" in component or len(component) > 255:
+            raise ValueError(f"Set name cannot be a directory entry: {set_name!r}. Select it with --set.")
+        root.children[component] = _Entry(children=entries)
+
+    if missing := names - seen_names:
+        raise ValueError(f"Unknown backup sets: {', '.join(sorted(missing))}")
+    if snapshot_id is None:
+        return root
+    if chosen is None:
+        raise ValueError(f"Snapshot is not published in the selected backup sets: {snapshot_id}")
+    return chosen
+
+
+@contextmanager
+def _filesystem_errors() -> Generator[None]:
+    """Translate archive and transport errors to the FUSE callback contract."""
+    try:
+        yield
+    except OSError as error:
+        if error.errno in (errno.ESTALE, errno.EAGAIN):
+            raise pyfuse3.FUSEError(error.errno) from None
+        Log.error("Mount read failed: %s", error)
+        raise pyfuse3.FUSEError(errno.EIO) from None
+    except (ValueError, OverflowError) as error:
+        Log.error("Mount read failed: %s", error)
+        raise pyfuse3.FUSEError(errno.EIO) from None
+
+
+def _attributes(inode: int, entry: _Entry) -> pyfuse3.EntryAttributes:
+    """Translate archived stat fields or describe a virtual directory."""
+    attributes: pyfuse3.EntryAttributes = pyfuse3.EntryAttributes()
+    attributes.st_ino = inode
+    attributes.st_mode = stat.S_IFDIR | 0o500
+    attributes.st_nlink = 1
+    attributes.st_uid = os.geteuid()
+    attributes.st_gid = os.getegid()
+    attributes.attr_timeout = attributes.entry_timeout = 30
+    if entry.metadata is None:
+        return attributes
+
+    metadata = entry.metadata.metadata
+    mode, mtime = metadata.get("mode"), metadata.get("mtime_ns")
+    uid, gid = metadata.get("uid", attributes.st_uid), metadata.get("gid", attributes.st_gid)
+    if not isinstance(mode, str) or type(mtime) is not int or type(uid) is not int or type(gid) is not int or not (0 <= uid < 2**32 and 0 <= gid < 2**32):
+        raise ValueError("Invalid archived file attributes")
+    size = 0
+    match metadata["type"]:
+        case "directory":
+            kind = stat.S_IFDIR
+        case "file":
+            kind = stat.S_IFREG
+            stored_size = metadata.get("size")
+            if type(stored_size) is not int or not 0 <= stored_size < 2**63 or bool(entry.metadata.chunk_ids) != (stored_size > 0):
+                raise ValueError("Invalid archived file size or chunk list")
+            size = stored_size
+        case "symlink":
+            kind = stat.S_IFLNK
+            size = len(_symlink_target(entry.metadata))
+        case _:
+            raise ValueError("Invalid archived entry type")
+    attributes.st_mode = kind | (int(mode, 8) & 0o777)
+    attributes.st_uid, attributes.st_gid = uid, gid
+    attributes.st_mtime_ns = attributes.st_atime_ns = attributes.st_ctime_ns = mtime
+    attributes.st_size = size
+    attributes.st_blocks = (size + 511) // 512
+    return attributes
+
+
+def _symlink_target(metadata: MetaContent) -> bytes:
+    """Decode a stored symlink target without changing its filename bytes."""
+    target = os.fsencode(metadata_path(metadata, "target_b64"))
+    if not target or b"\0" in target:
+        raise ValueError("Invalid archived symlink target")
+    return target
+
+
+class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
+    """Resolve snapshot paths and serve reads with one ordered SSH stream."""
+
+    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int) -> None:
+        self._connection = connection
+        self._state = state
+        self._command = command
+        self._session: ReadSession | None = None
+        self._verified_root: _Snapshot | None = None
+        self._unpublished: set[_Snapshot] = set()
+        self._disconnected = False
+        self._chunks: OrderedDict[tuple[_Snapshot, ObjectId], bytes] = OrderedDict()
+        self._cached_bytes = 0
+        self._cache_limit = cache_limit
+        self._next_inode = count(pyfuse3.ROOT_INODE + 1)
+        self.root = _Inode(pyfuse3.ROOT_INODE, b"", None, tree, _attributes(pyfuse3.ROOT_INODE, tree), tree.snapshot, references=1)
+        self._inodes = {self.root.number: self.root}
+
+    async def _request(self, operation: MountSubAction, scope: _Snapshot, limit: int, *ids: ObjectId) -> bytes:
+        """Read one frame and retire the connection if its framing was interrupted."""
+        if scope in self._unpublished:
+            raise OSError(errno.ESTALE, MOUNT_SNAPSHOT_UNAVAILABLE)
+        if self._disconnected:
+            raise OSError("Mount connection is closed. Mount the snapshots again.")
+        payload = scope[0].bytes + scope[1].bytes + b"".join(ids)
+        try:
+            return await self._connection.request(Action.MOUNT, limit, payload=payload, sub_action=operation, timeout=60)
+        except ValueError as error:
+            if str(error) == MOUNT_SNAPSHOT_UNAVAILABLE:
+                self._unpublished.add(scope)
+                raise OSError(errno.ESTALE, MOUNT_SNAPSHOT_UNAVAILABLE) from None
+            if str(error) == MOUNT_REPOSITORY_BUSY:
+                raise OSError(errno.EAGAIN, MOUNT_REPOSITORY_BUSY) from None
+            if str(error) != MOUNT_READ_FAILED:
+                self._disconnected = True
+            raise
+        except (OSError, asyncio.IncompleteReadError, SystemExit) as error:
+            self._disconnected = True
+            raise OSError("Mount connection interrupted. Mount the snapshots again.") from error
+
+    async def _root(self, scope: _Snapshot) -> tuple[SnapshotRootContent, ReadSession]:
+        """Unlock the shared key once and verify this snapshot's root."""
+        payload = await self._request(MountSubAction.ROOT, scope, _RECORD_LIMIT)
+        if self._session is None:
+            try:
+                key = await BackupOperations.unlock_key(self._state, scope[0], command=self._command)
+            except SystemExit as error:
+                raise OSError("Mount could not retrieve the key domain") from error
+            self._session = ReadSession(key, client_id=self._state.client_id, key_id=self._state.default_key_id)
+        root = cast("SnapshotRootContent", decode_snapshot_object(payload, None, TYPE_SNAPSHOT, session=self._session))
+        self._verified_root = scope
+        return root, self._session
+
+    async def _snapshot_session(self, scope: _Snapshot) -> ReadSession:
+        """Use the ID hash authenticated by this snapshot's root."""
+        if self._verified_root == scope and self._session is not None:
+            return self._session
+        _, session = await self._root(scope)
+        return session
+
+    async def _object(self, scope: _Snapshot, object_id: ObjectId, kind: int) -> ArchiveContent:
+        """Verify an object against its authenticated reference in this snapshot."""
+        session = await self._snapshot_session(scope)
+        payload = await self._request(MountSubAction.OBJECT, scope, _RECORD_LIMIT, object_id)
+        return decode_snapshot_object(payload, object_id, kind, session=session)
+
+    async def _metadata(self, scope: _Snapshot | None, ids: tuple[ObjectId, ...]) -> dict[ObjectId, MetaContent]:
+        """Prefetch the entries that fit in a bounded metadata batch."""
+        if scope is None or not ids:
+            return {}
+        session = await self._snapshot_session(scope)
+        records = await self._request(MountSubAction.METADATA_BATCH, scope, MAX_METADATA_BATCH_BYTES, *ids)
+        return dict(zip(ids, decode_metadata_batch(records, ids, session), strict=False))
+
+    async def load_roots(self, node: _Inode) -> None:
+        """Load the selected snapshot's roots and create any missing ancestors."""
+        scope = node.entry.snapshot
+        if scope is None:
+            return
+        root, _ = await self._root(scope)
+        tree = _Entry()
+        for ids in batched(root.metadata_ids, MAX_METADATA_BATCH_IDS):
+            cached = await self._metadata(scope, ids) if len(ids) > 1 else {}
+            for object_id in ids:
+                metadata = cached.get(object_id)
+                if metadata is None:
+                    metadata = cast("MetaContent", await self._object(scope, object_id, TYPE_METADATA))
+                path = archive_path(metadata_path(metadata, "path_b64") or "/")
+                entry = tree
+                for part in path.parts[1:]:
+                    component = os.fsencode(part)
+                    if len(component) > 255:
+                        raise ValueError("Invalid archived source root name")
+                    entry = entry.children.setdefault(component, _Entry())
+                if entry.metadata is not None:
+                    raise ValueError("Duplicate archived source root")
+                entry.metadata = metadata
+        if tree.metadata is not None and tree.metadata.metadata["type"] != "directory":
+            raise ValueError("The archived filesystem root must be a directory")
+        node.entry = tree
+
+    def _inode(self, number: int) -> _Inode:
+        """Resolve a live kernel inode."""
+        if (node := self._inodes.get(number)) is None:
+            raise pyfuse3.FUSEError(errno.ESTALE)
+        return node
+
+    async def _child_entry(self, parent: _Entry, scope: _Snapshot | None, name: bytes, prefetched: dict[ObjectId, MetaContent] | None = None) -> _Entry | None:
+        """Resolve an archived child, including explicitly selected source roots."""
+        overlay = parent.children.get(name)
+        object_id = parent.metadata.children.get(name) if parent.metadata is not None else None
+        if object_id is not None and (overlay is None or overlay.metadata is None):
+            if scope is None:
+                raise ValueError("Archived entry is missing its snapshot")
+            metadata = prefetched.get(object_id) if prefetched is not None else None
+            if metadata is None:
+                metadata = cast("MetaContent", await self._object(scope, object_id, TYPE_METADATA))
+            return _Entry(metadata=metadata, children=overlay.children if overlay is not None else {})
+        return overlay
+
+    async def _child(self, parent: _Inode, name: bytes, prefetched: dict[ObjectId, MetaContent] | None = None) -> _Inode:
+        """Return the kernel inode for a named child."""
+        if (child := parent.children.get(name)) is not None:
+            return child
+        entry = await self._child_entry(parent.entry, parent.scope, name, prefetched)
+        if entry is None:
+            raise pyfuse3.FUSEError(errno.ENOENT)
+        number = next(self._next_inode)
+        attributes = _attributes(number, entry)
+        if entry.children and not stat.S_ISDIR(attributes.st_mode):
+            raise ValueError("An archived source root has a non-directory ancestor")
+        child = _Inode(number, name, parent, entry, attributes, entry.snapshot or parent.scope)
+        self._inodes[number] = parent.children[name] = child
+        parent.references += 1
+        return child
+
+    def _drop_reference(self, node: _Inode, count: int) -> None:
+        """Release forgotten inodes after both the kernel and their children let go."""
+        node.references -= count
+        while node.references == 0 and node.parent is not None:
+            parent = node.parent
+            del self._inodes[node.number]
+            del parent.children[node.name]
+            parent.references -= 1
+            node = parent
+
+    async def lookup(self, parent_inode: int, name: bytes, ctx: pyfuse3.RequestContext) -> pyfuse3.EntryAttributes:  # noqa: ARG002
+        """Resolve a name and retain the inode for the kernel."""
+        parent = self._inode(parent_inode)
+        if not stat.S_ISDIR(parent.attributes.st_mode):
+            raise pyfuse3.FUSEError(errno.ENOTDIR)
+        with _filesystem_errors():
+            if name == b".":
+                node = parent
+            elif name == b"..":
+                node = parent.parent or parent
+            else:
+                await self.load_roots(parent)
+                node = await self._child(parent, name)
+        node.references += 1
+        return node.attributes
+
+    async def forget(self, inode_list: Sequence[tuple[int, int]]) -> None:
+        """Release kernel lookup references."""
+        for inode, lookups in inode_list:
+            if (node := self._inodes.get(inode)) is not None:
+                self._drop_reference(node, lookups)
+
+    async def getattr(self, inode: int, ctx: pyfuse3.RequestContext) -> pyfuse3.EntryAttributes:  # noqa: ARG002
+        """Return the attributes associated with this inode."""
+        return self._inode(inode).attributes
+
+    async def opendir(self, inode: int, ctx: pyfuse3.RequestContext) -> int:  # noqa: ARG002
+        """Keep an open directory alive until released by the kernel."""
+        node = self._inode(inode)
+        if not stat.S_ISDIR(node.attributes.st_mode):
+            raise pyfuse3.FUSEError(errno.ENOTDIR)
+        node.references += 1
+        return inode
+
+    async def readdir(self, fh: int, start_id: int, token: pyfuse3.ReaddirToken) -> None:
+        """List directory entries in stable order, with bounded metadata read-ahead."""
+        node = self._inode(fh)
+        with _filesystem_errors():
+            await self.load_roots(node)
+            overlays = node.entry.children
+            references = node.entry.metadata.children if node.entry.metadata is not None else {}
+            names = chain(overlays, (name for name in references if name not in overlays))
+            index = start_id
+            for group in batched(islice(names, start_id, None), MAX_METADATA_BATCH_IDS):
+                ids = tuple(dict.fromkeys(references[name] for name in group if name in references and name not in node.children and (name not in overlays or overlays[name].metadata is None)))
+                prefetched = await self._metadata(node.scope, ids) if len(ids) > 1 else {}
+                for name in group:
+                    child = await self._child(node, name, prefetched)
+                    index += 1
+                    if not pyfuse3.readdir_reply(token, name, child.attributes, index):
+                        self._drop_reference(child, 0)
+                        return
+                    child.references += 1
+
+    async def releasedir(self, fh: int) -> None:
+        """Release an open directory handle."""
+        self._drop_reference(self._inode(fh), 1)
+
+    async def open(self, inode: int, flags: int, ctx: pyfuse3.RequestContext) -> pyfuse3.FileInfo:  # noqa: ARG002
+        """Open an immutable file for reading."""
+        if flags & os.O_ACCMODE != os.O_RDONLY or flags & os.O_TRUNC:
+            raise pyfuse3.FUSEError(errno.EROFS)
+        node = self._inode(inode)
+        if not stat.S_ISREG(node.attributes.st_mode):
+            raise pyfuse3.FUSEError(errno.EISDIR)
+        node.references += 1
+        info: pyfuse3.FileInfo = pyfuse3.FileInfo(fh=inode)
+        return info
+
+    async def readlink(self, inode: int, ctx: pyfuse3.RequestContext) -> bytes:  # noqa: ARG002
+        """Return a link that stays within the containing snapshot."""
+        node = self._inode(inode)
+        metadata, scope = node.entry.metadata, node.scope
+        if metadata is None or scope is None or metadata.metadata["type"] != "symlink":
+            raise pyfuse3.FUSEError(errno.EINVAL)
+        with _filesystem_errors():
+            return await self._link_within_snapshot(node.parent, scope, _symlink_target(metadata))
+
+    async def _link_within_snapshot(self, parent: _Inode | None, scope: _Snapshot, target: bytes) -> bytes:
+        """Resolve parent traversal after following links, treating the snapshot as root."""
+        path: list[tuple[bytes, _Entry]] = []
+        while parent is not None and parent.scope == scope:
+            path.append((parent.name, parent.entry))
+            parent = parent.parent
+        if not path:
+            raise ValueError("Symlink is missing its snapshot root")
+        path.reverse()
+        from_root = b"../" * (len(path) - 1)
+        absolute = target.startswith(b"/")
+        components = target.lstrip(b"/").split(b"/")
+        # With no parent traversal, FUSE can resolve the next link on demand.
+        if b".." not in components:
+            return from_root + (target.lstrip(b"/") or b".") if absolute else target
+
+        if absolute:
+            del path[1:]
+        pending = deque(components)
+        unresolved: tuple[bytes, ...] = ()
+        symlinks = 0
+        while pending:
+            name = pending.popleft()
+            directory = path[-1][1]
+            if directory.metadata is not None and directory.metadata.metadata["type"] != "directory":
+                unresolved = (b".",)  # Keep a non-directory target invalid for traversal.
+                break
+            if name in (b"", b"."):
+                continue
+            if name == b"..":
+                if len(path) > 1:
+                    path.pop()
+                continue
+            child = await self._child_entry(directory, scope, name)
+            if child is None:
+                unresolved = (name,)  # Keep a dangling target inside the tree.
+                break
+            if child.metadata is not None and child.metadata.metadata["type"] == "symlink":
+                symlinks += 1
+                if symlinks >= 40:
+                    raise pyfuse3.FUSEError(errno.ELOOP)
+                nested_target = _symlink_target(child.metadata)
+                if nested_target.startswith(b"/"):
+                    del path[1:]
+                pending.extendleft(reversed(nested_target.lstrip(b"/").split(b"/")))
+            else:
+                path.append((name, child))
+        inside_snapshot = b"/".join(chain((name for name, _ in path[1:]), unresolved))
+        return from_root + (inside_snapshot or b".")
+
+    async def _chunk(self, scope: _Snapshot, object_id: ObjectId) -> bytes:
+        """Read an authenticated data chunk and keep a bounded byte cache."""
+        key = (scope, object_id)
+        if (data := self._chunks.get(key)) is not None:
+            self._chunks.move_to_end(key)
+            return data
+        data = cast("DataContent", await self._object(scope, object_id, TYPE_DATA)).data
+        if 0 < len(data) <= self._cache_limit:
+            while self._cached_bytes + len(data) > self._cache_limit:
+                _, oldest = self._chunks.popitem(last=False)
+                self._cached_bytes -= len(oldest)
+            self._chunks[key] = data
+            self._cached_bytes += len(data)
+        return data
+
+    async def read(self, fh: int, off: int, size: int) -> bytes:
+        """Learn chunk boundaries on demand and return exactly the requested file range."""
+        node = self._inode(fh)
+        metadata, scope = node.entry.metadata, node.scope
+        if metadata is None or scope is None:
+            raise pyfuse3.FUSEError(errno.EIO)
+        file_size = node.attributes.st_size
+        end = min(file_size, off + size)
+        if off >= end:
+            return b""
+        ends = node.chunk_ends
+        index = bisect_right(ends, off)
+        start = ends[index - 1] if index else 0
+        result = bytearray()
+        with _filesystem_errors():
+            while start < end:
+                data = await self._chunk(scope, metadata.chunk_ids[index])
+                stop = start + len(data)
+                last = index == len(metadata.chunk_ids) - 1
+                if not data or stop > file_size or last != (stop == file_size):
+                    raise ValueError("Data chunks do not match the archived file size")
+                if index == len(ends):
+                    ends.append(stop)
+                if stop > off:
+                    result.extend(memoryview(data)[max(0, off - start) : end - start])
+                start = stop
+                index += 1
+        return bytes(result)
+
+    async def release(self, fh: int) -> None:
+        """Release an open file handle."""
+        self._drop_reference(self._inode(fh), 1)
+
+
+async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None) -> None:
+    """Run the read-only FUSE mount in the foreground until unmounted."""
+    mountpoint = mountpoint.resolve(strict=True)
+    if not mountpoint.is_dir():
+        raise ValueError(f"Not a mount directory: {mountpoint}")
+    config_directory = find_config_dir()
+    with locked_client_state(server) as (_, state, _):
+        command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
+    cache_limit = min(_CACHE_LIMIT, client_rss_headroom(config_directory) // 4)
+    async with ClientConnection.open(command) as connection:
+        data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
+        tree = _mount_tree(data, name=name, sets=sets, snapshot_id=snapshot_id)
+        operations = _MountOperations(tree, connection, state, command, cache_limit)
+        await operations.load_roots(operations.root)
+        pyfuse3.asyncio.enable()
+        try:
+            # FUSE limits access to the mounting user. Archived modes and owners
+            # are displayed, while the read-only mount enforces immutability.
+            pyfuse3.init(operations, str(mountpoint), {"ro", "nodev", "nosuid", "noexec", "fsname=8472backup"})
+        except RuntimeError as error:
+            raise OSError(f"Could not mount {mountpoint}: {error}") from error
+        loop = asyncio.get_running_loop()
+        interrupted = False
+
+        def terminate(signum: signal.Signals) -> None:
+            nonlocal interrupted
+            interrupted = signum == signal.SIGINT
+            pyfuse3.terminate()
+
+        try:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(signum, terminate, signum)
+            # One callback at a time shares the SSH stream and the inode state.
+            await pyfuse3.main(max_tasks=1)
+        finally:
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                loop.remove_signal_handler(signum)
+            pyfuse3.close(unmount=True)
+        if interrupted:
+            raise SystemExit(130)
