@@ -11,17 +11,18 @@ from io import BytesIO
 from itertools import islice
 from json import dumps, loads
 from pathlib import Path
-from stat import S_IMODE, S_ISDIR, S_ISLNK, S_ISREG
+from stat import S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IMODE, S_ISREG
 from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
 from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
-from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
+from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import BackupMode, ClientState, locked_client_state
@@ -34,6 +35,7 @@ from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
+_ENTRY_TYPES = {mode: name for name, mode in ENTRY_MODES.items()}
 
 
 if TYPE_CHECKING:
@@ -43,7 +45,7 @@ if TYPE_CHECKING:
 @contextmanager
 def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]:
     """Open a selected regular file while guarding against a changed entry type."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = open_source(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if not S_ISREG(info.st_mode):
@@ -54,16 +56,29 @@ def _open_regular_file(path: Path) -> Generator[tuple[BinaryIO, os.stat_result]]
         os.close(fd)
 
 
-def _entry_metadata(path: Path, info: os.stat_result, entry_type: str) -> dict[str, object]:
+def _entry_metadata(path: Path, info: os.stat_result, entry_type: str, *, fd: int | None = None) -> dict[str, object]:
     """Record the entry attributes and the original bytes of its archive path."""
-    return {
+    metadata: dict[str, object] = {
         "type": entry_type,
         "path_b64": b64encode(os.fsencode(path).lstrip(b"/")).decode("ascii"),
         "mode": f"{S_IMODE(info.st_mode):04o}",
         "uid": info.st_uid,
         "gid": info.st_gid,
+        "atime_ns": info.st_atime_ns,
         "mtime_ns": info.st_mtime_ns,
+        "ctime_ns": info.st_ctime_ns,
+        "blocks": info.st_blocks,
     }
+    if (created := birth_time(path, fd)) is not None:
+        metadata["btime_ns"] = created
+    if attributes := read_xattrs(path, fd):
+        metadata["xattrs"] = attributes
+    if fd is not None and (flags := read_flags(fd)) is not None:
+        metadata["flags"] = flags
+    if entry_type != "directory" and info.st_nlink > 1:
+        metadata["hardlink"] = f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"
+        metadata["nlink"] = info.st_nlink
+    return metadata
 
 
 def _backup_start(backup_set_id: UUID, prune: str, auto_cleanup: bool) -> bytes:
@@ -175,12 +190,15 @@ class BackupOperations:
         buffer = bytearray(MAX_CHUNK_SIZE)
         directories: list[tuple[Path, dict[str, object], dict[bytes, ObjectId]]] = []
         roots: list[ObjectId] = []
+        link_atimes: dict[str, int] = {}
 
         def identified(content: ArchiveContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
             object_type, object_id, plaintext_size = identify_archive_content(id_key, content, id_hash=id_hash)
             return (object_type, object_id), content, HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD + plaintext_size
 
         def entry_record(path: Path, content: MetaContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
+            if isinstance(link := content.metadata.get("hardlink"), str):
+                content.metadata["atime_ns"] = link_atimes.setdefault(link, cast("int", content.metadata["atime_ns"]))
             identity, _, size = identified(content)
             _, object_id = identity
             if directories:
@@ -200,22 +218,37 @@ class BackupOperations:
                 while directories and directories[-1][0] != path.parent:
                     yield finish_directory()
                 info = path.lstat()
-                if S_ISDIR(info.st_mode):
-                    directories.append((path, _entry_metadata(path, info, "directory"), {}))
+                kind = S_IFMT(info.st_mode)
+                entry_type = _ENTRY_TYPES.get(kind)
+                if entry_type is None:
+                    raise ValueError(f"Unsupported backup source type: {path}")
+                if kind == S_IFDIR:
+                    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                    try:
+                        if not os.path.samestat(info, os.fstat(fd)):
+                            raise ValueError(f"Backup source was replaced before reading: {path}")
+                        directories.append((path, _entry_metadata(path, info, entry_type, fd=fd), {}))
+                    finally:
+                        os.close(fd)
                     continue
-                if S_ISLNK(info.st_mode):
-                    metadata = _entry_metadata(path, info, "symlink")
-                    metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
+                if kind != S_IFREG:
+                    metadata = _entry_metadata(path, info, entry_type)
+                    if kind == S_IFLNK:
+                        metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
+                    elif kind in (S_IFBLK, S_IFCHR):
+                        metadata["major"] = os.major(info.st_rdev)
+                        metadata["minor"] = os.minor(info.st_rdev)
                     yield entry_record(path, MetaContent(metadata))
                     continue
-                if not S_ISREG(info.st_mode):
-                    raise ValueError(f"Unsupported backup source type: {path}")
 
                 chunk_ids: list[ObjectId] = []
                 size = 0
                 with _open_regular_file(path) as (source, opened):
                     if not os.path.samestat(info, opened):
                         raise ValueError(f"Backup source was replaced before reading: {path}")
+                    metadata = _entry_metadata(path, opened, entry_type, fd=source.fileno())
+                    if holes := read_holes(source.fileno(), opened.st_size):
+                        metadata["holes"] = holes
                     for chunk in iter_chunks(source, buffer=buffer):
                         size += len(chunk)
                         identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
@@ -224,7 +257,6 @@ class BackupOperations:
                     after = os.fstat(source.fileno())
                     if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
                         raise ValueError(f"Backup source changed while reading: {path}")
-                metadata = _entry_metadata(path, opened, "file")
                 metadata["size"] = size
                 yield entry_record(path, MetaContent(metadata, tuple(chunk_ids)))
 

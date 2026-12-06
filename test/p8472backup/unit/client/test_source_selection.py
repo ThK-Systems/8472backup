@@ -1,6 +1,5 @@
 from io import BytesIO
 from json import dumps
-from os import scandir
 from pathlib import Path
 from typing import IO
 from unittest.mock import patch
@@ -8,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from p8472backup.client.config import load_backup_set
+from p8472backup.client.file_metadata import open_source
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 
@@ -68,10 +68,10 @@ def test_skips_excluded_tree_when_exception_is_elsewhere(tmp_path: Path) -> None
     blocked.mkdir(parents=True)
     set_file = _set_file(tmp_path, ["source"], [f"+ {source}/elsewhere/keep", f"- {blocked}/"])
 
-    with patch("p8472backup.client.source_selection.selection.scandir", wraps=scandir) as scan:
+    with patch("p8472backup.client.source_selection.selection.open_source", wraps=open_source) as opened:
         assert list(iter_backup_entries(set_file)) == [source]
 
-    scan.assert_called_once_with(source)
+    assert [call.args[0] for call in opened.call_args_list] == [source]
 
 
 def test_handles_explicit_files_overlapping_roots_and_symlinks(tmp_path: Path) -> None:
@@ -115,9 +115,9 @@ def test_exclude_if_present_skips_the_directory_before_scanning(tmp_path: Path) 
     with set_file.open("a", encoding="utf-8") as file:
         file.write('exclude_if_present = [".missing", ".skip"]\n')
 
-    with patch("p8472backup.client.source_selection.selection.scandir", wraps=scandir) as scan:
+    with patch("p8472backup.client.source_selection.selection.open_source", wraps=open_source) as opened:
         assert list(iter_backup_entries(set_file)) == [source]
-    scan.assert_called_once_with(source)
+    assert [call.args[0] for call in opened.call_args_list] == [source]
 
 
 def test_one_file_system_keeps_explicit_mount_sources_separate(tmp_path: Path) -> None:

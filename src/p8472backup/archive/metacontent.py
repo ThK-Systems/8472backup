@@ -5,6 +5,7 @@ from __future__ import annotations
 from base64 import b64decode, b64encode
 from dataclasses import dataclass, field
 from json import dumps, loads
+from stat import S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG
 from struct import Struct
 from typing import cast
 
@@ -13,6 +14,7 @@ from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, Ob
 
 
 _META_SUBHEADER = Struct("<QI")
+ENTRY_MODES = {"file": S_IFREG, "directory": S_IFDIR, "symlink": S_IFLNK, "fifo": S_IFIFO, "block-device": S_IFBLK, "character-device": S_IFCHR}
 
 
 @dataclass(frozen=True)
@@ -26,7 +28,7 @@ class MetaContent:
 
     def __post_init__(self) -> None:
         entry_type = self.metadata.get("type")
-        if entry_type not in ("file", "directory", "symlink"):
+        if not isinstance(entry_type, str) or entry_type not in ENTRY_MODES:
             raise ValueError("Invalid filesystem entry type")
         if self.chunk_ids and entry_type != "file":
             raise ValueError("Only regular files can reference data chunks")

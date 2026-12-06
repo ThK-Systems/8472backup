@@ -3,7 +3,7 @@
 from collections.abc import Iterator
 from dataclasses import dataclass
 from glob import translate
-from os import fsdecode, scandir
+from os import O_DIRECTORY, O_NOFOLLOW, O_RDONLY, close, fsdecode, scandir
 from os.path import abspath
 from pathlib import Path
 from re import Pattern, compile, sub
@@ -11,6 +11,7 @@ from stat import S_ISDIR, S_ISREG
 from typing import cast
 
 from p8472backup.client.config import load_backup_set
+from p8472backup.client.file_metadata import open_source
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,13 +120,17 @@ def _walk(path: Path, relative: str, is_directory: bool, rules: list[_Rule], inh
         pending.append(path)
 
     if is_directory:
-        with scandir(path) as entries:
-            for entry in entries:
-                child_path = Path(entry.path)
-                if child_path in boundaries:
-                    continue
-                child = f"{relative}/{entry.name}" if relative else entry.name
-                yield from _walk(child_path, child, entry.is_dir(follow_symlinks=False), rules, matching, pending, markers, boundaries)
+        directory = open_source(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        try:
+            with scandir(directory) as entries:
+                for entry in entries:
+                    child_path = path / entry.name
+                    if child_path in boundaries:
+                        continue
+                    child = f"{relative}/{entry.name}" if relative else entry.name
+                    yield from _walk(child_path, child, entry.is_dir(follow_symlinks=False), rules, matching, pending, markers, boundaries)
+        finally:
+            close(directory)
         if pending and pending[-1] == path:
             pending.pop()
 

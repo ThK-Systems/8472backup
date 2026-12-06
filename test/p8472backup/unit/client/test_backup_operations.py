@@ -195,7 +195,9 @@ def test_restores_encrypted_tree_from_packs_and_consumes_the_reused_root(tmp_pat
     data = b"encrypted backup content\n" * 128
     (nested / os.fsdecode(filename)).write_bytes(data)
     (nested / "exclude").touch()
-    (source / "link").symlink_to("nested")
+    link_path = source / "link"
+    link_path.symlink_to("nested")
+    link_target = os.readlink(link_path)
     (tmp_path / "empty").touch()
     set_file = tmp_path / "set.toml"
     set_file.write_text(
@@ -219,8 +221,15 @@ exclusions = ["exclude"]
                 root_records.append((obj, body))
             yield obj, body
 
-    first = facade.backup(client_id, set_id, records(), prune="")
-    second = facade.backup(client_id, set_id, records(), prune="")
+    readlink = os.readlink
+
+    def unchanged_link(path: Path, *, dir_fd: int | None = None) -> str:
+        # Some filesystems update symlink access times on every readlink.
+        return link_target if path == link_path else readlink(path, dir_fd=dir_fd)
+
+    with patch.object(os, "readlink", side_effect=unchanged_link):
+        first = facade.backup(client_id, set_id, records(), prune="")
+        second = facade.backup(client_id, set_id, records(), prune="")
 
     assert first.root_id == second.root_id
     assert first.object_catalog == second.object_catalog

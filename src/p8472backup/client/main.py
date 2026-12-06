@@ -115,9 +115,11 @@ def main(argv: list[str] | None = None) -> None:
             case "check":
                 asyncio.run(check(server=args.server, repository_only=args.repository_only, verify_data=args.verify_data))
             case "recover":
-                asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
+                if not asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
+                    raise SystemExit(1)
             case "restore":
-                asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force))
+                if not asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
+                    raise SystemExit(1)
             case "mount":
                 try:
                     from .mount_operations import run_mount

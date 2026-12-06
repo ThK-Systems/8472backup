@@ -30,7 +30,9 @@ Each snapshot MUST also have its own snapshot-specific metadata. The snapshot ro
 
 ### 9.2 File metadata and consistency
 
-Capture and restore Linux file metadata with an explicit fidelity contract. Before implementation, decide support for permissions, owners, hardlinks, symlinks, timestamps, ACLs, xattrs, sparse files, special files, and filesystem boundaries. Unsupported attributes must not be silently claimed as preserved.
+Record numeric owners, mode bits, timestamps, extended attributes (including POSIX ACLs), transferable Linux inode flags, hardlink groups, symlink targets, sparse hole ranges, FIFOs, and block and character device numbers. Read device metadata without opening the device. Record the birth time and sparse ranges when the source filesystem reports them. Source traversal still follows the backup set's filesystem boundaries.
+
+Restore archived attributes where the destination filesystem and caller permit them. Apply the saved access and modification times, and retain the original change and birth times as snapshot metadata. Keep the existing directory's owner, permissions, extended attributes, and flags when merging into it. For each filesystem metadata failure, report the path, attribute, and cause, continue with the remaining entries, and return a nonzero exit status. File data and archive integrity failures are fatal.
 
 A backup of a changing filesystem is not automatically application-consistent. Application-specific orchestration and database integration are not baseline version 1.0 requirements.
 

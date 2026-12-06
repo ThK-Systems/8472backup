@@ -26,13 +26,14 @@ import pyfuse3  # type: ignore[import-not-found, unused-ignore]
 import pyfuse3.asyncio  # type: ignore[import-not-found, unused-ignore]
 
 from p8472backup.archive.datacontent import DataContent
-from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_config_dir
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ReadSession
+from p8472backup.client.file_metadata import archive_integer, archive_permissions, decode_xattrs, device_number
 from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_object_batch, decode_snapshot_object, metadata_path, small_file_chunk
 from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.log import Log
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from p8472backup.client.encryption import ArchiveContent
 
 type _Snapshot = tuple[UUID, UUID]
+type _MountLink = tuple[_Snapshot, str, str, tuple[ObjectId, ...], int | None]
 
 _RECORD_LIMIT = HEADER_SIZE + MAX_OBJECT_BODY_SIZE
 _CACHE_LIMIT = 16 * 1024**2
@@ -83,6 +85,8 @@ class _Inode:
     chunk_ends: array[int] = field(default_factory=lambda: array("Q"))
     listed_chunks: tuple[tuple[ObjectId, int], ...] = ()
     last_small_read: int | None = None
+    hardlink: _MountLink | None = None
+    aliases: list[tuple[_Inode, bytes]] | None = None
 
 
 def _mount_tree(data: bytes, *, name: str | None, snapshot_id: UUID | None) -> _Entry:
@@ -171,30 +175,35 @@ def _attributes(inode: int, entry: _Entry) -> pyfuse3.EntryAttributes:
         return attributes
 
     metadata = entry.metadata.metadata
-    mode, mtime = metadata.get("mode"), metadata.get("mtime_ns")
-    uid, gid = metadata.get("uid", attributes.st_uid), metadata.get("gid", attributes.st_gid)
-    if not isinstance(mode, str) or type(mtime) is not int or type(uid) is not int or type(gid) is not int or not (0 <= uid < 2**32 and 0 <= gid < 2**32):
-        raise ValueError("Invalid archived file attributes")
+    mtime = archive_integer(metadata, "mtime_ns")
+    uid = archive_integer(metadata, "uid", default=attributes.st_uid)
+    gid = archive_integer(metadata, "gid", default=attributes.st_gid)
+    nlink = archive_integer(metadata, "nlink", default=1)
+    if not (0 <= uid < 0xFFFFFFFF and 0 <= gid < 0xFFFFFFFF and 0 < nlink < 2**32):
+        raise ValueError("Invalid archived owner or link count")
+    kind = ENTRY_MODES[str(metadata["type"])]
     size = 0
-    match metadata["type"]:
-        case "directory":
-            kind = stat.S_IFDIR
-        case "file":
-            kind = stat.S_IFREG
-            stored_size = metadata.get("size")
-            if type(stored_size) is not int or not 0 <= stored_size < 2**63 or bool(entry.metadata.chunk_ids) != (stored_size > 0):
-                raise ValueError("Invalid archived file size or chunk list")
-            size = stored_size
-        case "symlink":
-            kind = stat.S_IFLNK
-            size = len(_symlink_target(entry.metadata))
-        case _:
-            raise ValueError("Invalid archived entry type")
-    attributes.st_mode = kind | (int(mode, 8) & 0o777)
+    if kind == stat.S_IFREG:
+        size = archive_integer(metadata, "size")
+        if not 0 <= size < 2**63 or bool(entry.metadata.chunk_ids) != (size > 0):
+            raise ValueError("Invalid archived file size or chunk list")
+    elif kind == stat.S_IFLNK:
+        size = len(_symlink_target(entry.metadata))
+    elif kind in (stat.S_IFBLK, stat.S_IFCHR):
+        attributes.st_rdev = device_number(metadata)
+    attributes.st_mode = kind | archive_permissions(metadata)
     attributes.st_uid, attributes.st_gid = uid, gid
-    attributes.st_mtime_ns = attributes.st_atime_ns = attributes.st_ctime_ns = mtime
+    attributes.st_nlink = nlink
+    attributes.st_mtime_ns = mtime
+    attributes.st_atime_ns = archive_integer(metadata, "atime_ns", default=mtime)
+    attributes.st_ctime_ns = archive_integer(metadata, "ctime_ns", default=mtime)
+    if "btime_ns" in metadata and hasattr(attributes, "st_birthtime_ns"):
+        attributes.st_birthtime_ns = archive_integer(metadata, "btime_ns")
     attributes.st_size = size
-    attributes.st_blocks = (size + 511) // 512
+    blocks = archive_integer(metadata, "blocks", default=(size + 511) // 512)
+    if not 0 <= blocks < 2**63:
+        raise ValueError("Invalid archived block count")
+    attributes.st_blocks = blocks
     return attributes
 
 
@@ -224,6 +233,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._next_inode = count(pyfuse3.ROOT_INODE + 1)
         self.root = _Inode(pyfuse3.ROOT_INODE, b"", None, tree, _attributes(pyfuse3.ROOT_INODE, tree), tree.snapshot, references=1)
         self._inodes = {self.root.number: self.root}
+        self._hardlinks: dict[_MountLink, _Inode] = {}
 
     def init(self) -> None:
         """Report readiness after processing the kernel's FUSE initialization."""
@@ -312,6 +322,8 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         if tree.metadata is not None and tree.metadata.metadata["type"] != "directory":
             raise ValueError("The archived filesystem root must be a directory")
         node.entry = tree
+        if tree.metadata is not None:
+            node.attributes = _attributes(node.number, tree)
 
     def _inode(self, number: int) -> _Inode:
         """Resolve a live kernel inode."""
@@ -339,12 +351,29 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         entry = await self._child_entry(parent.entry, parent.scope, name, prefetched)
         if entry is None:
             raise pyfuse3.FUSEError(errno.ENOENT)
+        scope = entry.snapshot or parent.scope
+        hardlink = None
+        if entry.metadata is not None and (identity := entry.metadata.metadata.get("hardlink")) is not None:
+            kind = str(entry.metadata.metadata["type"])
+            if not isinstance(identity, str) or not identity or scope is None or kind == "directory":
+                raise ValueError("Invalid archived hardlink")
+            # A rewritten relative symlink depends on the directory that contains it.
+            hardlink = (scope, identity, kind, entry.metadata.chunk_ids, parent.number if kind == "symlink" else None)
+            if (linked := self._hardlinks.get(hardlink)) is not None:
+                parent.children[name] = linked
+                parent.references += 1
+                if linked.aliases is None:
+                    linked.aliases = []
+                linked.aliases.append((parent, name))
+                return linked
         number = next(self._next_inode)
         attributes = _attributes(number, entry)
         if entry.children and not stat.S_ISDIR(attributes.st_mode):
             raise ValueError("An archived source root has a non-directory ancestor")
-        child = _Inode(number, name, parent, entry, attributes, entry.snapshot or parent.scope)
+        child = _Inode(number, name, parent, entry, attributes, scope, hardlink=hardlink)
         self._inodes[number] = parent.children[name] = child
+        if hardlink is not None:
+            self._hardlinks[hardlink] = child
         parent.references += 1
         return child
 
@@ -355,6 +384,12 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             parent = node.parent
             del self._inodes[node.number]
             del parent.children[node.name]
+            if node.hardlink is not None:
+                del self._hardlinks[node.hardlink]
+            if node.aliases is not None:
+                for alias_parent, name in node.aliases:
+                    del alias_parent.children[name]
+                    self._drop_reference(alias_parent, 1)
             parent.references -= 1
             node = parent
 
@@ -383,6 +418,21 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
     async def getattr(self, inode: int, ctx: pyfuse3.RequestContext) -> pyfuse3.EntryAttributes:  # noqa: ARG002
         """Return the attributes associated with this inode."""
         return self._inode(inode).attributes
+
+    async def listxattr(self, inode: int, ctx: pyfuse3.RequestContext) -> Sequence[bytes]:  # noqa: ARG002
+        """List the archived xattrs, including POSIX ACLs."""
+        entry = self._inode(inode).entry.metadata
+        with _filesystem_errors():
+            return list(decode_xattrs(entry.metadata)) if entry is not None else []
+
+    async def getxattr(self, inode: int, name: bytes, ctx: pyfuse3.RequestContext) -> bytes:  # noqa: ARG002
+        """Read an extended attribute from the already loaded entry."""
+        entry = self._inode(inode).entry.metadata
+        with _filesystem_errors():
+            attributes = decode_xattrs(entry.metadata) if entry is not None else {}
+        if name not in attributes:
+            raise pyfuse3.FUSEError(errno.ENODATA)
+        return attributes[name]
 
     async def opendir(self, inode: int, ctx: pyfuse3.RequestContext) -> int:  # noqa: ARG002
         """Keep an open directory alive until released by the kernel."""

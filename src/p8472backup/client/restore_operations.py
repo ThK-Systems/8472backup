@@ -5,24 +5,28 @@ from __future__ import annotations
 import os
 from base64 import b64decode
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable, Iterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Generator, Iterable, Iterator
 from contextlib import aclosing, contextmanager, suppress
+from dataclasses import dataclass, field
+from errno import ENODATA, EOPNOTSUPP
 from itertools import batched, islice
 from json import dumps
 from pathlib import Path, PurePosixPath
-from stat import S_IMODE, S_ISDIR
+from stat import S_IMODE, S_ISDIR, S_ISGID, S_ISUID
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
 from p8472backup.archive.datacontent import DataContent
-from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_config_dir
 from p8472backup.client.connection import ClientConnection
+from p8472backup.client.file_metadata import ARCHIVED_FLAGS, RESTRICTIVE_FLAGS, archive_integer, archive_permissions, decode_holes, decode_xattrs, device_number, set_flags
 from p8472backup.client.state import locked_client_state
+from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_DATA_BATCH_BYTES, MAX_DATA_BATCH_IDS, MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
 
 
@@ -36,18 +40,37 @@ _READ_AHEAD_HEADROOM = 1024**2
 _DATA_BATCH_HEADROOM = _READ_AHEAD_HEADROOM + MAX_DATA_BATCH_BYTES
 _SMALL_FILE_BYTES = MAX_DATA_BATCH_BYTES // MAX_DATA_BATCH_IDS
 
-
-async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
-    """Recreate one archived path under the current directory."""
-    await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
+type _LinkKey = tuple[str, str, tuple[ObjectId, ...]]
 
 
-async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
-    """Recreate all archived source roots under the current directory."""
-    await _restore_snapshot(Action.RESTORE, server=server, name=name, snapshot_id=snapshot_id, force=force, path=None)
+@dataclass
+class _RestoredMetadata:
+    """Track incomplete metadata, restored hardlinks and flags that prevent renames."""
+
+    failed: bool = False
+    links: dict[_LinkKey, tuple[PurePosixPath, os.stat_result]] = field(default_factory=dict[_LinkKey, tuple[PurePosixPath, os.stat_result]])
+    staged_links: dict[_LinkKey, Path] = field(default_factory=dict[_LinkKey, Path])
+    flags: list[tuple[PurePosixPath, os.stat_result, int]] = field(default_factory=list[tuple[PurePosixPath, os.stat_result, int]])
+    merged_dirs: set[PurePosixPath] = field(default_factory=set[PurePosixPath])
+
+    def report(self, path: PurePosixPath, attribute: str, error: OSError | OverflowError) -> None:
+        """Report a filesystem metadata error and continue the restore."""
+        reason = error.strerror if isinstance(error, OSError) else None
+        Log.warning("Could not restore %s for %r: %s", attribute, str(path.relative_to("/")), reason or str(error))
+        self.failed = True
 
 
-async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> None:
+async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
+    """Recreate one path under the current directory and report its completeness."""
+    return await _restore_snapshot(Action.RECOVER, server=server, name=name, snapshot_id=snapshot_id, force=force, path=archive_path(path))
+
+
+async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> bool:
+    """Recreate the archived source roots and report their completeness."""
+    return await _restore_snapshot(Action.RESTORE, server=server, name=name, snapshot_id=snapshot_id, force=force, path=None)
+
+
+async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> bool:
     """Select and unlock a snapshot, then verify and install the requested entries."""
     from p8472backup.client.encryption import ReadSession
 
@@ -150,16 +173,25 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
 
             existing = None if overwrite or path is not None else next((target for target, _ in entries if _destination_exists(target)), None)
             if existing is None:
+                metadata = _RestoredMetadata()
                 for index, (target, entry) in enumerate(entries, start=1):
                     with _destination_parent(target, create=True) as parent, TemporaryDirectory(dir=f"/proc/self/fd/{parent}", prefix=".8472backup-recover-") as directory:
+                        try:
+                            os.removexattr(directory, "system.posix_acl_default")
+                        except OSError as error:
+                            if error.errno not in (ENODATA, EOPNOTSUPP):
+                                metadata.report(target, "inherited ACL", error)
                         staged = Path(directory) / "entry"
-                        await _write_entry(entry, staged, read_metadata, read_ahead, read_small_files if headroom >= _DATA_BATCH_HEADROOM else None)
+                        created = await _write_entry(entry, staged, target, metadata, read_metadata, read_ahead, read_small_files if headroom >= _DATA_BATCH_HEADROOM else None)
                         if index == len(entries):
                             await connection.finish(action)
-                        _publish_entry(staged, parent, target.name or ".", overwrite=overwrite)
+                        if created:
+                            _publish_entry(staged, parent, target, metadata.merged_dirs, overwrite=overwrite)
+                        metadata.staged_links.clear()
                 if not entries:
                     await connection.finish(action)
-                return
+                _apply_restrictive_flags(metadata)
+                return not metadata.failed
 
             # Release the server's repository lock while waiting for confirmation.
             await connection.finish(action)
@@ -271,7 +303,7 @@ def _confirm_overwrite(path: PurePosixPath, *, all_roots: bool = False) -> None:
 
 
 @contextmanager
-def _destination_parent(path: PurePosixPath, *, create: bool) -> Iterator[int]:
+def _destination_parent(path: PurePosixPath, *, create: bool) -> Generator[int]:
     """Open or create parent directories relative to cwd without following symlinks."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(".", flags)
@@ -288,8 +320,9 @@ def _destination_parent(path: PurePosixPath, *, create: bool) -> Iterator[int]:
         os.close(fd)
 
 
-def _publish_entry(staged: Path, parent: int, name: str, *, overwrite: bool) -> None:
+def _publish_entry(staged: Path, parent: int, target: PurePosixPath, merged_dirs: set[PurePosixPath], *, overwrite: bool) -> None:
     """Install verified files and merge existing directories without following links."""
+    name = target.name or "."
     mode = staged.lstat().st_mode
     if not S_ISDIR(mode):
         if overwrite:
@@ -303,11 +336,12 @@ def _publish_entry(staged: Path, parent: int, name: str, *, overwrite: bool) -> 
     except FileExistsError:
         if not overwrite:
             raise
+        merged_dirs.add(target)
         directory = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             staged.chmod(S_IMODE(mode) | 0o700)
             for entry in staged.iterdir():
-                _publish_entry(entry, directory, entry.name, overwrite=True)
+                _publish_entry(entry, directory, target / entry.name, merged_dirs, overwrite=True)
         finally:
             os.close(directory)
     else:
@@ -318,24 +352,146 @@ def _publish_entry(staged: Path, parent: int, name: str, *, overwrite: bool) -> 
             raise
 
 
+def _link_existing(path: Path, key: _LinkKey, metadata: _RestoredMetadata) -> None:
+    """Link to the same restored inode, including when it was in another source root."""
+    target, expected = metadata.links[key]
+    if (staged := metadata.staged_links.get(key)) is not None:
+        os.link(staged, path, follow_symlinks=False)
+    else:
+        with _destination_parent(target, create=False) as parent:
+            if not os.path.samestat(expected, os.stat(target.name, dir_fd=parent, follow_symlinks=False)):
+                raise OSError("Previously restored link target changed")
+            os.link(target.name, path, src_dir_fd=parent, follow_symlinks=False)
+    if not os.path.samestat(expected, path.lstat()):
+        path.unlink()
+        raise OSError("Previously restored link target changed")
+
+
+def _apply_attributes(entry: MetaContent, path: Path, target: PurePosixPath, metadata: _RestoredMetadata, flags: int) -> None:
+    """Apply the archived owner, permissions, extended attributes and times."""
+    archived = entry.metadata
+    info = path.lstat()
+    uid = archive_integer(archived, "uid", default=info.st_uid)
+    gid = archive_integer(archived, "gid", default=info.st_gid)
+    if not (0 <= uid < 0xFFFFFFFF and 0 <= gid < 0xFFFFFFFF):
+        raise ValueError("Invalid archived owner")
+    mode = archive_permissions(archived)
+    mtime = archive_integer(archived, "mtime_ns")
+    atime = archive_integer(archived, "atime_ns", default=info.st_atime_ns)
+    attributes = decode_xattrs(archived)
+    owner_ok = True
+    if (uid, gid) != (info.st_uid, info.st_gid):
+        try:
+            os.chown(path, uid, gid, follow_symlinks=False)
+        except OSError as error:
+            metadata.report(target, f"UID/GID {uid}/{gid}", error)
+            owner_ok = False
+    if archived["type"] != "symlink":
+        if not owner_ok and mode & (S_ISUID | S_ISGID):
+            metadata.report(target, "set-ID mode bits", OSError("Archived owner could not be set"))
+            mode &= ~(S_ISUID | S_ISGID)
+        try:
+            path.chmod(mode)
+            if mode & 0o7000 and S_IMODE(path.lstat().st_mode) != mode:
+                raise OSError("Filesystem did not retain the requested mode")
+        except OSError as error:
+            metadata.report(target, "mode", error)
+    for name, value in attributes.items():
+        try:
+            if name == b"security.capability" and not owner_ok:
+                raise OSError("Archived owner could not be set")
+            os.setxattr(path, name, value, follow_symlinks=False)
+        except OSError as error:
+            metadata.report(target, repr(os.fsdecode(name)), error)
+    try:
+        os.utime(path, ns=(atime, mtime), follow_symlinks=False)
+    except (OSError, OverflowError) as error:
+        metadata.report(target, "atime/mtime", error)
+    if flags & RESTRICTIVE_FLAGS:
+        metadata.flags.append((target, info, flags))
+
+
+def _apply_restrictive_flags(metadata: _RestoredMetadata) -> None:
+    """Set immutable and append-only after publishing all entries and hardlinks."""
+    for target, expected, flags in metadata.flags:
+        if target in metadata.merged_dirs:
+            continue
+        try:
+            with _destination_parent(target, create=False) as parent:
+                inode = os.open(target.name or ".", os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+                try:
+                    if not os.path.samestat(expected, os.fstat(inode)):
+                        raise OSError("Restored file changed before its flags could be set")
+                    fd = os.open(f"/proc/self/fd/{inode}", os.O_RDONLY | os.O_NONBLOCK)
+                    try:
+                        set_flags(fd, flags, RESTRICTIVE_FLAGS)
+                    finally:
+                        os.close(fd)
+                finally:
+                    os.close(inode)
+        except OSError as error:
+            metadata.report(target, "immutable/append-only flags", error)
+
+
+def _write_sparse_chunk(output: BinaryIO, data: bytes, offset: int, holes: deque[tuple[int, int]]) -> None:
+    """Write logical data while skipping ranges recorded as holes."""
+    end = offset + len(data)
+    cursor = offset
+    with memoryview(data) as chunk:
+        while holes and holes[0][0] < end:
+            start, stop = holes[0]
+            start = max(start, cursor)
+            hole_end = min(stop, end)
+            if data.count(0, start - offset, hole_end - offset) != hole_end - start:
+                raise ValueError("Nonzero archived file data in a sparse hole")
+            output.write(chunk[cursor - offset : start - offset])
+            output.seek(hole_end)
+            cursor = hole_end
+            if stop > end:
+                break
+            holes.popleft()
+        output.write(chunk[cursor - offset :])
+
+
 async def _write_entry(
     entry: MetaContent,
     path: Path,
+    target: PurePosixPath,
+    metadata: _RestoredMetadata,
     read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]],
     read_ahead: Callable[[Iterable[tuple[ObjectId, int]]], AsyncGenerator[ArchiveContent]],
     read_small_files: Callable[[tuple[ObjectId, ...]], AsyncGenerator[DataContent]] | None,
     *,
     prefetched: DataContent | None = None,
-) -> None:
+) -> bool:
     """Stage one entry and stream its children or data chunks."""
-    entry_type = entry.metadata["type"]
-    mode = entry.metadata.get("mode")
-    mtime_ns = entry.metadata.get("mtime_ns")
-    if not isinstance(mode, str) or type(mtime_ns) is not int:
-        raise ValueError("Invalid archived file permissions or modification time")
-    permissions = int(mode, 8) & 0o777
+    entry_type = str(entry.metadata["type"])
+    flags = archive_integer(entry.metadata, "flags", default=0)
+    if flags & ~ARCHIVED_FLAGS or (flags and entry_type not in ("directory", "file")):
+        raise ValueError("Invalid archived filesystem flags")
+    link_key = None
+    if (link := entry.metadata.get("hardlink")) is not None:
+        if not isinstance(link, str) or not link or entry_type == "directory":
+            raise ValueError("Invalid archived hardlink")
+        link_key = (link, entry_type, entry.chunk_ids)
+        if link_key in metadata.links:
+            try:
+                _link_existing(path, link_key, metadata)
+            except OSError as error:
+                metadata.report(target, "hardlink", error)
+            else:
+                return True
     if entry_type == "directory":
         path.mkdir(mode=0o700)
+        if "flags" in entry.metadata:
+            try:
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    set_flags(fd, flags, ARCHIVED_FLAGS & ~RESTRICTIVE_FLAGS)
+                finally:
+                    os.close(fd)
+            except OSError as error:
+                metadata.report(target, "filesystem flags", error)
         small_files: list[tuple[Path, MetaContent, ObjectId]] = []
 
         async def write_small_group() -> None:
@@ -345,7 +501,7 @@ async def _write_entry(
             ids = tuple(object_id for _, _, object_id in small_files)
             async with aclosing(read_small_files(ids)) as chunks:
                 for child_path, child, _ in small_files:
-                    await _write_entry(child, child_path, read_metadata, read_ahead, read_small_files, prefetched=await anext(chunks))
+                    await _write_entry(child, child_path, target / child_path.name, metadata, read_metadata, read_ahead, read_small_files, prefetched=await anext(chunks))
             small_files.clear()
 
         async with aclosing(read_metadata(entry.children.values())) as children:
@@ -359,27 +515,51 @@ async def _write_entry(
                         await write_small_group()
                 else:
                     await write_small_group()
-                    await _write_entry(child, child_path, read_metadata, read_ahead, read_small_files)
+                    await _write_entry(child, child_path, target / child_path.name, metadata, read_metadata, read_ahead, read_small_files)
             await write_small_group()
     elif entry_type == "symlink":
         path.symlink_to(metadata_path(entry, "target_b64"))
-    else:
-        size = entry.metadata.get("size")
-        if type(size) is not int or size < 0:
+    elif entry_type == "file":
+        size = archive_integer(entry.metadata, "size")
+        if not 0 <= size < 2**63 or bool(entry.chunk_ids) != (size > 0):
             raise ValueError("Invalid archived file size")
+        holes = deque(decode_holes(entry.metadata, size))
+        sparse = bool(holes)
         references = ((object_id, TYPE_DATA) for object_id in entry.chunk_ids)
         written = 0
         async with aclosing(read_ahead(references)) as objects:
             with path.open("xb") as output:
+                if "flags" in entry.metadata:
+                    try:
+                        set_flags(output.fileno(), flags, ARCHIVED_FLAGS & ~RESTRICTIVE_FLAGS)
+                    except OSError as error:
+                        metadata.report(target, "filesystem flags", error)
                 for _ in entry.chunk_ids:
                     chunk = prefetched if prefetched is not None else cast("DataContent", await anext(objects))
-                    written += len(chunk.data)
-                    if written > size:
+                    end = written + len(chunk.data)
+                    if end > size:
                         raise ValueError("Recovered chunks exceed the archived file size")
-                    output.write(chunk.data)
+                    if holes and holes[0][0] < end:
+                        _write_sparse_chunk(output, chunk.data, written, holes)
+                    else:
+                        output.write(chunk.data)
+                    written = end
                     del chunk
+                if sparse:
+                    output.truncate(size)
             if written != size:
                 raise ValueError("Recovered chunks do not match the archived file size")
-    if entry_type != "symlink":
-        path.chmod(permissions)
-    os.utime(path, ns=(path.lstat().st_atime_ns, mtime_ns), follow_symlinks=False)
+    else:
+        try:
+            if entry_type == "fifo":
+                os.mkfifo(path, 0o600)
+            else:
+                os.mknod(path, ENTRY_MODES[entry_type] | 0o600, device_number(entry.metadata))
+        except OSError as error:
+            metadata.report(target, entry_type, error)
+            return False
+    _apply_attributes(entry, path, target, metadata, flags)
+    if link_key is not None:
+        metadata.links[link_key] = target, path.lstat()
+        metadata.staged_links[link_key] = path
+    return True

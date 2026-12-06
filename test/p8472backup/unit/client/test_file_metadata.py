@@ -1,0 +1,148 @@
+import asyncio
+import os
+import stat
+from base64 import b64encode
+from collections.abc import AsyncGenerator, Iterable
+from pathlib import Path, PurePosixPath
+from struct import pack
+from unittest.mock import Mock
+
+import pytest
+
+from p8472backup.archive.metacontent import MetaContent
+from p8472backup.archive.objects import ObjectId, ObjectIdHash
+from p8472backup.client.backup_operations import BackupOperations
+from p8472backup.client.config import load_backup_set
+from p8472backup.client.encryption import ArchiveContent
+from p8472backup.client.file_metadata import read_flags, read_holes, set_flags
+from p8472backup.client.restore_operations import _apply_attributes, _RestoredMetadata, _write_entry
+
+
+def test_snapshot_metadata_restores_directory_and_inode_attributes(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir(mode=0o750)
+    original = source / "file"
+    with original.open("wb") as output:
+        output.write(b"start")
+        output.seek(4 * 1024**2)
+        output.write(b"end")
+    os.link(original, source / "alias")
+    os.mkfifo(source / "pipe", 0o640)
+    (source / "symlink").symlink_to("file")
+    os.setxattr(original, "user.binary", b"a\0\xff")
+    acl = pack("<I", 2) + b"".join(pack("<HHI", *entry) for entry in ((1, 6, 0xFFFFFFFF), (2, 4, os.getuid()), (4, 4, 0xFFFFFFFF), (16, 4, 0xFFFFFFFF), (32, 0, 0xFFFFFFFF)))
+    os.setxattr(original, "system.posix_acl_access", acl)
+    original.chmod(0o1640)
+    times = (1_740_000_000_123_456_789, 1_700_000_000_987_654_321)
+    os.utime(original, ns=times)
+    os.utime(source, ns=times)
+    before = original.stat()
+    with original.open("rb") as stream:
+        holes = read_holes(stream.fileno(), before.st_size)
+        original_flags = read_flags(stream.fileno())
+        if original_flags is not None:
+            set_flags(stream.fileno(), original_flags | 0x40, 0x40)
+    # Set the expected access time after probing the open source.
+    os.utime(original, ns=times)
+    before = original.stat()
+    config = tmp_path / "test.toml"
+    config.write_text('[common]\npaths = ["source"]\n')
+    objects = {
+        identity[1]: MetaContent.from_plaintext(content.to_plaintext()) if isinstance(content, MetaContent) else content
+        for identity, content, _ in BackupOperations._iter_snapshot_contents(config, load_backup_set(config), bytes(32), ObjectIdHash.SHA256)
+    }
+    root = next(content for content in objects.values() if isinstance(content, MetaContent) and content.metadata["type"] == "directory")
+    archived = objects[root.children[b"file"]]
+    assert isinstance(archived, MetaContent)
+    assert archived.metadata["ctime_ns"] == before.st_ctime_ns
+    assert archived.metadata["atime_ns"] == before.st_atime_ns
+    assert archived.metadata.get("holes", []) == holes
+    assert original.stat().st_ctime_ns == before.st_ctime_ns
+    assert original.stat().st_mtime_ns == before.st_mtime_ns
+
+    async def read_metadata(ids: Iterable[ObjectId]) -> AsyncGenerator[MetaContent]:
+        for object_id in ids:
+            content = objects[object_id]
+            assert isinstance(content, MetaContent)
+            yield content
+
+    async def read_data(references: Iterable[tuple[ObjectId, int]]) -> AsyncGenerator[ArchiveContent]:
+        for object_id, _ in references:
+            yield objects[object_id]
+
+    destination = tmp_path / "destination"
+    status = _RestoredMetadata()
+    assert asyncio.run(_write_entry(root, destination, PurePosixPath("/destination"), status, read_metadata, read_data, None))
+    assert not status.failed
+    restored = destination / "file"
+    info = restored.stat()
+    assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (before.st_uid, before.st_gid, 0o1640)
+    assert (info.st_atime_ns, info.st_mtime_ns) == times
+    assert (destination.stat().st_atime_ns, destination.stat().st_mtime_ns) == times
+    assert (destination / "alias").stat().st_ino == info.st_ino
+    assert stat.S_ISFIFO((destination / "pipe").stat().st_mode)
+    assert os.readlink(destination / "symlink") == "file"
+    assert os.getxattr(restored, "user.binary") == b"a\0\xff"
+    assert os.getxattr(restored, "system.posix_acl_access") == acl
+    assert restored.read_bytes() == b"start" + bytes(4 * 1024**2 - 5) + b"end"
+    with restored.open("rb") as stream:
+        assert read_holes(stream.fileno(), info.st_size) == holes
+        if original_flags is not None:
+            assert read_flags(stream.fileno()) == original_flags | 0x40
+
+
+@pytest.mark.parametrize(("entry_type", "kind", "major", "minor"), (("character-device", stat.S_IFCHR, 1, 3), ("block-device", stat.S_IFBLK, 8, 0)))
+def test_device_node_creation_uses_archived_device_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_type: str, kind: int, major: int, minor: int) -> None:
+    path = tmp_path / "device"
+    target = PurePosixPath("/device")
+    entry = MetaContent({"type": entry_type, "mode": "0600", "mtime_ns": 10, "major": major, "minor": minor})
+    state = _RestoredMetadata()
+
+    def denied(node: Path, mode: int, device: int) -> None:
+        assert (node, mode, os.major(device), os.minor(device)) == (path, kind | 0o600, major, minor)
+        raise PermissionError("test device creation denied")
+
+    monkeypatch.setattr(os, "mknod", denied)
+    read = Mock(side_effect=AssertionError("A device node has no archive data to read"))
+    assert not asyncio.run(_write_entry(entry, path, target, state, read, read, None))
+    assert state.failed
+    assert not path.exists()
+
+
+def test_device_node_backup_uses_only_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    node = Path("/dev/null")
+    info = node.stat()
+    if not stat.S_ISCHR(info.st_mode):
+        pytest.skip("/dev/null is not a character device")
+    config = tmp_path / "test.toml"
+    config.write_text('[common]\npaths = ["/dev/null"]\n')
+    monkeypatch.setattr(os, "open", Mock(side_effect=AssertionError("A device node must never be opened")))
+    _, meta, _ = next(BackupOperations._iter_snapshot_contents(config, load_backup_set(config), bytes(32), ObjectIdHash.SHA256))
+    assert isinstance(meta, MetaContent)
+    assert meta.metadata["type"] == "character-device"
+    assert (meta.metadata["major"], meta.metadata["minor"]) == (os.major(info.st_rdev), os.minor(info.st_rdev))
+    assert meta.chunk_ids == ()
+
+
+def test_restore_never_applies_elevated_bits_for_the_wrong_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "program"
+    path.touch()
+    os.setxattr(path, "user.note", b"before")
+    entry = MetaContent(
+        {
+            "type": "file",
+            "mode": "6750",
+            "uid": os.getuid() + 1,
+            "mtime_ns": 10,
+            "xattrs": {b64encode(b"security.capability").decode(): "AA==", b64encode(b"user.note").decode(): b64encode(b"after").decode()},
+        }
+    )
+    metadata = _RestoredMetadata()
+    monkeypatch.setattr(os, "chown", Mock(side_effect=PermissionError("test owner change denied")))
+    setxattr = Mock(wraps=os.setxattr)
+    monkeypatch.setattr(os, "setxattr", setxattr)
+    _apply_attributes(entry, path, PurePosixPath("/program"), metadata, 0)
+    assert metadata.failed
+    assert stat.S_IMODE(path.stat().st_mode) == 0o750
+    assert os.getxattr(path, "user.note") == b"after"
+    setxattr.assert_called_once_with(path, b"user.note", b"after", follow_symlinks=False)

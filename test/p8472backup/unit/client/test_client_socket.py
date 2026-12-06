@@ -41,6 +41,7 @@ from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import decode_metadata_batch, decode_object_batch
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
+from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
@@ -997,6 +998,67 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("operation", ("recover", "restore"))
+def test_restore_commands_continue_after_metadata_failure(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], operation: str) -> None:
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
+        monkeypatch.setenv(name, version_environment[name])
+    state_directory = Path(version_environment["TEST_STATE_ROOT"])
+    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    (state_path,) = state_directory.glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    key = bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    source = tmp_path / "source"
+    source.mkdir()
+    blocked = source / "blocked"
+    blocked.write_bytes(b"first")
+    (source / "other").write_bytes(b"second")
+    alias = tmp_path / "alias"
+    os.link(blocked, alias)
+    os.setxattr(blocked, "user.denied", b"archive")
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config.write_text('[common]\npaths = ["../source", "../alias"]\n')
+    facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+
+    setxattr = os.setxattr
+
+    def reject_one_attribute(path: Any, name: str | bytes, value: bytes, *, follow_symlinks: bool = True) -> None:
+        if name == b"user.denied":
+            raise PermissionError(errno.EPERM, "injected attribute failure")
+        setxattr(path, name, value, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(os, "setxattr", reject_one_attribute)
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.restore.metadata"))
+    output = tmp_path / "output"
+    output.mkdir()
+    monkeypatch.chdir(output)
+    arguments = ["recover", str(source)] if operation == "recover" else ["restore"]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with pytest.raises(SystemExit) as failure:
+                await asyncio.to_thread(client_main.main, arguments)
+            assert failure.value.code == 1
+
+    asyncio.run(check())
+    stdout, stderr = capfd.readouterr()
+    assert not stdout
+    assert "user.denied" in stderr and str(blocked.relative_to("/")) in stderr and "injected attribute failure" in stderr
+    installed = output / source.relative_to("/")
+    assert (installed / "blocked").read_bytes() == b"first"
+    assert (installed / "other").read_bytes() == b"second"
+    if operation == "restore":
+        assert (output / alias.relative_to("/")).stat().st_ino == (installed / "blocked").stat().st_ino
+
+
 def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     clock = Mock(spec=TrustedTime)
@@ -1110,6 +1172,10 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     report = docs / "report"
     contents = b"a" * (8 * 1024**2) + b"b" * (1024**2)
     report.write_bytes(contents)
+    os.link(report, docs / "hardlink")
+    os.setxattr(report, "user.mime_type", b"application/octet-stream")
+    os.utime(report, ns=(1_740_000_000_123_456_789, 1_700_000_000_987_654_321))
+    archived_stat = report.stat()
     (docs / "symlink").symlink_to(report.name)
     (docs / "absolute").symlink_to(report)
     (docs / "pivot").symlink_to(tmp_path)
@@ -1170,7 +1236,7 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         folder = await browse(operations, tuple(map(os.fsencode, docs.parts[1:])), old_inode)
         files: list[bytes] = []
         await operations.readdir(folder, 0, files)
-        assert set(files) == {b"report", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
+        assert set(files) == {b"report", b"hardlink", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
         small_inode = await browse(operations, (b"small",), folder)
         read_records = unix_socket._read_object_records
         batch_rejected = False
@@ -1208,6 +1274,21 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             link = await browse(operations, (name,), folder)
             assert await operations.readlink(link, None) == from_root + target
         old_file = await browse(operations, (b"report",), folder)
+        assert await browse(operations, (b"hardlink",), folder) == old_file
+        attributes = await operations.getattr(old_file, None)
+        assert (attributes.st_nlink, attributes.st_atime_ns, attributes.st_mtime_ns, attributes.st_ctime_ns) == (
+            2,
+            archived_stat.st_atime_ns,
+            archived_stat.st_mtime_ns,
+            archived_stat.st_ctime_ns,
+        )
+        with patch.object(operations, "_request", wraps=operations._request) as reads:
+            assert b"user.mime_type" in await operations.listxattr(old_file, None)
+            assert await operations.getxattr(old_file, b"user.mime_type", None) == b"application/octet-stream"
+            with pytest.raises(FuseError) as absent:
+                await operations.getxattr(old_file, b"user.missing", None)
+            assert absent.value.errno == errno.ENODATA
+            reads.assert_not_called()
         info = await operations.open(old_file, os.O_RDONLY, None)
         offset = 8 * 1024**2 - 3
         assert await operations.read(info.fh, offset, 6) == b"aaabbb"
