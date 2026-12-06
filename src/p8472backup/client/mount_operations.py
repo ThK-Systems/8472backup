@@ -85,10 +85,9 @@ class _Inode:
     last_small_read: int | None = None
 
 
-def _mount_tree(data: bytes, *, name: str | None, sets: list[str] | None, snapshot_id: UUID | None) -> _Entry:
+def _mount_tree(data: bytes, *, name: str | None, snapshot_id: UUID | None) -> _Entry:
     """Build the set and snapshot directories from the server's published listing."""
-    names = {name} if name is not None else {item.strip() for selection in sets or () for item in selection.split(",")}
-    if "" in names:
+    if name == "":
         raise ValueError("Empty backup set name")
 
     listing: object = loads(data)
@@ -123,11 +122,11 @@ def _mount_tree(data: bytes, *, name: str | None, sets: list[str] | None, snapsh
             seen_snapshots.add(published_id)
             entry = _Entry(snapshot=(set_id, published_id))
             entries[str(published_id).encode("ascii")] = entry
-            if published_id == snapshot_id and (not names or set_name in names):
+            if published_id == snapshot_id and (name is None or set_name == name):
                 chosen = entry
-        if snapshot_id is not None or (names and set_name not in names):
+        if snapshot_id is not None or (name is not None and set_name != name):
             continue
-        if len(names) == 1:
+        if name is not None:
             root.children = entries
             continue
         component = os.fsencode(set_name)
@@ -135,8 +134,8 @@ def _mount_tree(data: bytes, *, name: str | None, sets: list[str] | None, snapsh
             raise ValueError(f"Set name cannot be a directory entry: {set_name!r}. Select it with --set.")
         root.children[component] = _Entry(children=entries)
 
-    if missing := names - seen_names:
-        raise ValueError(f"Unknown backup sets: {', '.join(sorted(missing))}")
+    if name is not None and name not in seen_names:
+        raise ValueError(f"Unknown backup set: {name}")
     if snapshot_id is None:
         return root
     if chosen is None:
@@ -599,9 +598,9 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._drop_reference(self._inode(fh), 1)
 
 
-def run_mount(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None, foreground: bool) -> None:
+def run_mount(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, foreground: bool) -> None:
     """Run the mount directly or wait for a detached mount to become ready."""
-    mount = partial(mount_snapshots, mountpoint, server=server, name=name, sets=sets, snapshot_id=snapshot_id)
+    mount = partial(mount_snapshots, mountpoint, server=server, name=name, snapshot_id=snapshot_id)
     if foreground:
         asyncio.run(mount())
         return
@@ -706,7 +705,7 @@ def _wait_for_mount(pid: int, ready: int, diagnostics: int) -> None:
     raise OSError("Mount process exited before FUSE was ready")
 
 
-async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, sets: list[str] | None, snapshot_id: UUID | None, on_ready: Callable[[], None] | None = None) -> None:
+async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, on_ready: Callable[[], None] | None = None) -> None:
     """Serve the read-only FUSE mount until unmounted."""
     mountpoint = mountpoint.resolve(strict=True)
     if not mountpoint.is_dir():
@@ -717,7 +716,7 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
     cache_limit = min(_CACHE_LIMIT, client_rss_headroom(config_directory) // 4)
     async with ClientConnection.open(command) as connection:
         data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
-        tree = _mount_tree(data, name=name, sets=sets, snapshot_id=snapshot_id)
+        tree = _mount_tree(data, name=name, snapshot_id=snapshot_id)
         operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready)
         await operations.load_roots(operations.root)
         pyfuse3.asyncio.enable()

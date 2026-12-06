@@ -63,9 +63,7 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("restore", parents=[restore_options], help="Restore all source roots from a published snapshot")
     mount = commands.add_parser("mount", parents=[server_options], help="Browse snapshots in a read-only filesystem")
     mount.add_argument("mountpoint", type=Path, help="Existing directory where snapshots will be mounted")
-    mount_sets = mount.add_mutually_exclusive_group()
-    mount_sets.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
-    mount_sets.add_argument("--sets", action="append", metavar="NAMES", help="Show only these backup sets, separated by commas")
+    mount.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
     mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
     mount.add_argument("--foreground", action="store_true", help="Keep the mount process attached to the terminal")
     arguments = sys.argv[1:] if argv is None else argv
@@ -124,7 +122,7 @@ def main(argv: list[str] | None = None) -> None:
                         raise
                     raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
 
-                run_mount(args.mountpoint, server=args.server, name=args.set_name, sets=args.sets, snapshot_id=args.snapshot, foreground=args.foreground)
+                run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:

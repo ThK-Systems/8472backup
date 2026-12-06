@@ -1223,12 +1223,15 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + old.root_id * (header.MAX_DATA_BATCH_IDS + 1), sub_action=header.MountSubAction.DATA_BATCH, command=command)
             with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + latest.root_id, sub_action=header.MountSubAction.OBJECT, command=command)
-            assert set(mount._mount_tree(listing, name=None, sets=None, snapshot_id=None).children) == {b"first", b"empty"}
-            assert set(mount._mount_tree(listing, name=None, sets=["first,empty"], snapshot_id=None).children) == {b"first", b"empty"}
-            assert mount._mount_tree(listing, name="first", sets=None, snapshot_id=old.snapshot_id).snapshot == (set_id, old.snapshot_id)
+            assert set(mount._mount_tree(listing, name=None, snapshot_id=None).children) == {b"first", b"empty"}
+            assert set(mount._mount_tree(listing, name="first", snapshot_id=None).children) == {old_name, latest_name}
+            assert mount._mount_tree(listing, name=None, snapshot_id=old.snapshot_id).snapshot == (set_id, old.snapshot_id)
+            assert mount._mount_tree(listing, name="first", snapshot_id=old.snapshot_id).snapshot == (set_id, old.snapshot_id)
+            with pytest.raises(ValueError, match="Unknown backup set: missing"):
+                mount._mount_tree(listing, name="missing", snapshot_id=None)
             with pytest.raises(ValueError, match="Snapshot is not published in the selected backup sets"):
-                mount._mount_tree(listing, name="empty", sets=None, snapshot_id=old.snapshot_id)
-            await mount.mount_snapshots(mountpoint, server=None, name="first", sets=None, snapshot_id=None)
+                mount._mount_tree(listing, name="empty", snapshot_id=old.snapshot_id)
+            await mount.mount_snapshots(mountpoint, server=None, name="first", snapshot_id=None)
             fuse.close.assert_called_once_with(unmount=True)
 
     try:
