@@ -249,20 +249,23 @@ async def _handle_connection(
                     else:
                         response_sub_action = header.NO_SUB_ACTION
                         payload = b""
-            case header.Action.LIST:
+            case header.Action.LIST | header.Action.REPO_INFO:
+                action = header.Action(request.action)
+                listing = action == header.Action.LIST
+                operation = "Snapshot listing" if listing else "Repository info"
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
-                    raise ValueError("Invalid list request header")
+                    raise ValueError(f"Invalid {action.name.lower().replace('_', '-')} request header")
                 response_sub_action = header.ERROR_SUB_ACTION
                 if authenticated_id is None:
-                    Log.warning("Snapshot listing denied request_id=%d", request.request_id)
-                    payload = b"Listing snapshots is not authorized on this connection"
+                    Log.warning("%s denied request_id=%d", operation, request.request_id)
+                    payload = b"Listing snapshots is not authorized on this connection" if listing else b"Reading repository info is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Snapshot listing requires storage.storage_root")
+                    Log.warning("%s requires storage.storage_root", operation)
                     payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
-                    response_sub_action, payload = await asyncio.to_thread(_list_snapshots, facade, data, authenticated_id)
+                    response_sub_action, payload = await asyncio.to_thread(_repository_report, facade, data, authenticated_id, action)
             case header.Action.PRUNE | header.Action.CLEANUP:
                 action = header.Action(request.action)
                 operation = action.name.capitalize()
@@ -893,15 +896,19 @@ def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID) ->
     return header.NO_SUB_ACTION, set_id.bytes
 
 
-def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
-    """Resolve the requested set and render its repository snapshot listing."""
+def _repository_report(facade: ServerFacade, payload: bytes, authenticated_id: UUID, action: header.Action) -> tuple[int, bytes]:
+    """Render a snapshot listing or repository summary for the authenticated client."""
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.trusted_time import TrustedTimeError
 
+    listing = action == header.Action.LIST
+    operation = "Snapshot listing" if listing else "Repository info"
+    command = "List" if listing else "Repo-info"
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or request.keys() - {"name", "newest"}:
-            raise ValueError("Invalid list request fields")
+        allowed_fields = {"name", "newest"} if listing else {"name"}
+        if not is_json_object(request) or request.keys() - allowed_fields:
+            raise ValueError(f"Invalid {command.lower()} request fields")
         name = None
         if "name" in request:
             selection = request["name"]
@@ -915,25 +922,29 @@ def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID
                 raise ValueError("Invalid newest window")
             newest = window
     except (ValueError, RecursionError) as error:
-        Log.warning("List request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
-        return header.ERROR_SUB_ACTION, b"Invalid list request"
+        Log.warning("%s request rejected reason=%s detail=%.256r", command, type(error).__name__, str(error))
+        return header.ERROR_SUB_ACTION, f"Invalid {command.lower()} request".encode("ascii")
 
     try:
-        listing = str(facade.list(authenticated_id, backup_set_name=name, newest=newest)).encode("utf-8")
+        if listing:
+            report = str(facade.list(authenticated_id, backup_set_name=name, newest=newest))
+        else:
+            report = facade.repo_info(authenticated_id, backup_set_name=name)
+        response = report.encode("utf-8")
     except FileNotFoundError:
         return header.ERROR_SUB_ACTION, b"Backup repository or set not found on the server"
     except FileExistsError:
         return header.ERROR_SUB_ACTION, b"Multiple backup sets match the name"
     except TrustedTimeError as error:
-        Log.warning("Snapshot listing failed client_id=%s reason=%s", authenticated_id, error)
+        Log.warning("%s failed client_id=%s reason=%s", operation, authenticated_id, error)
         return header.ERROR_SUB_ACTION, b"Trusted server time is unavailable"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
-        return header.ERROR_SUB_ACTION, b"Snapshot listing failed"
-    if len(listing) > header.MAX_LIST_BYTES:
-        return header.ERROR_SUB_ACTION, b"Snapshot listing exceeds the maximum response size"
+        return header.ERROR_SUB_ACTION, f"{operation} failed".encode("ascii")
+    if len(response) > header.MAX_LIST_BYTES:
+        return header.ERROR_SUB_ACTION, f"{operation} exceeds the maximum response size".encode("ascii")
     if newest is not None:
         Log.info("Snapshot listing filtered client_id=%s newest=%.64s", authenticated_id, newest)
-    return header.NO_SUB_ACTION, listing
+    return header.NO_SUB_ACTION, response
 
 
 def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id: UUID, action: header.Action) -> tuple[int, bytes]:

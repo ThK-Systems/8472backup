@@ -16,7 +16,7 @@ from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, 
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
-from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
+from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_LIST_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 
 
@@ -85,6 +85,19 @@ class RepositoryOperations:
                 domain = state.backup_set_keys.get(name, state.default_key_id)
                 status = "deleted" if name in state.deleted_backup_sets else "active"
                 print(f"{dumps(name, ensure_ascii=False)}\t{set_id}\t{domain}\t{status}")
+
+    def repo_info(self, *, server: str | None, name: str | None) -> None:
+        """Print the repository or backup-set summary reported by the server."""
+        payload = dumps({} if name is None else {"name": name}).encode("utf-8")
+        if len(payload) > MAX_SET_REQUEST_BYTES:
+            raise ValueError("Repo-info request exceeds the maximum size")
+        with locked_client_state(server) as (_, state, _):
+            command = ClientConnection.ssh_command_for_state(state)
+        response = asyncio.run(ClientConnection.exchange(Action.REPO_INFO, MAX_LIST_BYTES, payload=payload, command=command))
+        report = response.decode("utf-8")
+        if not report or not report.replace("\n", "").isprintable():
+            raise ValueError("Invalid repo-info response text")
+        print(report)
 
     def show_set_config(self, name: str, *, server: str | None) -> None:
         """Print the effective set configuration using only local files."""

@@ -218,6 +218,26 @@ class ServerFacade:
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="compact", kind="maintenance") as (repository, lock):
             SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent, target_size=self._target_pack_size_bytes)
 
+    def repo_info(self, client_id: UUID, *, backup_set_name: str | None = None) -> str:
+        """Summarize the authenticated repository or a selected backup set."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="repo-info") as (repository, lock):
+            backup_set = None if backup_set_name is None else repository.get_backup_set_by_name(backup_set_name)
+            snapshot_count, pack_bytes = SnapshotService().repository_usage(repository, lock, backup_set=backup_set)
+            lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}", f"Mode: {repository.mode}"]
+            if backup_set is None:
+                lines.extend((f"Backup sets: {len(repository.backup_sets)}", f"Published snapshots: {snapshot_count}", f"Pack bytes: {pack_bytes}"))
+            else:
+                lines.extend(
+                    (
+                        f"Backup set: {backup_set.name}",
+                        f"Backup set UUID: {backup_set.backup_set_id}",
+                        f"Key domain UUID: {backup_set.key_id}",
+                        f"Published snapshots: {snapshot_count}",
+                        f"Key domain pack bytes: {pack_bytes}",
+                    )
+                )
+            return "\n".join(lines)
+
     def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None) -> SnapshotListing:
         """List published snapshots for the verified client."""
         if backup_set_id is not None and backup_set_name is not None:

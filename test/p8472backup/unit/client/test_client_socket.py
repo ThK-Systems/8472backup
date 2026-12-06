@@ -1516,6 +1516,59 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
     assert f"Snapshot listing filtered client_id={client_id} newest=168h" in caplog.messages
 
 
+def test_repo_info_counts_snapshots_and_finalized_packs_by_key_domain(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = client_state._read_state(state_path)
+    first, photos, archive, archive_key = state.backup_sets["first"], uuid4(), uuid4(), uuid4()
+    shared_key = state.default_key_id
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repo = facade.init_repository(
+        state.client_id,
+        {first: shared_key, photos: shared_key, archive: archive_key},
+        mode="push",
+        backup_set_names={first: "first", photos: "photos", archive: "archive"},
+    )
+    caplog.set_level(logging.INFO, logger="p8472backup")
+    heading = f"Server: backup.example.net\nClient UUID: {state.client_id}\nMode: push\n"
+
+    async def check() -> None:
+        socket_path = tmp_path / "server.sock"
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            with pytest.raises(ValueError, match="Reading repository info is not authorized"):
+                await ClientConnection.exchange(Action.REPO_INFO, header.MAX_LIST_BYTES, payload=b"{}", command=[connector])
+            with pytest.raises(ValueError, match="Invalid repo-info request"):
+                await ClientConnection.exchange(Action.REPO_INFO, header.MAX_LIST_BYTES, payload=b'{"newest":"1d"}', command=[connector, str(state.client_id)])
+            whole = f"{heading}Backup sets: 3\nPublished snapshots: 3\nPack bytes: {shared_bytes + archive_bytes}\n".encode()
+            assert await _run_client(version_environment, "repo-info") == (0, whole, b"")
+            for name, set_id, key_id, pack_bytes in (("photos", photos, shared_key, shared_bytes), ("archive", archive, archive_key, archive_bytes)):
+                expected = f"{heading}Backup set: {name}\nBackup set UUID: {set_id}\nKey domain UUID: {key_id}\nPublished snapshots: 1\nKey domain pack bytes: {pack_bytes}\n".encode()
+                assert await _run_client(version_environment, "repo-info", "--set", name, "--server", "192.0.2.42") == (0, expected, b"")
+            assert await _run_client(version_environment, "repo-info", "--set", "Photos") == (1, b"", b"ERROR Repo-info failed: Backup repository or set not found on the server\n")
+            assert await _run_client(version_environment, "repo-info", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Repo-info failed: Repo-info request exceeds the maximum size\n")
+            with patch.object(facade, "repo_info", return_value="\x1b[0m"):
+                assert await _run_client(version_environment, "repo-info") == (1, b"", b"ERROR Repo-info failed: Invalid repo-info response text\n")
+
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "repo-info") == (1, b"", b"ERROR Repo-info failed: storage.storage_root is not configured on the server\n")
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.bounds.return_value = (clock.now.return_value,) * 2
+        for set_id, body in ((first, b"first"), (photos, b"photos"), (archive, b"archive")):
+            facade.backup(state.client_id, set_id, iter(((Object(TYPE_SNAPSHOT, sha256(body).digest(), len(body)), BytesIO(body)),)), prune="")
+        shared_dir = repo.packs_root / str(shared_key)
+        shared_bytes = sum(path.stat().st_size for path in shared_dir.glob("*.pack"))
+        archive_bytes = sum(path.stat().st_size for path in (repo.packs_root / str(archive_key)).glob("*.pack"))
+        (shared_dir / ".incomplete.tmp").write_bytes(b"unfinished pack")
+        clock.bounds.side_effect = TrustedTimeError("Trusted time expired")
+        asyncio.run(check())
+
+    assert state_path.read_bytes() == original
+    assert any(" action=REPO_INFO " in message for message in caplog.messages)
+
+
 def test_cleanup_uses_active_server_sets_and_keeps_other_runs(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     original = state_path.read_bytes()

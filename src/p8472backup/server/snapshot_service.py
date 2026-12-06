@@ -352,6 +352,22 @@ class SnapshotService:
         registry = self._read_registry(repository, lock)
         return frozenset(self._load_snapshot(repository, set_id, snapshot_id, lock, with_catalogue=False) for snapshot_id, set_id in registry.snapshots.items())
 
+    def repository_usage(self, repository: Repository, lock: RepositoryLock, *, backup_set: BackupSet | None) -> tuple[int, int]:
+        """Count published snapshots and bytes in finalized packs in the selected scope."""
+        registry = self._read_registry(repository, lock)
+        if backup_set is None:
+            snapshot_count = len(registry.snapshots)
+            key_ids = {entry.key_id for entry in repository.backup_sets.values()}
+        else:
+            snapshot_count = sum(set_id == backup_set.backup_set_id for set_id in registry.snapshots.values())
+            key_ids = {backup_set.key_id}
+
+        pack_bytes = 0
+        for key_id in key_ids:
+            directory = self._backup_directory(repository.packs_root / str(key_id), lock)
+            pack_bytes += sum(path.stat(follow_symlinks=False).st_size for path in self._finalized_packs(directory).values())
+        return snapshot_count, pack_bytes
+
     def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta, newest: str | None = None) -> tuple[BackupSetListing, ...]:
         """Load the published metadata needed for the listing."""
         window = parse_newest(newest) if newest is not None else None
