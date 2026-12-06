@@ -49,6 +49,8 @@ def main(argv: list[str] | None = None) -> None:
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
+    cleanup = commands.add_parser("cleanup", parents=[server_options], help="Clean up interrupted backup runs")
+    cleanup.add_argument("--set", dest="set_name", metavar="NAME", help="Clean up only this active backup set")
     commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
     check_command = commands.add_parser("check", parents=[server_options], help="Verify repository and snapshot integrity")
     check_mode = check_command.add_mutually_exclusive_group()
@@ -106,6 +108,8 @@ def main(argv: list[str] | None = None) -> None:
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "prune":
                 BackupOperations.prune(server=args.server, name=args.set_name)
+            case "cleanup":
+                BackupOperations.cleanup(server=args.server, name=args.set_name)
             case "compact":
                 BackupOperations.compact(server=args.server)
             case "check":

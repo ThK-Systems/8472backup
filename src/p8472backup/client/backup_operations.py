@@ -492,6 +492,16 @@ class BackupOperations:
         asyncio.run(ClientConnection.exchange(Action.PRUNE, 0, payload=payload, command=command, timeout=None))
 
     @staticmethod
+    def cleanup(*, server: str | None, name: str | None) -> None:
+        """Clean up interrupted backup runs on the selected server."""
+        payload = dumps({} if name is None else {"name": name}).encode("utf-8")
+        if len(payload) > MAX_SET_REQUEST_BYTES:
+            raise ValueError("Cleanup request exceeds the maximum size")
+        with locked_client_state(server) as (_, state, _):
+            command = ClientConnection.ssh_command_for_state(state)
+        asyncio.run(ClientConnection.exchange(Action.CLEANUP, 0, payload=payload, command=command, timeout=None))
+
+    @staticmethod
     def compact(*, server: str | None) -> None:
         """Reclaim unused pack space in the selected server's repository."""
         with locked_client_state(server) as (_, state, _):

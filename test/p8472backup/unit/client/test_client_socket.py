@@ -1403,6 +1403,69 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
     assert f"Snapshot listing filtered client_id={client_id} newest=168h" in caplog.messages
 
 
+def test_cleanup_uses_active_server_sets_and_keeps_other_runs(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = client_state._read_state(state_path)
+    sets = {"first": state.backup_sets["first"], "photos": uuid4(), "retired": uuid4()}
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, dict.fromkeys(sets.values(), state.default_key_id), backup_set_names={set_id: name for name, set_id in sets.items()})
+    clock = Mock(spec=TrustedTime)
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (instant, instant)
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    facade.remove_backup_set(state.client_id, sets["retired"])
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config.write_text("[cleanup]\nauto-cleanup = true\n", encoding="utf-8")
+    interrupted: dict[str, tuple[Path, Path]] = {}
+    for name, set_id in sets.items():
+        run = uuid4()
+        marker = repository.snapshot_file(set_id, run).with_name(f".in-progress-{run}")
+        temporary = repository.path / f".backup-{run}-test"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        temporary.touch()
+        interrupted[name] = marker, temporary
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    async def check() -> None:
+        socket_path = tmp_path / "server.sock"
+        async with open_unix_socket(socket_path, facade=facade):
+            connector = str(tmp_path / "8472backup-connector")
+            command = [connector, str(state.client_id)]
+            with pytest.raises(ValueError, match="Cleaning up backup runs is not authorized"):
+                await ClientConnection.exchange(Action.CLEANUP, 0, payload=b"{}", command=[connector])
+            with pytest.raises(ValueError, match="Invalid cleanup request"):
+                await ClientConnection.exchange(Action.CLEANUP, 0, payload=b'{"name":null}', command=command)
+            with pytest.raises(asyncio.IncompleteReadError):
+                await ClientConnection.exchange(Action.CLEANUP, 0, payload=b"{}", sub_action=1, command=command)
+            assert await _run_client(version_environment, "cleanup", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Cleanup failed: Cleanup request exceeds the maximum size\n")
+            assert await _run_client(version_environment, "cleanup", "--set", "Photos") == (1, b"", b"ERROR Cleanup failed: Backup repository or set not found on the server\n")
+            assert await _run_client(version_environment, "cleanup", "--set", "retired") == (1, b"", b"ERROR Cleanup failed: Backup cleanup failed\n")
+            with RepositoryLock(repository.path):
+                assert await _run_client(version_environment, "cleanup") == (1, b"", b"ERROR Cleanup failed: Backup repository is busy; retry later\n")
+            assert all(path.is_file() for paths in interrupted.values() for path in paths)
+            assert await _run_client(version_environment, "cleanup", "--set", "first", "--server", "192.0.2.42") == (0, b"", b"")
+            assert all(not path.exists() for path in interrupted["first"])
+            assert all(path.is_file() for name in ("photos", "retired") for path in interrupted[name])
+            assert await _run_client(version_environment, "cleanup") == (0, b"", b"")
+            assert all(not path.exists() for name in ("first", "photos") for path in interrupted[name])
+            assert all(path.is_file() for path in interrupted["retired"])
+            assert await _run_client(version_environment, "cleanup") == (0, b"", b"")
+            facade.remove_repository(state.client_id)
+            assert await _run_client(version_environment, "cleanup") == (1, b"", b"ERROR Cleanup failed: Backup cleanup failed\n")
+
+        async with open_unix_socket(socket_path):
+            assert await _run_client(version_environment, "cleanup") == (1, b"", b"ERROR Cleanup failed: storage.storage_root is not configured on the server\n")
+
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+    asyncio.run(check())
+    assert state_path.read_bytes() == original
+    assert f"Cleanup completed client_id={state.client_id} backup_sets=1 runs_removed=1" in caplog.messages
+    assert f"Cleanup completed client_id={state.client_id} backup_sets=2 runs_removed=1" in caplog.messages
+    assert f"Cleanup completed client_id={state.client_id} backup_sets=2 runs_removed=0" in caplog.messages
+
+
 def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     original = state_path.read_bytes()

@@ -263,20 +263,22 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     response_sub_action, payload = await asyncio.to_thread(_list_snapshots, facade, data, authenticated_id)
-            case header.Action.PRUNE:
+            case header.Action.PRUNE | header.Action.CLEANUP:
+                action = header.Action(request.action)
+                operation = action.name.capitalize()
                 if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
-                    raise ValueError("Invalid prune request header")
+                    raise ValueError(f"Invalid {operation.lower()} request header")
                 response_sub_action = header.ERROR_SUB_ACTION
                 if authenticated_id is None:
-                    Log.warning("Prune denied request_id=%d", request.request_id)
-                    payload = b"Pruning snapshots is not authorized on this connection"
+                    Log.warning("%s denied request_id=%d", operation, request.request_id)
+                    payload = b"Pruning snapshots is not authorized on this connection" if action == header.Action.PRUNE else b"Cleaning up backup runs is not authorized on this connection"
                 elif facade is None:
-                    Log.warning("Prune requires storage.storage_root")
+                    Log.warning("%s requires storage.storage_root", operation)
                     payload = b"storage.storage_root is not configured on the server"
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
-                    response_sub_action, payload = await asyncio.to_thread(_prune_snapshots, facade, data, authenticated_id)
+                    response_sub_action, payload = await asyncio.to_thread(_run_set_maintenance, facade, data, authenticated_id, action)
             case header.Action.COMPACT:
                 from p8472backup.server.trusted_time import TrustedTimeError
 
@@ -925,15 +927,16 @@ def _list_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID
     return header.NO_SUB_ACTION, listing
 
 
-def _prune_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> tuple[int, bytes]:
-    """Apply the saved retention rules in the authenticated client's repository."""
+def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id: UUID, action: header.Action) -> tuple[int, bytes]:
+    """Prune snapshots or clean up stopped runs in the authenticated repository."""
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.trusted_time import TrustedTimeError
 
+    operation = action.name.capitalize()
     try:
         request: object = json.loads(payload.decode("utf-8"))
         if not is_json_object(request) or request.keys() - {"name"}:
-            raise ValueError("Invalid prune request fields")
+            raise ValueError(f"Invalid {operation.lower()} request fields")
         name = None
         if "name" in request:
             selection = request["name"]
@@ -941,11 +944,14 @@ def _prune_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUI
                 raise ValueError("Invalid backup set name")
             name = selection
     except (ValueError, RecursionError) as error:
-        Log.warning("Prune request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
-        return header.ERROR_SUB_ACTION, b"Invalid prune request"
+        Log.warning("%s request rejected reason=%s detail=%.256r", operation, type(error).__name__, str(error))
+        return header.ERROR_SUB_ACTION, f"Invalid {operation.lower()} request".encode()
 
     try:
-        facade.prune(authenticated_id, name)
+        if action == header.Action.PRUNE:
+            facade.prune(authenticated_id, name)
+        else:
+            facade.cleanup(authenticated_id, name)
     except FileNotFoundError:
         return header.ERROR_SUB_ACTION, b"Backup repository or set not found on the server"
     except FileExistsError:
@@ -953,10 +959,10 @@ def _prune_snapshots(facade: ServerFacade, payload: bytes, authenticated_id: UUI
     except BlockingIOError:
         return header.ERROR_SUB_ACTION, b"Backup repository is busy; retry later"
     except TrustedTimeError as error:
-        Log.warning("Prune failed client_id=%s reason=%s", authenticated_id, error)
+        Log.warning("%s failed client_id=%s reason=%s", operation, authenticated_id, error)
         return header.ERROR_SUB_ACTION, b"Trusted server time is unavailable"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
-        return header.ERROR_SUB_ACTION, b"Snapshot pruning failed"
+        return header.ERROR_SUB_ACTION, b"Snapshot pruning failed" if action == header.Action.PRUNE else b"Backup cleanup failed"
     return header.NO_SUB_ACTION, b""
 
 

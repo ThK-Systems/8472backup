@@ -10,7 +10,7 @@ from p8472backup.common.error import InconsistentStateError, MemoryBusyError, Me
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
 from p8472backup.protocol.protected_key import ProtectedKey
-from p8472backup.server.repository import BackupMode, Repository
+from p8472backup.server.repository import BackupMode, BackupSet, Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
@@ -174,10 +174,23 @@ class ServerFacade:
                 groups[set_id][1].append(snapshot_id)
             return groups
 
-    def cleanup(self, client_id: UUID, backup_set_id: UUID) -> int:
-        """Clean up stopped backup runs for the selected set."""
-        with RepositoryService().locked_repository(self._storage_root, client_id, operation="cleanup", backup_set_id=backup_set_id) as (repository, lock):
-            return SnapshotService().cleanup(repository, repository.get_backup_set(backup_set_id), lock)
+    def cleanup(self, client_id: UUID, backup_set_id: UUID | str | None = None) -> int:
+        """Clean up stopped backup runs for a registered ID, an active name, or all active sets."""
+        set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
+        snapshots = SnapshotService()
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="cleanup", backup_set_id=set_id) as (repository, lock):
+            if set_id is not None:
+                backup_sets: tuple[BackupSet, ...] = (repository.get_backup_set(set_id),)
+            elif isinstance(backup_set_id, str):
+                selected = repository.get_backup_set_by_name(backup_set_id)
+                backup_sets = (repository.get_active_backup_set(selected.backup_set_id),)
+            else:
+                if repository.deleted:
+                    raise ValueError(f"Repository is deleted: {client_id}")
+                backup_sets = tuple(backup_set for backup_set in repository.backup_sets.values() if not backup_set.deleted)
+            removed = sum(snapshots.cleanup(repository, backup_set, lock) for backup_set in backup_sets)
+        Log.info("Cleanup completed client_id=%s backup_sets=%d runs_removed=%d", client_id, len(backup_sets), removed)
+        return removed
 
     def prune(self, client_id: UUID, backup_set_id: UUID | str | None = None) -> tuple[UUID, ...]:
         """Prune the selected set or all active sets using their stored rules."""

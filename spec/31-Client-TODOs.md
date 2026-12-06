@@ -16,8 +16,6 @@ Support the per-set `auto-cleanup` setting, default `false`, and send it with th
 
 The `backup` command starts SSH to the server for a registered push set. The restricted pull trigger uses the same upload workflow for all active sets of a pull registration.
 
-Provide `cleanup` in the regular client CLI for the client administrator to clean up interrupted runs for an authorized backup set.
-
 When the server replies `WAIT` to backup start, the client retries silently after the configured interval in `client.toml`, default `"1m"`.
 
 ## 4. Source filesystem traversal

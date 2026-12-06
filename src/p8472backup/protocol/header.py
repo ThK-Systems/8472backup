@@ -48,6 +48,7 @@ class Action(IntEnum):
     COMPACT = 13
     CHECK = 14
     MOUNT = 15
+    CLEANUP = 16
 
 
 class InitSubAction(IntEnum):
