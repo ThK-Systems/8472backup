@@ -95,8 +95,9 @@ def test_prune_preserves_an_older_snapshot_if_the_retained_catalogue_is_invalid(
         original = register.read_bytes()
 
         clock.now.return_value = _START + timedelta(days=9)
-        with pytest.raises(InconsistentStateError, match=message):
-            facade.prune(_CLIENT_ID, _BACKUP_SET_ID)
+        for dry_run in (True, False):
+            with pytest.raises(InconsistentStateError, match=message):
+                facade.prune(_CLIENT_ID, _BACKUP_SET_ID, dry_run=dry_run)
 
     assert register.read_bytes() == original
     assert old_metadata.is_file()
@@ -223,6 +224,11 @@ def test_prune_resumes_a_partial_deletion_after_the_next_backup(tmp_path: Path) 
         assert catalogue.is_file()
 
         other = facade.backup(_CLIENT_ID, _OTHER_SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
+        assert catalogue.is_file()
+        register = repository.path / "snapshot-registry.json"
+        pending = register.read_bytes()
+        assert facade.prune(_CLIENT_ID, _BACKUP_SET_ID, dry_run=True) == ()
+        assert register.read_bytes() == pending
         assert catalogue.is_file()
         assert facade.prune(_CLIENT_ID, _BACKUP_SET_ID) == (old.snapshot_id,)
 

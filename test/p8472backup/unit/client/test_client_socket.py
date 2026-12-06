@@ -1601,6 +1601,9 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
                 await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", command=[connector])
             with pytest.raises(ValueError, match="Invalid prune request"):
                 await ClientConnection.exchange(Action.PRUNE, 0, payload=b'{"name":null}', command=[connector, str(state.client_id)])
+            for action, payload in ((Action.PRUNE, b'{"dry_run":false}'), (Action.CLEANUP, b'{"dry_run":true}')):
+                with pytest.raises(ValueError, match=f"Invalid {action.name.lower()} request"):
+                    await ClientConnection.exchange(action, 0, payload=payload, command=[connector, str(state.client_id)])
             with pytest.raises(asyncio.IncompleteReadError):
                 await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", sub_action=1, command=[connector, str(state.client_id)])
             assert await _run_client(version_environment, "prune", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Prune failed: Prune request exceeds the maximum size\n")
@@ -1611,10 +1614,19 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
             with patch.object(clock, "bounds", side_effect=TrustedTimeError("Trusted time expired")):
                 assert await _run_client(version_environment, "prune", "--set", "photos") == (1, b"", b"ERROR Prune failed: Trusted server time is unavailable\n")
 
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run") == (0, b"", b"")
             assert await _run_client(version_environment, "prune", "--set", "photos") == (0, b"", b"")
             assert published() == {"empty": set(), **{name: {older[name], newer[name]} for name in older}}
 
             clock.now.return_value += timedelta(microseconds=1)
+            before = published()
+            status, stdout, stderr = await _run_client(version_environment, "prune", "--dry-run")
+            assert status == 0 and not stderr
+            assert sorted(stdout.splitlines()) == sorted(str(older[name]).encode() for name in ("first", "photos"))
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run", "--server", "192.0.2.42") == (0, f"{older['photos']}\n".encode(), b"")
+            with patch.object(header, "MAX_LIST_BYTES", 1):
+                assert await _run_client(version_environment, "prune", "--dry-run") == (1, b"", b"ERROR Prune failed: Prune preview exceeds the maximum response size\n")
+            assert published() == before
             assert await _run_client(version_environment, "prune", "--set", "photos", "--server", "192.0.2.42") == (0, b"", b"")
             assert published() == {"empty": set(), "first": {older["first"], newer["first"]}, "photos": {newer["photos"]}, "retired": {older["retired"], newer["retired"]}}
 
@@ -1639,6 +1651,7 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
 
     assert state_path.read_bytes() == original
     assert f"Prune completed client_id={state.client_id} backup_sets=3" in caplog.messages
+    assert f"Prune dry run completed client_id={state.client_id} backup_sets=3" in caplog.messages
 
 
 def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:

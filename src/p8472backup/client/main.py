@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> None:
     list_paths.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
+    prune.add_argument("--dry-run", action="store_true", help="Show the snapshot UUIDs that would be removed")
     cleanup = commands.add_parser("cleanup", parents=[server_options], help="Clean up interrupted backup runs")
     cleanup.add_argument("--set", dest="set_name", metavar="NAME", help="Clean up only this active backup set")
     commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
@@ -131,7 +132,7 @@ def main(argv: list[str] | None = None) -> None:
             case "list-paths":
                 asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
             case "prune":
-                BackupOperations.prune(server=args.server, name=args.set_name)
+                BackupOperations.prune(server=args.server, name=args.set_name, dry_run=args.dry_run)
             case "cleanup":
                 BackupOperations.cleanup(server=args.server, name=args.set_name)
             case "compact":

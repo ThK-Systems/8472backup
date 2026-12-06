@@ -515,14 +515,21 @@ class BackupOperations:
         print(listing)
 
     @staticmethod
-    def prune(*, server: str | None, name: str | None) -> None:
-        """Apply the server's saved retention rule to the selected active sets."""
-        payload = dumps({} if name is None else {"name": name}).encode("utf-8")
+    def prune(*, server: str | None, name: str | None, dry_run: bool = False) -> None:
+        """Apply the server's retention rules or print the deletion candidates."""
+        request: dict[str, str | bool] = {}
+        if name is not None:
+            request["name"] = name
+        if dry_run:
+            request["dry_run"] = True
+        payload = dumps(request).encode("utf-8")
         if len(payload) > MAX_SET_REQUEST_BYTES:
             raise ValueError("Prune request exceeds the maximum size")
         with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
-        asyncio.run(ClientConnection.exchange(Action.PRUNE, 0, payload=payload, command=command, timeout=None))
+        response = asyncio.run(ClientConnection.exchange(Action.PRUNE, MAX_LIST_BYTES if dry_run else 0, payload=payload, command=command, timeout=None))
+        if response:
+            print("\n".join(str(UUID(line)) for line in response.decode("ascii").split("\n")))
 
     @staticmethod
     def cleanup(*, server: str | None, name: str | None) -> None:

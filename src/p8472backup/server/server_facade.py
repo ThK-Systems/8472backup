@@ -192,8 +192,8 @@ class ServerFacade:
         Log.info("Cleanup completed client_id=%s backup_sets=%d runs_removed=%d", client_id, len(backup_sets), removed)
         return removed
 
-    def prune(self, client_id: UUID, backup_set_id: UUID | str | None = None) -> tuple[UUID, ...]:
-        """Prune the selected set or all active sets using their stored rules."""
+    def prune(self, client_id: UUID, backup_set_id: UUID | str | None = None, *, dry_run: bool = False) -> tuple[UUID, ...]:
+        """Prune the selected active sets or return their deletion candidates."""
         repository_service = RepositoryService()
         snapshots = SnapshotService()
         set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
@@ -206,12 +206,12 @@ class ServerFacade:
                 backup_sets = tuple(backup_set for backup_set in repository.backup_sets.values() if not backup_set.deleted)
             else:
                 backup_sets = (repository.get_active_backup_set(set_id),)
-            removed: list[UUID] = []
+            snapshot_ids: list[UUID] = []
             for backup_set in backup_sets:
                 rule = repository_service.read_prune_rule(repository, backup_set, lock, default="" if set_id is None else None)
-                removed.extend(snapshots.prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration))
-        Log.info("Prune completed client_id=%s backup_sets=%d", client_id, len(backup_sets))
-        return tuple(removed)
+                snapshot_ids.extend(snapshots.prune(repository, backup_set, lock, prune_rule=rule, protection_duration=self._protection_duration, dry_run=dry_run))
+        Log.info("Prune%s completed client_id=%s backup_sets=%d", " dry run" if dry_run else "", client_id, len(backup_sets))
+        return tuple(snapshot_ids)
 
     def compact(self, client_id: UUID) -> None:
         """Reclaim unused pack space under the repository lock."""

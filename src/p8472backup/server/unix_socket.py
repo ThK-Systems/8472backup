@@ -944,8 +944,11 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
     operation = action.name.capitalize()
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or request.keys() - {"name"}:
+        if not is_json_object(request) or request.keys() - {"name", "dry_run"}:
             raise ValueError(f"Invalid {operation.lower()} request fields")
+        dry_run = "dry_run" in request
+        if dry_run and (action != header.Action.PRUNE or request["dry_run"] is not True):
+            raise ValueError("Invalid dry-run option")
         name = None
         if "name" in request:
             selection = request["name"]
@@ -956,9 +959,12 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
         Log.warning("%s request rejected reason=%s detail=%.256r", operation, type(error).__name__, str(error))
         return header.ERROR_SUB_ACTION, f"Invalid {operation.lower()} request".encode()
 
+    response = b""
     try:
         if action == header.Action.PRUNE:
-            facade.prune(authenticated_id, name)
+            snapshots = facade.prune(authenticated_id, name, dry_run=dry_run)
+            if dry_run:
+                response = "\n".join(map(str, snapshots)).encode("ascii")
         else:
             facade.cleanup(authenticated_id, name)
     except FileNotFoundError:
@@ -972,7 +978,9 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
         return header.ERROR_SUB_ACTION, b"Trusted server time is unavailable"
     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
         return header.ERROR_SUB_ACTION, b"Snapshot pruning failed" if action == header.Action.PRUNE else b"Backup cleanup failed"
-    return header.NO_SUB_ACTION, b""
+    if len(response) > header.MAX_LIST_BYTES:
+        return header.ERROR_SUB_ACTION, b"Prune preview exceeds the maximum response size"
+    return header.NO_SUB_ACTION, response
 
 
 def _check_repository(facade: ServerFacade, client_id: UUID, sub_action: int) -> tuple[int, bytes]:

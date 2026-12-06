@@ -780,8 +780,8 @@ class SnapshotService:
             raise ValueError(f"Invalid snapshot object catalogue (missing index references: {missing}, duplicate entries: {duplicates})")
         return seen
 
-    def prune(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, prune_rule: str, protection_duration: timedelta) -> tuple[UUID, ...]:
-        """Apply the calendar policy to the published snapshots of one active set."""
+    def prune(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, prune_rule: str, protection_duration: timedelta, dry_run: bool = False) -> tuple[UUID, ...]:
+        """Select snapshots using the calendar policy and remove them unless previewing."""
         backup_set_id = backup_set.backup_set_id
         if repository.get_active_backup_set(backup_set_id) != backup_set:
             raise ValueError(f"Backup set does not match the repository: {backup_set_id}")
@@ -802,6 +802,8 @@ class SnapshotService:
                     self._check_catalogue(path, lock, snapshots[snapshot_id], None)
                 except (OSError, ValueError) as error:
                     raise InconsistentStateError(self._check_file_error(repository, catalogue_path, error)) from error
+        if dry_run:
+            return expired
         return self._delete_snapshots(repository, backup_set_id, lock, registry, expired)
 
     def remove_unprotected_snapshots(self, repository: Repository, backup_sets: Iterable[BackupSet], lock: RepositoryLock, *, protection_duration: timedelta) -> set[UUID]:
