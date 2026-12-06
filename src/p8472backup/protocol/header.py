@@ -20,6 +20,8 @@ MAX_LIST_BYTES = 4 * 1024 * 1024
 MAX_ERROR_BYTES = 256
 MAX_METADATA_BATCH_IDS = 16
 MAX_METADATA_BATCH_BYTES = 64 * 1024
+MAX_DATA_BATCH_IDS = 16
+MAX_DATA_BATCH_BYTES = 1024 * 1024
 MOUNT_SNAPSHOT_UNAVAILABLE = "Snapshot is no longer published"
 MOUNT_REPOSITORY_BUSY = "Backup repository is busy; retry later"
 MOUNT_READ_FAILED = "Mount request failed"
@@ -74,6 +76,7 @@ class RecoverSubAction(IntEnum):
     START = 1
     OBJECT = 2
     METADATA_BATCH = 4
+    DATA_BATCH = 5
 
 
 class CheckSubAction(IntEnum):
@@ -93,6 +96,7 @@ class MountSubAction(IntEnum):
     ROOT = RecoverSubAction.START
     OBJECT = RecoverSubAction.OBJECT
     METADATA_BATCH = RecoverSubAction.METADATA_BATCH
+    DATA_BATCH = RecoverSubAction.DATA_BATCH
 
 
 @dataclass(frozen=True)

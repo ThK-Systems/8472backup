@@ -19,7 +19,7 @@ from tempfile import TemporaryFile
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
@@ -392,9 +392,10 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                 valid_length = length == pair_size
             case header.MountSubAction.OBJECT:
                 valid_length = length == pair_size + OBJECT_ID_SIZE
-            case header.MountSubAction.METADATA_BATCH:
+            case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH:
                 ids_size = length - pair_size
-                valid_length = 0 < ids_size <= header.MAX_METADATA_BATCH_IDS * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
+                max_ids = header.MAX_DATA_BATCH_IDS if request.sub_action == header.MountSubAction.DATA_BATCH else header.MAX_METADATA_BATCH_IDS
+                valid_length = 0 < ids_size <= max_ids * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
             case _:
                 valid_length = False
         if (request.protocol_version, request.action) != (header.PROTOCOL_VERSION, header.Action.MOUNT) or not valid_length:
@@ -452,8 +453,8 @@ def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payl
     snapshot_id = UUID(bytes=payload[header.UUID_BYTES : 2 * header.UUID_BYTES])
     ids = payload[2 * header.UUID_BYTES :]
     with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT, catalogue_cache=cache) as snapshot:
-        if sub_action == header.MountSubAction.METADATA_BATCH:
-            return _read_metadata_records(snapshot, ids), None
+        if sub_action in (header.MountSubAction.METADATA_BATCH, header.MountSubAction.DATA_BATCH):
+            return _read_object_records(snapshot, ids, data_batch=sub_action == header.MountSubAction.DATA_BATCH), None
         object_id = snapshot.root_id if sub_action == header.MountSubAction.ROOT else ids
         with snapshot.open_object(object_id) as (obj, source):
             if obj.length < ENCRYPTED_BODY_OVERHEAD:
@@ -464,15 +465,24 @@ def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payl
             return obj.to_header(), (os.fdopen(os.dup(source.fileno()), "rb"), offset, obj.length)
 
 
-def _read_metadata_records(snapshot: SnapshotReader, ids: bytes) -> bytes:
-    """Read the ordered prefix of metadata records that fits in one batch."""
+def _read_object_records(snapshot: SnapshotReader, ids: bytes, *, data_batch: bool) -> bytes:
+    """Read the ordered prefix of records that fits in one batch."""
+    from p8472backup.server.memory import reserve_workspace
+
+    object_type = TYPE_DATA if data_batch else TYPE_METADATA
+    limit = header.MAX_DATA_BATCH_BYTES if data_batch else header.MAX_METADATA_BATCH_BYTES
     records = bytearray()
     for object_id in read_object_ids(ids):
         with snapshot.open_object(object_id) as (obj, body):
-            if obj.object_type != TYPE_METADATA:
-                raise ValueError("Recovery metadata batch contains a non-metadata object")
-            if len(records) + HEADER_SIZE + obj.length > header.MAX_METADATA_BATCH_BYTES:
+            if obj.object_type != object_type:
+                kind = "data" if data_batch else "metadata"
+                raise ValueError(f"Recovery {kind} batch contains a non-{kind} object")
+            length = len(records) + HEADER_SIZE + obj.length
+            if length > limit:
                 break
+            if data_batch:
+                # Allow for buffer growth and the final immutable reply.
+                reserve_workspace("data batch", 3 * length)
             records.extend(obj.to_header())
             obj.read_body(body, on_block=records.extend)
     return bytes(records)
@@ -486,10 +496,8 @@ def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: by
         options: object = json.loads(payload.decode("utf-8"))
     except RecursionError as error:
         raise ValueError("Invalid recovery selection") from error
-    if not is_json_object(options) or options.keys() - {"name", "snapshot", "metadata_batch"}:
+    if not is_json_object(options) or options.keys() - {"name", "snapshot"}:
         raise ValueError("Invalid recovery selection")
-    if type(options.get("metadata_batch", False)) is not bool:
-        raise ValueError("Invalid recovery metadata batch flag")
     name = options.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip() or not name.isprintable()):
         raise ValueError("Invalid backup set name")
@@ -554,9 +562,12 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 if checking and current.sub_action == header.CheckSubAction.CONTAINS:
                     if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
                         raise ValueError("Invalid check object ID batch length")
-                elif not checking and current.sub_action == header.RecoverSubAction.METADATA_BATCH:
-                    if not 0 < current.payload_length <= header.MAX_METADATA_BATCH_IDS * OBJECT_ID_SIZE or current.payload_length % OBJECT_ID_SIZE:
-                        raise ValueError("Invalid recovery metadata batch length")
+                elif not checking and current.sub_action in (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH):
+                    data_batch = current.sub_action == header.RecoverSubAction.DATA_BATCH
+                    max_ids = header.MAX_DATA_BATCH_IDS if data_batch else header.MAX_METADATA_BATCH_IDS
+                    if not 0 < current.payload_length <= max_ids * OBJECT_ID_SIZE or current.payload_length % OBJECT_ID_SIZE:
+                        kind = "data" if data_batch else "metadata"
+                        raise ValueError(f"Invalid recovery {kind} batch length")
                 elif (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
                     raise ValueError(f"Invalid {operation.lower()} object request")
                 return await reader.readexactly(current.payload_length)
@@ -574,13 +585,13 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 response = replace(request, payload_length=OBJECT_ID_SIZE)
                 asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
                 while (payload := asyncio.run_coroutine_threadsafe(read_request(), loop).result()) is not None:
-                    if current.sub_action == header.CheckSubAction.CONTAINS:
+                    if checking and current.sub_action == header.CheckSubAction.CONTAINS:
                         presence = bytes(snapshot.contains_object(object_id) for object_id in read_object_ids(payload))
                         response = replace(current, payload_length=len(presence))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
                         continue
-                    if current.sub_action == header.RecoverSubAction.METADATA_BATCH:
-                        records = _read_metadata_records(snapshot, payload)
+                    if current.sub_action in (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH):
+                        records = _read_object_records(snapshot, payload, data_batch=current.sub_action == header.RecoverSubAction.DATA_BATCH)
                         response = replace(current, payload_length=len(records))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes(), records), loop).result()
                         continue

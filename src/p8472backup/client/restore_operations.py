@@ -23,7 +23,7 @@ from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_config_dir
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.state import locked_client_state
-from p8472backup.protocol.header import MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
+from p8472backup.protocol.header import MAX_DATA_BATCH_BYTES, MAX_DATA_BATCH_IDS, MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
 
 
 if TYPE_CHECKING:
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
 
 _READ_AHEAD = 4
 _READ_AHEAD_HEADROOM = 1024**2
+_DATA_BATCH_HEADROOM = _READ_AHEAD_HEADROOM + MAX_DATA_BATCH_BYTES
+_SMALL_FILE_BYTES = MAX_DATA_BATCH_BYTES // MAX_DATA_BATCH_IDS
 
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False) -> None:
@@ -66,24 +68,14 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
     config_directory = find_config_dir()
     with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
-    batch_request = dumps({**selection, "metadata_batch": True}).encode("utf-8")
-    selected = None
-    if len(batch_request) <= MAX_SET_REQUEST_BYTES:
-        try:
-            selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=batch_request, sub_action=RecoverSubAction.SELECT, command=command)
-        except ValueError as error:
-            # Older servers reject unrecognized selection fields.
-            if str(error) != "Invalid recovery selection":
-                raise
-    metadata_batch = selected is not None
-    if selected is None:
-        selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
+    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
     encryption_key = await BackupOperations.unlock_key(state, UUID(bytes=selected[:UUID_BYTES]), command=command)
     session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
-    read_window = _READ_AHEAD if client_rss_headroom(config_directory) >= _READ_AHEAD_HEADROOM else 1
-    metadata_window = MAX_METADATA_BATCH_IDS if metadata_batch and read_window > 1 else 1
+    headroom = client_rss_headroom(config_directory)
+    read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
+    metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1
     buffered_metadata = 0
 
     entries: list[tuple[PurePosixPath, MetaContent]] | None = None
@@ -134,6 +126,20 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                         frame = await connection.send_request(action, payload=object_id, sub_action=RecoverSubAction.OBJECT)
                         pending.append((object_id, object_type, frame))
 
+            async def read_small_files(ids: tuple[ObjectId, ...]) -> AsyncGenerator[DataContent]:
+                """Stream complete chunks for a group of small files in archive order."""
+                received = 0
+                if len(ids) > 1:
+                    records = await connection.request(action, MAX_DATA_BATCH_BYTES, payload=b"".join(ids), sub_action=RecoverSubAction.DATA_BATCH, timeout=60)
+                    for content in decode_object_batch(records, ids, session, object_type=TYPE_DATA):
+                        received += 1
+                        yield cast("DataContent", content)
+                        del content
+                    del records
+                async with aclosing(read_ahead((object_id, TYPE_DATA) for object_id in ids[received:])) as objects:
+                    async for content in objects:
+                        yield cast("DataContent", content)
+
             if entries is None:
                 root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
                 if path is None:
@@ -147,7 +153,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                 for index, (target, entry) in enumerate(entries, start=1):
                     with _destination_parent(target, create=True) as parent, TemporaryDirectory(dir=f"/proc/self/fd/{parent}", prefix=".8472backup-recover-") as directory:
                         staged = Path(directory) / "entry"
-                        await _write_entry(entry, staged, read_metadata, read_ahead)
+                        await _write_entry(entry, staged, read_metadata, read_ahead, read_small_files if headroom >= _DATA_BATCH_HEADROOM else None)
                         if index == len(entries):
                             await connection.finish(action)
                         _publish_entry(staged, parent, target.name or ".", overwrite=overwrite)
@@ -162,6 +168,20 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
 
 
 def decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession) -> Iterator[MetaContent]:
+    """Yield the authenticated metadata in an ordered batch reply."""
+    for content in decode_object_batch(records, group, session, object_type=TYPE_METADATA):
+        yield cast("MetaContent", content)
+
+
+def small_file_chunk(entry: MetaContent) -> tuple[ObjectId, int] | None:
+    """Return the chunk and byte count of a file eligible for small-file batching."""
+    size = entry.metadata.get("size")
+    if type(size) is int and 0 < size <= _SMALL_FILE_BYTES and len(entry.chunk_ids) == 1:
+        return entry.chunk_ids[0], size
+    return None
+
+
+def decode_object_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession, *, object_type: int) -> Iterator[ArchiveContent]:
     """Verify each returned record against its position in the requested ID list."""
     offset = 0
     for index, object_id in enumerate(group, start=1):
@@ -171,8 +191,9 @@ def decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: 
         start = offset + HEADER_SIZE
         offset = start + obj.length
         if offset > len(records) or (index == len(group) and offset != len(records)):
-            raise ValueError("Invalid recovery metadata batch response")
-        yield cast("MetaContent", session.decrypt_content(obj, records[start:offset], expected_id=object_id, expected_type=TYPE_METADATA))
+            kind = "recovery metadata" if object_type == TYPE_METADATA else "data"
+            raise ValueError(f"Invalid {kind} batch response")
+        yield session.decrypt_content(obj, records[start:offset], expected_id=object_id, expected_type=object_type)
 
 
 async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, session: ReadSession, request: FrameHeader | None = None) -> ArchiveContent:
@@ -302,6 +323,9 @@ async def _write_entry(
     path: Path,
     read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]],
     read_ahead: Callable[[Iterable[tuple[ObjectId, int]]], AsyncGenerator[ArchiveContent]],
+    read_small_files: Callable[[tuple[ObjectId, ...]], AsyncGenerator[DataContent]] | None,
+    *,
+    prefetched: DataContent | None = None,
 ) -> None:
     """Stage one entry and stream its children or data chunks."""
     entry_type = entry.metadata["type"]
@@ -312,9 +336,31 @@ async def _write_entry(
     permissions = int(mode, 8) & 0o777
     if entry_type == "directory":
         path.mkdir(mode=0o700)
+        small_files: list[tuple[Path, MetaContent, ObjectId]] = []
+
+        async def write_small_group() -> None:
+            """Install the queued siblings as their authenticated chunks arrive."""
+            if not small_files or read_small_files is None:
+                return
+            ids = tuple(object_id for _, _, object_id in small_files)
+            async with aclosing(read_small_files(ids)) as chunks:
+                for child_path, child, _ in small_files:
+                    await _write_entry(child, child_path, read_metadata, read_ahead, read_small_files, prefetched=await anext(chunks))
+            small_files.clear()
+
         async with aclosing(read_metadata(entry.children.values())) as children:
             for name in entry.children:
-                await _write_entry(await anext(children), path / os.fsdecode(name), read_metadata, read_ahead)
+                child = await anext(children)
+                child_path = path / os.fsdecode(name)
+                small = small_file_chunk(child) if read_small_files is not None else None
+                if small is not None:
+                    small_files.append((child_path, child, small[0]))
+                    if len(small_files) == MAX_DATA_BATCH_IDS:
+                        await write_small_group()
+                else:
+                    await write_small_group()
+                    await _write_entry(child, child_path, read_metadata, read_ahead, read_small_files)
+            await write_small_group()
     elif entry_type == "symlink":
         path.symlink_to(metadata_path(entry, "target_b64"))
     else:
@@ -326,7 +372,7 @@ async def _write_entry(
         async with aclosing(read_ahead(references)) as objects:
             with path.open("xb") as output:
                 for _ in entry.chunk_ids:
-                    chunk = cast("DataContent", await anext(objects))
+                    chunk = prefetched if prefetched is not None else cast("DataContent", await anext(objects))
                     written += len(chunk.data)
                     if written > size:
                         raise ValueError("Recovered chunks exceed the archived file size")

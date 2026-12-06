@@ -38,7 +38,7 @@ from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.restore_operations import decode_metadata_batch
+from p8472backup.client.restore_operations import decode_metadata_batch, decode_object_batch
 from p8472backup.client.state import BackupMode, ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.protocol import header
@@ -692,14 +692,15 @@ months = 1
             assert isinstance(chunk, DataContent) and chunk.data == expected
 
 
-def test_metadata_batch_verifies_complete_records_in_requested_order() -> None:
+@pytest.mark.parametrize("data_batch", (False, True), ids=("metadata", "data"))
+def test_object_batch_verifies_complete_records_in_requested_order(data_batch: bool) -> None:
     key, client_id, key_id = bytes(KEY_SIZE), uuid4(), uuid4()
     id_hash = ObjectIdHash.BLAKE3
     id_key = derive_id_key(key, client_id=client_id, key_id=key_id, id_hash=id_hash)
     writer = WriteSession(key, client_id=client_id, key_id=key_id)
     reader = ReadSession(key, client_id=client_id, key_id=key_id)
-    first = MetaContent({"type": "directory", "mode": "0755"})
-    second = MetaContent({"type": "directory", "mode": "0700"})
+    first = DataContent(COMPRESSION_NONE, 5, b"first") if data_batch else MetaContent({"type": "directory", "mode": "0755"})
+    second = DataContent(COMPRESSION_NONE, 6, b"second") if data_batch else MetaContent({"type": "directory", "mode": "0700"})
     first_header, first_body = writer.encrypt_content(first, id_key, id_hash=id_hash)
     second_header, second_body = writer.encrypt_content(second, id_key, id_hash=id_hash)
     root = SnapshotRootContent({"backup_config": {}, "hash": id_hash.value}, (first_header.object_id, second_header.object_id))
@@ -709,14 +710,21 @@ def test_metadata_batch_verifies_complete_records_in_requested_order() -> None:
     second_record = second_header.to_header() + second_body
     ids = (first_header.object_id, second_header.object_id)
 
-    assert list(decode_metadata_batch(first_record + second_record, ids, reader)) == [first, second]
-    assert list(decode_metadata_batch(first_record, ids, reader)) == [first]
-    assert list(decode_metadata_batch(b"", ids, reader)) == []
+    def decode(records: bytes) -> list[ArchiveContent]:
+        if data_batch:
+            return list(decode_object_batch(records, ids, reader, object_type=TYPE_DATA))
+        return list(decode_metadata_batch(records, ids, reader))
+
+    assert decode(first_record + second_record) == [first, second]
+    assert decode(first_record) == [first]
+    assert decode(b"") == []
     with pytest.raises(ValueError, match="Unexpected object ID"):
-        list(decode_metadata_batch(second_record + first_record, ids, reader))
+        decode(second_record + first_record)
     for malformed in (first_record + second_record[:-1], first_record + second_record + b"extra"):
-        with pytest.raises(ValueError, match="Invalid recovery metadata batch response"):
-            list(decode_metadata_batch(malformed, ids, reader))
+        with pytest.raises(ValueError, match="batch response"):
+            decode(malformed)
+    with pytest.raises(ValueError, match="Object authentication failed"):
+        decode(first_record + second_record[:-1] + bytes((second_record[-1] ^ 1,)))
 
 
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -796,19 +804,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             assert (folder / "link").is_symlink()
             keep = folder / "keep.txt"
             keep.write_bytes(b"unrelated file")
-            select = unix_socket._select_recovery_snapshot
-            batch_selection: list[bool] = []
-
-            def legacy_select(server: ServerFacade, client_id: UUID, payload: bytes) -> bytes:
-                requested_batch = "metadata_batch" in json.loads(payload)
-                batch_selection.append(requested_batch)
-                if requested_batch:
-                    raise ValueError("Invalid recovery selection")
-                return select(server, client_id, payload)
-
-            with patch.object(unix_socket, "_select_recovery_snapshot", legacy_select):
-                assert await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination) == (0, b"", b"")
-            assert batch_selection == [True, False]
+            assert await _run_client(version_environment, "recover", str(source), "--snapshot", str(old.snapshot_id), "--force", cwd=folder_destination) == (0, b"", b"")
             assert (folder / "report.txt").read_bytes() == b"old report"
             assert (folder / "link").readlink() == Path("report.txt")
             assert keep.read_bytes() == b"unrelated file"
@@ -909,8 +905,9 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
     docs, notes = tmp_path / "docs", tmp_path / "notes.txt"
     nested = docs / "nested"
     nested.mkdir(parents=True)
-    report, skipped = nested / "report.txt", nested / "skip.tmp"
+    report, peer, skipped = nested / "report.txt", nested / "report2.txt", nested / "skip.tmp"
     report.write_bytes(b"archived report")
+    peer.write_bytes(b"second report")
     large = nested / "large.bin"
     large_data = bytes(range(256)) * (33 * 1024**2 // 256)
     large.write_bytes(large_data)
@@ -934,9 +931,14 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             docs.rename(tmp_path / "offline-docs")
             notes.rename(tmp_path / "offline-notes")
 
-            with patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")):
+            with (
+                patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")),
+                patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as recover_batches,
+            ):
                 assert await _run_client(version_environment, "recover", str(docs), cwd=recovered) == (0, b"", b"")
+            assert [len(call.args[1]) for call in recover_batches.call_args_list if call.kwargs["data_batch"]] == [64]
             assert (recovered / report_path).read_bytes() == b"archived report"
+            assert (recovered / peer.relative_to("/")).read_bytes() == b"second report"
             assert (recovered / large.relative_to("/")).read_bytes() == large_data
             assert not (recovered / skipped_path).exists()
             assert not (recovered / notes_path).exists()
@@ -945,7 +947,9 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
 
             client_config = config_directory / "client.toml"
             client_config.write_text("[common]\nmax_rss = 1\n", encoding="utf-8")
-            assert await _run_client(version_environment, "restore", "--set", "first", cwd=restored) == (0, b"", b"")
+            with patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as low_memory_batches:
+                assert await _run_client(version_environment, "restore", "--set", "first", cwd=restored) == (0, b"", b"")
+            low_memory_batches.assert_not_called()
             client_config.unlink()
             assert (restored / report_path).read_bytes() == b"archived report"
             assert (restored / large.relative_to("/")).read_bytes() == large_data
@@ -961,9 +965,12 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert status == 1 and stdout.count(b"[y/N]") == 1 and b"Recovery cancelled" in stderr
             assert (restored / report_path).read_bytes() == b"local report"
             assert (restored / notes_path).read_bytes() == b"local notes"
-            status, stdout, stderr = await _run_client(version_environment, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=restored, input_data=b"Y\n")
+            with patch.object(header, "MAX_DATA_BATCH_BYTES", 0), patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as restore_batches:
+                status, stdout, stderr = await _run_client(version_environment, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=restored, input_data=b"Y\n")
             assert status == 0 and stdout.count(b"[y/N]") == 1 and not stderr
+            assert [len(call.args[1]) for call in restore_batches.call_args_list if call.kwargs["data_batch"]] == [64]
             assert (restored / report_path).read_bytes() == b"archived report"
+            assert (restored / peer.relative_to("/")).read_bytes() == b"second report"
             assert (restored / notes_path).read_bytes() == b"archived notes"
             assert extra.read_bytes() == b"unrelated file"
             (restored / notes_path).write_bytes(b"local notes")
@@ -1018,6 +1025,16 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
             assert await read(first.snapshot_id, first_root) == first_root.to_header() + body
             assert catalogue_checks.call_count == 1
             assert index_rebuilds.call_count == 1
+
+            scope = set_id.bytes + first.snapshot_id.bytes
+            record = first_object.to_header() + body
+            batch = scope + first_object.object_id * 2
+            assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.DATA_BATCH) == record * 2
+            with patch.object(header, "MAX_DATA_BATCH_BYTES", len(record)):
+                assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.DATA_BATCH) == record
+            for other_id in (first_root.object_id, other_object.object_id):
+                with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                    await connector.request(Action.MOUNT, 4096, payload=scope + first_object.object_id + other_id, sub_action=header.MountSubAction.DATA_BATCH)
 
             for path in (catalogue, checkpoint):
                 original = path.read_bytes()
@@ -1097,6 +1114,11 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     (docs / "pivot").symlink_to(tmp_path)
     (docs / "traverse").symlink_to(f"pivot/../{tmp_path.name}/note")
     (docs / "escape").symlink_to("../../../../../../../../etc/passwd")
+    small = docs / "small"
+    small.mkdir()
+    small_files = {name: b"contents of " + name for name in (b"a", b"b", b"c", b"d")}
+    for filename, data in small_files.items():
+        (small / os.fsdecode(filename)).write_bytes(data)
     note.write_text("second root", encoding="utf-8")
     config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
     config.write_text('[common]\npaths = ["../docs", "../note"]\n', encoding="utf-8")
@@ -1147,7 +1169,18 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         folder = await browse(operations, tuple(map(os.fsencode, docs.parts[1:])), old_inode)
         files: list[bytes] = []
         await operations.readdir(folder, 0, files)
-        assert set(files) == {b"report", b"symlink", b"absolute", b"pivot", b"traverse", b"escape"}
+        assert set(files) == {b"report", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
+        small_inode = await browse(operations, (b"small",), folder)
+        with patch.object(operations, "_cache_limit", 1024**2), patch.object(operations, "_request", wraps=operations._request) as reads:
+            listed: list[bytes] = []
+            await operations.readdir(small_inode, 0, listed)
+            assert set(listed) == small_files.keys()
+            assert [call.args[0] for call in reads.call_args_list] == [header.MountSubAction.METADATA_BATCH]
+            reads.reset_mock()
+            for name in listed:
+                inode = await browse(operations, (name,), small_inode)
+                assert await operations.read(inode, 0, 100) == small_files[name]
+            assert [call.args[0] for call in reads.call_args_list] == [header.MountSubAction.OBJECT, header.MountSubAction.DATA_BATCH]
         link = await browse(operations, (b"symlink",), folder)
         assert await operations.readlink(link, None) == b"report"
         from_root = b"../" * len(docs.parts[1:])
@@ -1186,6 +1219,8 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             scope = set_id.bytes + old.snapshot_id.bytes
             with pytest.raises(ValueError, match="Invalid mount request header"):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope, sub_action=header.MountSubAction.OBJECT, command=command)
+            with pytest.raises(ValueError, match="Invalid mount request header"):
+                await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + old.root_id * (header.MAX_DATA_BATCH_IDS + 1), sub_action=header.MountSubAction.DATA_BATCH, command=command)
             with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + latest.root_id, sub_action=header.MountSubAction.OBJECT, command=command)
             assert set(mount._mount_tree(listing, name=None, sets=None, snapshot_id=None).children) == {b"first", b"empty"}

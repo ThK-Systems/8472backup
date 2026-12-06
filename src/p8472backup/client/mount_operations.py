@@ -33,10 +33,12 @@ from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_config_dir
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ReadSession
-from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_snapshot_object, metadata_path
+from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_object_batch, decode_snapshot_object, metadata_path, small_file_chunk
 from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import (
+    MAX_DATA_BATCH_BYTES,
+    MAX_DATA_BATCH_IDS,
     MAX_LIST_BYTES,
     MAX_METADATA_BATCH_BYTES,
     MAX_METADATA_BATCH_IDS,
@@ -79,6 +81,8 @@ class _Inode:
     references: int = 0
     children: dict[bytes, _Inode] = field(default_factory=dict[bytes, "_Inode"])
     chunk_ends: array[int] = field(default_factory=lambda: array("Q"))
+    listed_chunks: tuple[tuple[ObjectId, int], ...] = ()
+    last_small_read: int | None = None
 
 
 def _mount_tree(data: bytes, *, name: str | None, sets: list[str] | None, snapshot_id: UUID | None) -> _Entry:
@@ -401,13 +405,24 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             for group in batched(islice(names, start_id, None), MAX_METADATA_BATCH_IDS):
                 ids = tuple(dict.fromkeys(references[name] for name in group if name in references and name not in node.children and (name not in overlays or overlays[name].metadata is None)))
                 prefetched = await self._metadata(node.scope, ids) if len(ids) > 1 else {}
+                small_files: list[tuple[_Inode, ObjectId, int]] = []
+                group_end = index + len(group)
                 for name in group:
                     child = await self._child(node, name, prefetched)
-                    index += 1
-                    if not pyfuse3.readdir_reply(token, name, child.attributes, index):
+                    if not pyfuse3.readdir_reply(token, name, child.attributes, index + 1):
                         self._drop_reference(child, 0)
-                        return
+                        break
+                    index += 1
                     child.references += 1
+                    metadata = child.entry.metadata
+                    if child.scope == node.scope and metadata is not None and (small := small_file_chunk(metadata)) is not None:
+                        small_files.append((child, *small))
+                # Share the bounded group among the files accepted by the kernel.
+                listed_chunks = tuple((object_id, size) for _, object_id, size in small_files)
+                for child, _, _ in small_files:
+                    child.listed_chunks = listed_chunks
+                if index < group_end:
+                    return
 
     async def releasedir(self, fh: int) -> None:
         """Release an open directory handle."""
@@ -483,19 +498,69 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         inside_snapshot = b"/".join(chain((name for name, _ in path[1:]), unresolved))
         return from_root + (inside_snapshot or b".")
 
-    async def _chunk(self, scope: _Snapshot, object_id: ObjectId) -> bytes:
-        """Read an authenticated data chunk and keep a bounded byte cache."""
-        key = (scope, object_id)
-        if (data := self._chunks.get(key)) is not None:
-            self._chunks.move_to_end(key)
-            return data
-        data = cast("DataContent", await self._object(scope, object_id, TYPE_DATA)).data
+    def _cache_chunk(self, scope: _Snapshot, object_id: ObjectId, data: bytes) -> None:
+        """Keep a verified chunk within the mount's byte budget."""
         if 0 < len(data) <= self._cache_limit:
             while self._cached_bytes + len(data) > self._cache_limit:
                 _, oldest = self._chunks.popitem(last=False)
                 self._cached_bytes -= len(oldest)
-            self._chunks[key] = data
+            self._chunks[scope, object_id] = data
             self._cached_bytes += len(data)
+
+    async def _prefetch_chunks(self, node: _Inode, scope: _Snapshot, requested: ObjectId) -> bytes | None:
+        """Read ahead within a listed group after a different small file was read."""
+        parent = node.parent
+        if parent is None or parent.last_small_read in (None, node.number):
+            return None
+
+        sizes = {requested: node.attributes.st_size}
+        remaining = min(self._cache_limit, MAX_DATA_BATCH_BYTES) - node.attributes.st_size
+        for object_id, size in node.listed_chunks:
+            if len(sizes) == MAX_DATA_BATCH_IDS:
+                break
+            if size <= remaining and object_id not in sizes and (scope, object_id) not in self._chunks:
+                sizes[object_id] = size
+                remaining -= size
+        if len(sizes) == 1:
+            return None
+
+        ids = tuple(sizes)
+        session = await self._snapshot_session(scope)
+        try:
+            records = await self._request(MountSubAction.DATA_BATCH, scope, MAX_DATA_BATCH_BYTES, *ids)
+        except OSError as error:
+            if error.errno != errno.EAGAIN:
+                raise
+            return None
+        except ValueError as error:
+            if str(error) != MOUNT_READ_FAILED:
+                raise
+            return None
+
+        decoded: list[tuple[ObjectId, bytes]] = []
+        try:
+            for object_id, content in zip(ids, decode_object_batch(records, ids, session, object_type=TYPE_DATA), strict=False):
+                data = cast("DataContent", content).data
+                if len(data) != sizes[object_id]:
+                    return None
+                decoded.append((object_id, data))
+        except ValueError:
+            # Retry the requested chunk independently if a speculative batch fails verification.
+            return None
+        for object_id, data in decoded:
+            self._cache_chunk(scope, object_id, data)
+        return decoded[0][1] if decoded else None
+
+    async def _chunk(self, node: _Inode, scope: _Snapshot, object_id: ObjectId) -> bytes:
+        """Read an authenticated data chunk on demand."""
+        key = (scope, object_id)
+        if (data := self._chunks.get(key)) is not None:
+            self._chunks.move_to_end(key)
+            return data
+        if node.listed_chunks and (data := await self._prefetch_chunks(node, scope, object_id)) is not None:
+            return data
+        data = cast("DataContent", await self._object(scope, object_id, TYPE_DATA)).data
+        self._cache_chunk(scope, object_id, data)
         return data
 
     async def read(self, fh: int, off: int, size: int) -> bytes:
@@ -514,7 +579,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         result = bytearray()
         with _filesystem_errors():
             while start < end:
-                data = await self._chunk(scope, metadata.chunk_ids[index])
+                data = await self._chunk(node, scope, metadata.chunk_ids[index])
                 stop = start + len(data)
                 last = index == len(metadata.chunk_ids) - 1
                 if not data or stop > file_size or last != (stop == file_size):
@@ -525,6 +590,8 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                     result.extend(memoryview(data)[max(0, off - start) : end - start])
                 start = stop
                 index += 1
+        if node.listed_chunks and node.parent is not None:
+            node.parent.last_small_read = node.number
         return bytes(result)
 
     async def release(self, fh: int) -> None:
