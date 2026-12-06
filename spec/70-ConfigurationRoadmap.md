@@ -31,7 +31,7 @@ Status: medium-term inventory, 2026-11-13. The [main specification](10-8472backu
 | Minimum protection duration | Configurable | The façade and scheduled maintenance use seven days by default. Effective expiry is the later of the stored deadline and the commit time plus the configured interval. Retention may delete a snapshot only after this deadline. Per-repository configuration remains planned. |
 | Chunk sizes | Planned | Server-defined minimum, target, and maximum, communicated to the source before chunking. Initial defaults: 512 KiB, approximately 2 MiB, and 8 MiB. Larger configurations are possible within supported implementation and stored-object limits. Host/set configuration scope and validation remain open. |
 | Pull schedule | Configurable | Start the daily server batch at 02:00 UTC by default. Run registered pull jobs one at a time, with a configurable pause of five minutes by default between jobs. Push hosts use an external client-side scheduler. |
-| Cron expressions for pull schedules | Candidate | If schedules per host or backup set need cron expressions, consider Debian Trixie's `python3-croniter` for calculating run times from UTC timestamps supplied by the trusted clock. The server scheduler remains responsible for starting jobs. |
+| Cron expressions for pull schedules | Candidate | If schedules per host or backup set need cron expressions, consider Debian Forky's `python3-croniter` for calculating run times from UTC timestamps supplied by the trusted clock. The server scheduler remains responsible for starting jobs. |
 | Concurrent backup-set operations | Configurable | The common backup entry point allows up to three active backups per server process by default. The scheduler waits for capacity before dispatching a pull. The push wait response is part of client transport. |
 | Repository location | Configurable | `storage.storage_root` enables repository commands, pull discovery, and scheduled maintenance. The default server starts without a repository root and can answer version requests. |
 | Unix socket path | Configurable | The local listener and SSH connector use `/run/user/<uid>/8472backup.sock` by default, where `<uid>` is the effective server user ID. |
@@ -52,7 +52,7 @@ Do not turn every implementation constant into an option. Add a setting when its
 
 ## Current decisions and change rules
 
-- **During development, object IDs use HMAC-SHA-256 with 32-byte binary output. The algorithm is not configurable on either client or server.** An explicit code change before release, potentially to keyed BLAKE3, remains possible. Migration design and implementation are deferred. There is no user-facing hash-algorithm selection or ID-length field.
+- Object IDs use 32-byte keyed BLAKE3 by default. Client `init` and `add-set` can select HMAC-SHA-256 instead. The set's choice is fixed for writing and each snapshot records its own algorithm for reading. Changing the algorithm for an existing set is deferred.
 - The maximum stored object body is **16 GiB**, including any subheader and cryptographic envelope. This is a fixed upper bound, not a request for a size option.
 - Snapshot membership, server commit time, and protection authority are server-owned state, not client configuration values.
 - Capture the applicable configuration once per run and exchange validated operational configuration before object queries or data transfer. Preserve the used backup description encrypted with the snapshot.

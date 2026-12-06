@@ -4,12 +4,13 @@ from unittest.mock import patch
 from uuid import UUID
 
 import pytest
+from blake3 import blake3
 from cryptography.exceptions import InvalidTag
 
 from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD, object_padding, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import encryption
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, decrypt_object, derive_id_key, derive_protection_key, protect_key, unprotect_key
@@ -158,15 +159,21 @@ def test_rejects_invalid_encryption_inputs(key: bytes, session_id: bytes, nonce:
         decrypt_object(key, _HEADER, b"", client_id=_CLIENT_ID, key_id=_KEY_ID, session_id=session_id, nonce=nonce)
 
 
-def test_derives_stable_id_key_with_expected_hkdf_parameters() -> None:
-    # Reference output from the OpenSSL CLI with the key UUID salt and client UUID context.
-    expected = bytes.fromhex("2874fc52cea80dc937a6c9daefb7b313ba4fc6e110d0657a8c6833a755c69c29")
-
-    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID) == expected
-    assert derive_id_key(_ENCRYPTION_KEY, client_id=UUID(int=3), key_id=_KEY_ID) != expected
-    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=UUID(int=3)) != expected
+@pytest.mark.parametrize(
+    ("id_hash", "expected_hex"),
+    (
+        (ObjectIdHash.SHA256, "dd2f9892bad32df0deb7df2b4d0f80ca1082452c9f6d70c181ed8680b3e2f426"),
+        (ObjectIdHash.BLAKE3, "65cc11fa272eae91ad28fdc9bb4bd6dedf697510ff403742bcce077fd0ccacbb"),
+    ),
+)
+def test_derives_stable_id_key_with_expected_hkdf_parameters(id_hash: ObjectIdHash, expected_hex: str) -> None:
+    # Reference output from the OpenSSL CLI with the key UUID salt and algorithm-specific context.
+    expected = bytes.fromhex(expected_hex)
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID, id_hash=id_hash) == expected
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=UUID(int=3), key_id=_KEY_ID, id_hash=id_hash) != expected
+    assert derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=UUID(int=3), id_hash=id_hash) != expected
     with pytest.raises(ValueError, match="32 bytes"):
-        derive_id_key(b"", client_id=_CLIENT_ID, key_id=_KEY_ID)
+        derive_id_key(b"", client_id=_CLIENT_ID, key_id=_KEY_ID, id_hash=id_hash)
 
 
 def test_identifies_same_bytes_in_distinct_object_types() -> None:
@@ -177,12 +184,19 @@ def test_identifies_same_bytes_in_distinct_object_types() -> None:
     assert len(ids) == len(inputs)
 
 
+def test_keyed_blake3_object_ids_use_their_own_key_and_the_type_prefix() -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID, id_hash=ObjectIdHash.BLAKE3)
+    assert id_key != derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    expected = blake3(b"\x01\x00" + _PLAINTEXT, key=id_key).digest()
+    assert identify_content(id_key, TYPE_DATA, _PLAINTEXT, id_hash=ObjectIdHash.BLAKE3) == expected
+
+
 @pytest.mark.parametrize(
     ("object_type", "content"),
     (
         (TYPE_DATA, DataContent(COMPRESSION_NONE, 3, b"abc")),
         (TYPE_METADATA, MetaContent({"type": "directory"}, children={b"child": b"c" * 32})),
-        (TYPE_SNAPSHOT, SnapshotRootContent({"backup_config": {}}, (b"r" * 32,))),
+        (TYPE_SNAPSHOT, SnapshotRootContent({"backup_config": {}, "hash": "sha256"}, (b"r" * 32,))),
     ),
 )
 def test_round_trips_all_encrypted_contents_with_stable_ids(object_type: int, content: ArchiveContent) -> None:
@@ -214,7 +228,7 @@ def test_round_trips_all_encrypted_contents_with_stable_ids(object_type: int, co
     (
         DataContent(COMPRESSION_NONE, 1280, b"8472backup" * 128),
         MetaContent({"type": "directory"}, children={f"report-{index}".encode(): index.to_bytes(32, "little") for index in range(32)}),
-        SnapshotRootContent({"backup_config": {"common": {"paths": [f"/srv/backup-{index}" for index in range(32)]}}}),
+        SnapshotRootContent({"backup_config": {"common": {"paths": [f"/srv/backup-{index}" for index in range(32)]}}, "hash": "sha256"}),
     ),
 )
 def test_encrypted_compression_preserves_the_object_id(codec: int, module: str, content: ArchiveContent) -> None:
@@ -267,3 +281,22 @@ def test_rejects_authenticated_content_with_incorrect_id() -> None:
 
     with pytest.raises(ValueError, match="Object content does not match its ID"):
         decrypt_content(_ENCRYPTION_KEY, id_key, header, session.session_id + nonce + ciphertext, client_id=_CLIENT_ID, key_id=_KEY_ID, expected_id=header.object_id, expected_type=TYPE_DATA)
+
+
+@pytest.mark.parametrize(
+    ("fields", "error", "message"),
+    (
+        ({}, KeyError, "hash"),
+        ({"hash": "sha512"}, ValueError, "not a valid ObjectIdHash"),
+        ({"hash": "blake3"}, ValueError, "Object content does not match its ID"),
+    ),
+)
+def test_authenticated_root_requires_a_supported_hash_matching_its_id(fields: dict[str, object], error: type[Exception], message: str) -> None:
+    id_key = derive_id_key(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    writer = WriteSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    reader = ReadSession(_ENCRYPTION_KEY, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    root = SnapshotRootContent({"backup_config": {}, **fields})
+    header, body = writer.encrypt_content(root, id_key)
+
+    with pytest.raises(error, match=message):
+        reader.decrypt_content(header, body, expected_id=header.object_id, expected_type=TYPE_SNAPSHOT)

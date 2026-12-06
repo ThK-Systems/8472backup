@@ -47,7 +47,7 @@ async def restore(*, server: str | None, name: str | None, snapshot_id: UUID | N
 
 async def _restore_snapshot(action: Action, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool, path: PurePosixPath | None) -> None:
     """Select and unlock a snapshot, then verify and install the requested entries."""
-    from p8472backup.client.encryption import ReadSession, derive_id_key
+    from p8472backup.client.encryption import ReadSession
 
     overwrite = force
     if path is not None and not overwrite and _destination_exists(path):
@@ -81,7 +81,6 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
     encryption_key = await BackupOperations.unlock_key(state, UUID(bytes=selected[:UUID_BYTES]), command=command)
-    id_key = derive_id_key(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
     session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.default_key_id)
     read_window = _READ_AHEAD if client_rss_headroom(config_directory) >= _READ_AHEAD_HEADROOM else 1
     metadata_window = MAX_METADATA_BATCH_IDS if metadata_batch and read_window > 1 else 1
@@ -97,7 +96,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
             expected_root_id = root_id
 
             async def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
-                return await read_snapshot_object(connection, action, object_id, object_type, session=session, id_key=id_key)
+                return await read_snapshot_object(connection, action, object_id, object_type, session=session)
 
             async def read_metadata(ids: Iterable[ObjectId]) -> AsyncGenerator[MetaContent]:
                 """Read sibling metadata in bounded batches and decode each entry on demand."""
@@ -108,7 +107,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                         records = await connection.request(action, MAX_METADATA_BATCH_BYTES, payload=b"".join(group), sub_action=RecoverSubAction.METADATA_BATCH, timeout=60)
                         buffered_metadata += len(records)
                         try:
-                            for entry in _decode_metadata_batch(records, group, session, id_key):
+                            for entry in _decode_metadata_batch(records, group, session):
                                 received += 1
                                 yield entry
                                 del entry
@@ -128,7 +127,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
                     pending.append((object_id, object_type, frame))
                 while pending:
                     object_id, object_type, frame = pending.popleft()
-                    yield await read_snapshot_object(connection, action, object_id, object_type, session=session, id_key=id_key, request=frame)
+                    yield await read_snapshot_object(connection, action, object_id, object_type, session=session, request=frame)
                     following = next(remaining, None)
                     if following is not None:
                         object_id, object_type = following
@@ -162,7 +161,7 @@ async def _restore_snapshot(action: Action, *, server: str | None, name: str | N
         overwrite = True
 
 
-def _decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession, id_key: bytes) -> Iterator[MetaContent]:
+def _decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession) -> Iterator[MetaContent]:
     """Verify each returned record against its position in the requested ID list."""
     offset = 0
     for index, object_id in enumerate(group, start=1):
@@ -173,17 +172,17 @@ def _decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session:
         offset = start + obj.length
         if offset > len(records) or (index == len(group) and offset != len(records)):
             raise ValueError("Invalid recovery metadata batch response")
-        yield cast("MetaContent", session.decrypt_content(id_key, obj, records[start:offset], expected_id=object_id, expected_type=TYPE_METADATA))
+        yield cast("MetaContent", session.decrypt_content(obj, records[start:offset], expected_id=object_id, expected_type=TYPE_METADATA))
 
 
-async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, session: ReadSession, id_key: bytes, request: FrameHeader | None = None) -> ArchiveContent:
+async def read_snapshot_object(connection: ClientConnection, action: Action, object_id: ObjectId, object_type: int, *, session: ReadSession, request: FrameHeader | None = None) -> ArchiveContent:
     """Fetch and authenticate one object from the open snapshot."""
     if request is None:
         payload = await connection.request(action, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, payload=object_id, sub_action=RecoverSubAction.OBJECT, timeout=60)
     else:
         payload = await connection.read_response(request, HEADER_SIZE + MAX_OBJECT_BODY_SIZE, timeout=60)
     obj = Object.from_header(payload[:HEADER_SIZE])
-    return session.decrypt_content(id_key, obj, payload[HEADER_SIZE:], expected_id=object_id, expected_type=object_type)
+    return session.decrypt_content(obj, payload[HEADER_SIZE:], expected_id=object_id, expected_type=object_type)
 
 
 def _archive_path(path: str) -> PurePosixPath:

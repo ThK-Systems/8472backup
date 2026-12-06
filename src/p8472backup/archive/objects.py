@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from struct import Struct
 from typing import IO, BinaryIO
 
@@ -33,11 +34,29 @@ ENCRYPTION_AES256_GCM = 1
 ENCRYPTION_AES256_OCB = 2
 
 
-def identify_content(id_key: bytes, object_type: int, content: bytes) -> ObjectId:
+class ObjectIdHash(StrEnum):
+    """Define the supported keyed object ID algorithms."""
+
+    SHA256 = "sha256"
+    BLAKE3 = "blake3"
+
+
+def identify_content(id_key: bytes, object_type: int, content: bytes, *, id_hash: ObjectIdHash = ObjectIdHash.SHA256) -> ObjectId:
     """Compute the stable ID from the object type and its canonical content."""
-    mac = hmac.new(id_key, object_type.to_bytes(2, "little"), "sha256")
-    mac.update(content)
-    return mac.digest()
+    prefix = object_type.to_bytes(2, "little")
+    if id_hash == ObjectIdHash.SHA256:
+        mac = hmac.new(id_key, prefix, "sha256")
+        mac.update(content)
+        return mac.digest()
+
+    try:
+        from blake3 import blake3
+    except ImportError as error:
+        raise ValueError("BLAKE3 object IDs require the python3-blake3 package") from error
+
+    hasher = blake3(prefix, key=id_key)
+    hasher.update(content)
+    return hasher.digest(length=OBJECT_ID_SIZE)
 
 
 @dataclass(frozen=True)

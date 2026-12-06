@@ -1,6 +1,6 @@
 # 8472backup — Purpose, Scope, and Architecture
 
-Specification version: 0.72 — Plan the local server administration CLI, 2026-12-04
+Specification version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -35,11 +35,11 @@ After setup, scheduled backup, protection enforcement, retention, and eligible s
 - Project, distribution, and command name: `8472backup`. Python import-package name: `p8472backup`, where `p` stands for Project. Program names may begin with a digit; normal Python import identifiers may not.
 - Prefer the Python standard library and avoid additional runtime dependencies, especially dependencies with native code, when functionality remains adequate.
 - xxHash is excluded as a project algorithm. Do not add a direct dependency on `libxxhash` or Python xxHash bindings.
-- All external runtime dependencies MUST be available as Debian 13 (`trixie`) packages. Evaluate the APIs and versions actually packaged there. Build and development/test dependencies are exempt from this package-availability restriction. The existing no-pip instruction remains in force; this exception does not select an installation method for development tools.
+- All external runtime dependencies MUST be available as Debian 14 (`forky`) packages. Evaluate the APIs and versions actually packaged there. Build and development/test dependencies are exempt from this package-availability restriction. The existing no-pip instruction remains in force; this exception does not select an installation method for development tools.
 - Do not add an external native runtime dependency solely to improve throughput. An external native runtime dependency requires a demonstrated essential functional or security need and explicit review. The established AEAD implementation required by chapter 7 is a security exception, not a performance optimization. Standard-library modules that use native components supplied with Python are not additional project dependencies.
 - Server: Linux, running as a systemd service.
 - Version 1.0 reference client: Linux.
-- Minimum interpreter: Python 3.14. This minimum is agreed; implementations must also respect the APIs available in the Debian Trixie dependency versions.
+- Minimum interpreter: Python 3.14. This minimum is agreed; implementations must also respect the APIs available in the Debian Forky dependency versions.
 - Later clients: other operating systems where the required Python modules and operating-system facilities are available. Identical feature availability across platforms is not required.
 - Platform-specific paths, file metadata, process operations, and mounting SHOULD have clear boundaries without speculative abstraction frameworks.
 - The client FastCDC boundary scan is implemented in Cython. Other performance-critical project logic stays in portable Python. Further project-owned native code, platform-specific SIMD paths, and CPU-specific scan kernels require explicit approval from the project owner.
@@ -98,7 +98,7 @@ Transport authentication is separate from encryption keys and stable UUIDs. SSH 
 | Backup encryption | AES-256-GCM via `cryptography` with the stored body defined in chapter 7 | Remote object upload and verified filesystem restore |
 | Key lifecycle | HKDF-SHA-256 derives separate identifier and session keys from one protected key-domain key | Passphrase changes and key-domain replacement |
 | Passphrase protection | Argon2id via `cryptography` with 128 MiB, three passes, and four lanes; AES-256-GCM key wrapping | Unattended unlocking and retrieval for backup and restore |
-| Deduplication identifiers | Development uses HMAC-SHA-256 over object type and canonical plaintext with fixed 32-byte binary IDs | Pre-release algorithm review and migration |
+| Deduplication identifiers | Each set fixes keyed BLAKE3 (default) or HMAC-SHA-256 over object type and canonical plaintext with fixed 32-byte binary IDs. Each snapshot records its algorithm in the authenticated root. | Future algorithm changes for an existing set |
 | Snapshots | Independent snapshot roots, server snapshot JSON, binary object catalogues, and publication through a server-owned register | Exact JSON schemas, registry integrity and recovery, development-format transition |
 | Physical storage | Packs of independently encrypted objects from the first snapshot increment, following Borg 2's logical/physical separation | Layout, sizes, recovery, concurrency |
 | Cleanup | Asynchronous jobs reclaim retired scopes and compact packs during idle periods. The server validates registered snapshot catalogues and marks referenced objects for compaction. | Idle admission, frequency, threshold, crash recovery, and whether a persistent reference index is needed later |

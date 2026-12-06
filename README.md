@@ -41,7 +41,7 @@ Both modes use SSH and the same server-side retention and protection rules.
 
 ## 🛠️ Technology
 
-8472backup uses Python 3.14 or later. External runtime dependencies must be available as Debian trixie packages. The project aims to keep dependencies small.
+8472backup uses Python 3.14 or later. External runtime dependencies must be available as Debian Forky packages. The client uses `python3-blake3` for keyed BLAKE3 object IDs. The project aims to keep dependencies small.
 
 ---
 

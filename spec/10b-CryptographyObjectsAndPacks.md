@@ -1,6 +1,6 @@
 # 8472backup — Cryptography, Objects, and Packs
 
-Specification version: 0.72 — Plan the local server administration CLI, 2026-12-04
+Specification version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -68,9 +68,11 @@ The common header declares `length = N + 52`. Its `type` selects the content cod
 
 ### 7.4 Stable identifiers remain independent of sessions
 
-Deduplication identifiers MUST remain stable within their configured host/set key domain across writing sessions. The client derives a 32-byte identifier key from the key-domain key using HKDF-SHA-256. The salt is the key-domain UUID as 16 binary bytes. The `info` bytes are `b"8472backup object ID v1\0"` followed by the client UUID as 16 binary bytes.
+Deduplication identifiers MUST remain stable for the configured hash and host/set key domain across writing sessions. The client derives a 32-byte identifier key from the key-domain key using HKDF-SHA-256. The salt is the key-domain UUID as 16 binary bytes. The `info` bytes consist of a hash-specific prefix followed by the client UUID as 16 binary bytes. The prefix is `b"8472backup BLAKE3 object ID v1\0"` for `blake3` and `b"8472backup SHA256 object ID v1\0"` for `sha256`.
 
-The object ID is HMAC-SHA-256 of the two-byte little-endian object type followed by the canonical content. Type 1 uses the original chunk bytes. Types 2 and 3 use their uncompressed serialization with zero-length padding. The ID width is 32 binary bytes, displayed as 64 hexadecimal characters when needed. Python's standard-library `hmac` implements this development format. Algorithm changes and identity migrations require a separate design decision.
+The object ID is the keyed hash of the two-byte little-endian object type followed by the canonical content. Type 1 uses the original chunk bytes. Types 2 and 3 use their uncompressed serialization with zero-length padding. The ID width is 32 binary bytes, displayed as 64 hexadecimal characters when needed. At registration, the client fixes the backup set's `hash` to `blake3` (the default) or `sha256`. The client uses the Rust-backed Debian Forky package `python3-blake3` for keyed BLAKE3 and Python's standard-library `hmac` for HMAC-SHA-256. Deduplication is shared by sets in the same key domain that use the same hash.
+
+The client uses the set's stored `hash` for new snapshots and includes it in each encrypted snapshot root description. For restore, recovery, and client-side checks, it authenticates the root with AES-GCM before reading the required hash. It uses that hash to verify the root ID and to check any other objects it reads from the snapshot. These pre-release format changes require fresh repositories for existing development states and snapshots.
 
 Session-specific ciphertext MUST NOT define the logical deduplication identity. Existing objects with the same logical ID are reused rather than replaced by a new encryption of the same plaintext.
 
@@ -96,7 +98,7 @@ Migration and unattended unlocking remain OPEN. A passphrase change is not equiv
 
 ### 7.6 Quantum-security review
 
-Evaluate quantum resistance for each cryptographic role, using established primitives available under the Debian Trixie dependency policy. Distinguish symmetric encryption, keyed identifiers, and derivation from high-entropy secrets from asymmetric key exchange and signatures. Assess key-search, forgery, and collision requirements separately; an algorithm name or digest length alone is not a complete security claim.
+Evaluate quantum resistance for each cryptographic role, using established primitives available under the Debian Forky dependency policy. Distinguish symmetric encryption, keyed identifiers, and derivation from high-entropy secrets from asymmetric key exchange and signatures. Assess key-search, forgery, and collision requirements separately; an algorithm name or digest length alone is not a complete security claim.
 
 The client uses HKDF-SHA-256 to derive session keys from high-entropy secret material. Argon2id remains mandatory for the master passphrase. Evaluate the system OpenSSH's hybrid post-quantum key exchange for both push and pull; supported algorithms, enforcement/fallback policy, and authentication-signature coverage remain OPEN.
 ## 8. Object processing, deduplication, and physical storage
@@ -195,7 +197,7 @@ All integer fields are unsigned and little endian, with no alignment padding. Th
 | --- | --- | --- | --- |
 | 0 | `type` | 2-byte unsigned integer (`uint16`) | `1`: data object containing one file chunk; `2`: metadata object describing files, attributes, and chunk references; `3`: snapshot root. Other values are unsupported. |
 | 2 | `version` | 2-byte unsigned integer (`uint16`) | Common object-format version, currently `1`. Other versions are unsupported. |
-| 4 | `id` | 32 binary bytes | HMAC-SHA-256 plaintext identifier during development. The algorithm is not user-configurable; there is no ID-length field. |
+| 4 | `id` | 32 binary bytes | Keyed plaintext identifier. The snapshot root description records the algorithm. |
 | 36 | `length` | 8-byte unsigned integer (`uint64`) | Number of stored body bytes following the header, including any subheader and the entire cryptographic envelope. Maximum: 16 GiB (17,179,869,184 bytes). |
 
 The common header is exactly 44 bytes (`<HH32sQ` in Python's `struct` notation). The header codec rejects unsupported types and versions, IDs of an incorrect length, negative body lengths, and lengths above 16 GiB. Decoding requires exactly 44 input bytes. At this layer, a declared body length of zero is representable; validity of the actual body and cryptographic envelope requires later validation. The codec does not read or allocate the body and does not authenticate it or recompute its ID. A future pack reader must also check that the declared bytes are available. This framing ceiling does not change the chunk-size defaults in chapter 8.2.
@@ -246,7 +248,7 @@ The client encrypts and authenticates the 12-byte subheader, snapshot descriptio
 | --- | --- | --- |
 | 0 | `description_length` | Little-endian unsigned 64-bit stored length of the snapshot description. |
 | 8 | `padding_length` | Little-endian unsigned 32-bit length of the trailing padding. |
-| 12 | Snapshot description | Exactly `description_length` bytes. The compression prefix is followed by a UTF-8 JSON object with the run's effective `backup_config`. |
+| 12 | Snapshot description | Exactly `description_length` bytes. The compression prefix is followed by a UTF-8 JSON object with the run's effective `backup_config` and the required `hash` string (`blake3` or `sha256`). |
 | 12 + `description_length` | Source roots | Ordered 32-byte type 2 object IDs up to the trailing padding. Each ID identifies the top-level entry of a selected source. |
 | After metadata references | Padding | Exactly `padding_length` bytes. |
 

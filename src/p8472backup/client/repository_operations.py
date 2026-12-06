@@ -8,6 +8,7 @@ from pathlib import Path
 from secrets import token_bytes
 from uuid import UUID
 
+from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.config import backup_set_files, find_config_dir, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
@@ -22,7 +23,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3) -> None:
         """Create client state and publish it after repository registration."""
         directory = find_config_dir()
         if directory is None:
@@ -42,6 +43,7 @@ class RepositoryOperations:
             passphrase,
             mode=mode,
             client_id=client_id,
+            id_hash=id_hash,
         ) as (state_path, state):
             if skip_ssh:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
@@ -72,7 +74,7 @@ class RepositoryOperations:
             asyncio.run(self._set_server_mode(state, mode, command))
             write_client_state(state_path, replace(state, mode=mode), directory_fd, replace_existing=True)
 
-    def add_set(self, name: str, *, server: str | None) -> None:
+    def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None) -> None:
         """Register a configured backup set and record its confirmed UUID."""
         with locked_client_state(server) as (state_path, state, directory_fd):
             if name in state.deleted_backup_sets:
@@ -85,14 +87,30 @@ class RepositoryOperations:
                 raise ValueError(f"Unknown backup set: {name}")
             load_backup_set(set_config, server=state.fqdn, server_ip=state.ip)
             if name in state.backup_sets:
+                if id_hash is not None and id_hash != state.backup_set_hashes[name]:
+                    raise ValueError(f"Cannot change the object ID hash of backup set {name!r}")
                 return
+
+            selected_hash = id_hash or ObjectIdHash.BLAKE3
+            pending_hash = state.pending_backup_sets.get(name)
+            if pending_hash is not None and pending_hash != selected_hash:
+                raise ValueError(f"Requested object ID hash {selected_hash} does not match the pending registration of backup set {name!r} ({pending_hash})")
 
             request = {"name": name, "key_id": str(state.default_key_id)}
             command = ClientConnection.ssh_command_for_state(state, directory=directory)
+            pending_sets = {**state.pending_backup_sets, name: selected_hash}
+            if pending_hash is None:
+                write_client_state(state_path, replace(state, pending_backup_sets=pending_sets), directory_fd, replace_existing=True)
             set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
             if set_id in state.backup_sets.values():
                 raise InconsistentStateError("The server returned a backup set ID already in the client state")
-            updated_state = replace(state, backup_sets={**state.backup_sets, name: set_id})
+            del pending_sets[name]
+            updated_state = replace(
+                state,
+                backup_sets={**state.backup_sets, name: set_id},
+                backup_set_hashes={**state.backup_set_hashes, name: selected_hash},
+                pending_backup_sets=pending_sets,
+            )
             write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
 
     def remove_set(self, name: str, *, server: str | None) -> None:

@@ -1,6 +1,6 @@
 # 8472backup — Project Specification for Codex
 
-Version: 0.72 — Plan the local server administration CLI, 2026-12-04
+Version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
 
 Status: requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 

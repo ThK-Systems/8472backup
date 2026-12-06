@@ -8,6 +8,7 @@ from uuid import UUID
 
 import pytest
 
+from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client import main, repository_operations, state
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
@@ -33,7 +34,8 @@ def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def test_init_creates_state_and_refuses_to_register_again(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("id_hash", (None, ObjectIdHash.SHA256))
+def test_init_creates_state_and_refuses_to_register_again(client_home: Path, monkeypatch: pytest.MonkeyPatch, id_hash: ObjectIdHash | None) -> None:
     config_directory = client_home / "config"
     config_directory.mkdir()
     for name in ("firstset", "second.set"):
@@ -41,6 +43,8 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
     user_input = 'example "🔑"\\\n\x7f'
     args = ["init", "BACKUP.EXAMPLE.NET.", f"--passphrase={user_input}"]
+    if id_hash is not None:
+        args.extend(("--hash", id_hash))
     path = client_home / "8472backup" / "state" / "backup.example.net.toml"
 
     with (
@@ -70,6 +74,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
     assert saved["key_domains"] == {key: {"passphrase": user_input}}
     assert set(saved["backup_sets"]) == {"firstset", "second.set"}
     assert all(backup_set["key_id"] == key for backup_set in saved["backup_sets"].values())
+    assert all(backup_set["hash"] == (id_hash or ObjectIdHash.BLAKE3) for backup_set in saved["backup_sets"].values())
     ids = {saved["client"]["client_id"], key, *(backup_set["id"] for backup_set in saved["backup_sets"].values())}
     assert len(ids) == 4 and all(UUID(value).version == 4 for value in ids)
 
@@ -184,8 +189,19 @@ def test_state_reports_conflicts_without_overwriting(pending_state: Path) -> Non
         pytest.fail("A different client ID was accepted")
     with pytest.raises(ValueError, match="Requested backup mode push does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), mode=state.BackupMode.PUSH):
         pytest.fail("Invalid state was accepted")
+    with pytest.raises(ValueError, match="Requested object ID hash sha256 does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), id_hash=ObjectIdHash.SHA256):
+        pytest.fail("A different hash was accepted")
 
     assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("entry", ("", 'hash = "sha512"\n', "hash = 42\n"))
+def test_state_rejects_missing_or_invalid_object_id_hash(client_home: Path, entry: str) -> None:
+    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
+        pass
+    path.write_text(path.read_text(encoding="utf-8").replace('hash = "blake3"\n', entry), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
+        pytest.fail("A set without a supported object ID hash was accepted")
 
 
 def test_state_does_not_replace_invalid_file(pending_state: Path) -> None:

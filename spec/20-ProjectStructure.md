@@ -18,7 +18,7 @@ The same module implements an in-memory `LocationIndex`. Its 32-bit buckets refe
 - Start with real file contents, content-defined chunks, physical packs, and complete snapshots.
 - Tests perform the client-side work and drive the real server repository operations. No placeholder client application is needed.
 - SQLite is permitted for location-index benchmarking following Thomas's explicit reconsideration. No production database is selected, and a database must not substitute for real chunks, packs, or snapshots.
-- Runtime dependencies must be available as Debian Trixie packages. Build and development/test tools are exempt from that availability restriction. Their installation method is not decided here; the existing no-pip instruction remains in force.
+- Runtime dependencies must be available as Debian Forky packages. Build and development/test tools are exempt from that availability restriction. Their installation method is not decided here; the existing no-pip instruction remains in force.
 - The source-side processing and the keyless server retain their separate responsibilities even when the tests run them in one process.
 
 ## 2. Package hierarchy
@@ -137,6 +137,6 @@ Review the remaining schema, recovery, and cryptography decisions before impleme
 
 The current `pyproject.toml` sets both the Python requirement and mypy target to Python 3.14. Package discovery uses `src/`, import sorting recognizes `p8472backup`, and pytest discovers tests under `test/` with `src/` on its import path. Mypy's `mypy_path` uses `$MYPY_CONFIG_FILE_DIR/src`, independently of pytest's path configuration, so individual-file checks resolve `p8472backup`. The lint workflow installs `pytest>=8.3.0` alongside Ruff and mypy because `mypy .` also checks the test modules and needs to resolve their pytest imports and typed decorators. These settings support the first header codec and its tests.
 
-The current dependency entries specify lower bounds, not exact version pins. They are not constrained to Trixie's tool versions under the clarified development-dependency policy. The build requirement for `setuptools-scm` is now explicitly `>=9.2.2`. A build or installed-tool compatibility check is separate from checking published version and Python metadata.
+The current dependency entries specify lower bounds, not exact version pins. They are not constrained to Forky's tool versions under the clarified development-dependency policy. The build requirement for `setuptools-scm` is now explicitly `>=9.2.2`. A build or installed-tool compatibility check is separate from checking published version and Python metadata.
 
 Create further modules with their approved implementation increments; the remaining proposal does not request empty scaffolding.

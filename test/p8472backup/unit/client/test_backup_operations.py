@@ -18,7 +18,7 @@ import pytest
 
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
+from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, encryption
 from p8472backup.client.backup_operations import BackupOperations
@@ -52,7 +52,7 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
         )
 
     snapshot_id = uuid4()
-    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH)
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH, backup_set_hashes={"myset": ObjectIdHash.BLAKE3})
 
     async def upload(*args: object, **kwargs: object) -> UUID:
         with trace.open("a", encoding="utf-8") as log:
@@ -100,7 +100,7 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
     ),
 )
 def test_push_rejects_unavailable_configurations_before_opening_ssh(tmp_path: Path, invalid: str, message: str) -> None:
-    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH)
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH, backup_set_hashes={"myset": ObjectIdHash.BLAKE3})
     if invalid == "repo-deleted":
         state = replace(state, repository_deleted=True)
     elif invalid == "pull":

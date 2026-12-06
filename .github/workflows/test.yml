@@ -27,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: |
           # Use the upstream CPython 3.16 build fix until CFFI releases it (python-cffi/cffi#287).
-          pip install -e . pytest pytest-cov cryptography \
+          pip install -e . pytest pytest-cov cryptography blake3 \
             "cffi @ https://github.com/python-cffi/cffi/archive/1285f4647de0d96dba770725af033255760035b9.tar.gz ; python_version == '3.16'"
 
       - name: Run Unit Tests with Coverage

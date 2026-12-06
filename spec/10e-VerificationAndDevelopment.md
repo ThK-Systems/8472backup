@@ -1,6 +1,6 @@
 # 8472backup — Verification and Development
 
-Specification version: 0.72 — Plan the local server administration CLI, 2026-12-04
+Specification version: 0.73 — Select object ID hashes and target Debian Forky, 2026-12-06
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -90,7 +90,7 @@ Include candidate ciphers, keyed hashes, chunkers, object overhead, and pack beh
 - Use `p8472backup.common.log.Log` for operational logging. Use `INFO` for significant events, `WARNING` when service can continue after a problem, and `ERROR` for fatal failures. Add `DEBUG` for a concrete diagnostic need. Log each incident once at the point that determines its outcome. Keep logs free of credentials, source paths, and file contents.
 - Keep modules explicit and comprehensible. Avoid speculative frameworks, clever metaprogramming, or hidden generated logic.
 - Record accepted decisions and recovery procedures in Git; chat history must not be essential project documentation.
-- Use established libraries through Python modules under the Debian Trixie dependency policy in chapter 3. Check the packaged version, native implementation, license compatibility, platform availability, maintenance, and data-copy overhead before selecting them.
+- Use established libraries through Python modules under the Debian Forky dependency policy in chapter 3. Check the packaged version, native implementation, license compatibility, platform availability, maintenance, and data-copy overhead before selecting them.
 - Use appropriate automated tests, Ruff, and mypy; exact configuration and supported Python matrix remain to be chosen.
 - Report what changed, why, what was checked, and what remains unresolved.
 - Preserve existing work and public interfaces. Never silently change safety semantics to get tests passing.

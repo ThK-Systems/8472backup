@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
+from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client import config, main, repository_operations
 from p8472backup.client.config import backup_batch_window, client_rss_headroom, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.repository_operations import RepositoryOperations
@@ -110,7 +111,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
     ):
         main.main(["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, mode=mode, client_id=None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, mode=mode, client_id=None, id_hash=ObjectIdHash.BLAKE3)
     initialize.assert_awaited_once_with("backup.example.net", state, skip_ssh=False, ssh_config=None)
     info.assert_not_called()
     error.assert_not_called()

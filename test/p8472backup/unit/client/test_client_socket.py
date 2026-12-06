@@ -27,7 +27,7 @@ import pytest
 from p8472backup.archive.compression import COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
+from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
@@ -186,7 +186,7 @@ def test_backup_rejects_an_early_root_without_committing(tmp_path: Path, connect
     session = WriteSession(key, client_id=client_id, key_id=key_id)
     id_key = derive_id_key(key, client_id=client_id, key_id=key_id)
     data, _ = session.encrypt_content(DataContent(COMPRESSION_NONE, 3, b"abc"), id_key)
-    root, body = session.encrypt_content(SnapshotRootContent({"backup_config": {}}), id_key)
+    root, body = session.encrypt_content(SnapshotRootContent({"backup_config": {}, "hash": "sha256"}), id_key)
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
@@ -298,7 +298,7 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
 
     async def check() -> UUID:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, command=command)
+            return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
 
     with patch.object(unix_socket, "TemporaryFile", wraps=TemporaryFile) as temporary_file:
         committed = asyncio.run(check())
@@ -312,7 +312,7 @@ def version_environment(tmp_path: Path, init_environment: dict[str, str]) -> dic
     state_root = Path(init_environment["TEST_STATE_ROOT"])
     state_root.parent.mkdir(mode=0o700)
     state_root.mkdir(mode=0o700)
-    state = ClientState("backup.example.net", "192.0.2.42", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH)
+    state = ClientState("backup.example.net", "192.0.2.42", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH, backup_set_hashes={"first": ObjectIdHash.BLAKE3})
     state_path = state_root / "backup.example.net.toml"
     state_path.write_text(state.to_toml(), encoding="utf-8")
     state_path.chmod(0o600)
@@ -343,7 +343,7 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
             assert await _run_client(version_environment | {"P8472BACKUP_ENV": "invalid"}, "version") == result
-            other_state = ClientState("other.example.net", "192.0.2.43", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH)
+            other_state = ClientState("other.example.net", "192.0.2.43", uuid4(), uuid4(), "test", {"first": uuid4()}, BackupMode.PUSH, backup_set_hashes={"first": ObjectIdHash.BLAKE3})
             other_path = state_root / "other.example.net.toml"
             other_path.write_text(other_state.to_toml(), encoding="utf-8")
             other_path.chmod(0o600)
@@ -398,7 +398,13 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
 def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
-    state = replace(state, mode=BackupMode.PULL, backup_sets=state.backup_sets | {"second": uuid4(), "retired": uuid4()}, deleted_backup_sets=frozenset({"retired"}))
+    state = replace(
+        state,
+        mode=BackupMode.PULL,
+        backup_sets=state.backup_sets | {"second": uuid4(), "retired": uuid4()},
+        backup_set_hashes=state.backup_set_hashes | {"second": ObjectIdHash.SHA256, "retired": ObjectIdHash.BLAKE3},
+        deleted_backup_sets=frozenset({"retired"}),
+    )
     state_path.write_text(state.to_toml(), encoding="utf-8")
     other_state_path = state_path.with_name("other.example.net.toml")
     other = replace(state, fqdn="other.example.net", ip="192.0.2.43", client_id=uuid4(), mode=BackupMode.PUSH)
@@ -444,8 +450,19 @@ def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, ve
                 assert result == (0, b"", b"")
 
     asyncio.run(check())
-    counts = {backup_set.name: len(backup_set.snapshots) for backup_set in facade.list(state.client_id).backup_sets}
-    assert counts == {"first": int(not fail_first), "second": 1, "retired": 0}
+    listed = {backup_set.name: backup_set.snapshots for backup_set in facade.list(state.client_id).backup_sets}
+    assert {name: len(snapshots) for name, snapshots in listed.items()} == {"first": int(not fail_first), "second": 1, "retired": 0}
+    for name in ("first", "second"):
+        if listed[name]:
+            backup_set_id = state.backup_sets[name]
+            snapshot_id = listed[name][0].snapshot_id
+            with facade.restore(state.client_id, backup_set_id, snapshot_id) as snapshot:
+                body = BytesIO()
+                header = snapshot.read_object(snapshot.root_id, body)
+                reader = ReadSession(bytes(KEY_SIZE), client_id=state.client_id, key_id=state.default_key_id)
+                root = reader.decrypt_content(header, body.getvalue(), expected_id=snapshot.root_id, expected_type=TYPE_SNAPSHOT)
+                assert isinstance(root, SnapshotRootContent)
+                assert root.description["hash"] == state.backup_set_hashes[name]
 
 
 def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -571,16 +588,18 @@ months = 1
 
     asyncio.run(check())
 
-    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
+    id_hash = state.backup_set_hashes["first"]
+    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id, id_hash=id_hash)
     with facade.restore(state.client_id, set_id, committed_ids[-1]) as reader:
 
         def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
             data = BytesIO()
             obj = reader.read_object(object_id, data)
-            return decrypt_content(key, id_key, obj, data.getvalue(), client_id=state.client_id, key_id=key_id, expected_id=object_id, expected_type=object_type)
+            return decrypt_content(key, id_key, obj, data.getvalue(), client_id=state.client_id, key_id=key_id, expected_id=object_id, expected_type=object_type, id_hash=id_hash)
 
         root = read(reader.root_id, TYPE_SNAPSHOT)
         assert isinstance(root, SnapshotRootContent)
+        assert root.description["hash"] == id_hash
         assert root.description["backup_config"] == {
             "common": {"paths": ["../source"]},
             "compression": {"algorithm": "none", "padding": True},
@@ -600,25 +619,29 @@ months = 1
 
 def test_metadata_batch_verifies_complete_records_in_requested_order() -> None:
     key, client_id, key_id = bytes(KEY_SIZE), uuid4(), uuid4()
-    id_key = derive_id_key(key, client_id=client_id, key_id=key_id)
+    id_hash = ObjectIdHash.BLAKE3
+    id_key = derive_id_key(key, client_id=client_id, key_id=key_id, id_hash=id_hash)
     writer = WriteSession(key, client_id=client_id, key_id=key_id)
     reader = ReadSession(key, client_id=client_id, key_id=key_id)
     first = MetaContent({"type": "directory", "mode": "0755"})
     second = MetaContent({"type": "directory", "mode": "0700"})
-    first_header, first_body = writer.encrypt_content(first, id_key)
-    second_header, second_body = writer.encrypt_content(second, id_key)
+    first_header, first_body = writer.encrypt_content(first, id_key, id_hash=id_hash)
+    second_header, second_body = writer.encrypt_content(second, id_key, id_hash=id_hash)
+    root = SnapshotRootContent({"backup_config": {}, "hash": id_hash.value}, (first_header.object_id, second_header.object_id))
+    root_header, root_body = writer.encrypt_content(root, id_key, id_hash=id_hash)
+    reader.decrypt_content(root_header, root_body, expected_id=root_header.object_id, expected_type=TYPE_SNAPSHOT)
     first_record = first_header.to_header() + first_body
     second_record = second_header.to_header() + second_body
     ids = (first_header.object_id, second_header.object_id)
 
-    assert list(_decode_metadata_batch(first_record + second_record, ids, reader, id_key)) == [first, second]
-    assert list(_decode_metadata_batch(first_record, ids, reader, id_key)) == [first]
-    assert list(_decode_metadata_batch(b"", ids, reader, id_key)) == []
+    assert list(_decode_metadata_batch(first_record + second_record, ids, reader)) == [first, second]
+    assert list(_decode_metadata_batch(first_record, ids, reader)) == [first]
+    assert list(_decode_metadata_batch(b"", ids, reader)) == []
     with pytest.raises(ValueError, match="Unexpected object ID"):
-        list(_decode_metadata_batch(second_record + first_record, ids, reader, id_key))
+        list(_decode_metadata_batch(second_record + first_record, ids, reader))
     for malformed in (first_record + second_record[:-1], first_record + second_record + b"extra"):
         with pytest.raises(ValueError, match="Invalid recovery metadata batch response"):
-            list(_decode_metadata_batch(malformed, ids, reader, id_key))
+            list(_decode_metadata_batch(malformed, ids, reader))
 
 
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -653,7 +676,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     clock.now.return_value += timedelta(seconds=1)
     report.write_bytes(b"latest report")
     os.utime(report, ns=(1234567890, 1234567890))
-    new_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id))
+    new_objects = tuple(BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id, id_hash=ObjectIdHash.BLAKE3))
     foreign_id = next(obj.object_id for obj, _ in new_objects if obj.object_type == TYPE_METADATA and obj.object_id not in old_metadata)
     facade.backup(state.client_id, first, iter(new_objects), prune="")
     source.rename(tmp_path / "offline-source")
@@ -674,6 +697,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "check", "--verify-data") == (0, b"", b"")
             assert await _run_client(version_environment, "recover", str(report), cwd=destination) == (1, b"", b"ERROR Recover failed: Multiple backup sets found; specify --set or --snapshot\n")
             assert await _run_client(version_environment, "recover", str(report), "--snapshot", str(old.snapshot_id), "--set", "second", cwd=destination) == (
                 1,
@@ -1099,7 +1123,7 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
     size = len(source) + int(damage == "size")
     file_entry, file_body = session.encrypt_content(MetaContent({"type": "file", "size": size}, (chunk.object_id,)), id_key)
     directory, directory_body = session.encrypt_content(MetaContent({"type": "directory"}, children={b"file": file_entry.object_id}), id_key)
-    root, root_body = session.encrypt_content(SnapshotRootContent({"backup_config": {}}, (directory.object_id,)), id_key)
+    root, root_body = session.encrypt_content(SnapshotRootContent({"backup_config": {}, "hash": "sha256"}, (directory.object_id,)), id_key)
     records: list[tuple[Object, BinaryIO]] = []
     if damage != "missing":
         if damage == "data":
@@ -1493,21 +1517,30 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
 
             assert await _run_client(prepared_init_environment, "add-set", "missing") == (1, b"", b"ERROR Add-set failed: Unknown backup set: missing\n")
             with patch.object(unix_socket, "_add_set", register_without_reply):
-                status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second")
+                status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second", "--hash", "sha256")
             assert (status, stdout) == (1, b"")
             assert stderr == b"ERROR Add-set failed: 0 bytes read on a total of 18 expected bytes\n"
-            assert state_path.read_bytes() == original
+            pending = tomllib.loads(state_path.read_text(encoding="utf-8"))
+            assert pending == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": "sha256"}}
             committed = metadata.read_bytes()
             (second_id,) = (set_id for set_id, entry in json.loads(committed)["backup_sets"].items() if entry["name"] == "second")
 
-            assert await _run_client(prepared_init_environment, "add-set", "second") == (0, b"", b"")
+            status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second")
+            assert (status, stdout) == (1, b"")
+            assert b"does not match the pending registration" in stderr
+            assert await _run_client(prepared_init_environment, "add-set", "second", "--hash", "sha256") == (0, b"", b"")
             assert metadata.read_bytes() == committed
             saved = tomllib.loads(_check_repository(state_root, storage, BackupMode.PULL).decode())
-            assert saved["backup_sets"]["second"]["id"] == second_id
+            assert saved["backup_sets"]["first"]["hash"] == "blake3"
+            assert saved["backup_sets"]["second"] == {"id": second_id, "key_id": saved["client"]["default_key_id"], "hash": "sha256"}
+            assert "pending_backup_sets" not in saved
             assert saved["key_domains"] == tomllib.loads(original.decode())["key_domains"]
 
         final_state = state_path.read_bytes()
         assert await _run_client(prepared_init_environment, "add-set", "second") == (0, b"", b"")
+        status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second", "--hash", "blake3")
+        assert (status, stdout) == (1, b"")
+        assert b"Cannot change the object ID hash" in stderr
         assert state_path.read_bytes() == final_state
 
     asyncio.run(check())
@@ -1537,12 +1570,13 @@ def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_
             result = await _run_client(version_environment, "add-set", "second", "--server", "192.0.2.42")
         if conflict:
             assert result == (1, b"", b"ERROR Add-set failed: Backup set name conflicts with the existing registration\n")
-            assert state_path.read_bytes() == original
+            assert tomllib.loads(state_path.read_text(encoding="utf-8")) == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": "blake3"}}
             assert metadata.read_bytes() == committed
         else:
             assert result == (0, b"", b"")
             saved = tomllib.loads(_check_repository(state_root, storage, BackupMode.PUSH).decode())
             assert set(saved["backup_sets"]) == {"first", "second"}
+            assert saved["backup_sets"]["second"]["hash"] == "blake3"
             assert any(message.startswith(f"Backup set registered client_id={client_id} backup_set_id=") for message in caplog.messages)
 
     asyncio.run(check())
@@ -1696,7 +1730,7 @@ def test_set_mode_updates_state_only_after_server_accepts(tmp_path: Path, prepar
 def test_ssh_init_reports_server_settings_to_client(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, storage_configured: bool) -> None:
     for name in ("PATH", "PYTHONPATH"):
         monkeypatch.setenv(name, connector_environment[name])
-    state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "test passphrase", {"first": uuid4()}, BackupMode.PULL)
+    state = ClientState(None, "127.0.0.1", uuid4(), uuid4(), "test passphrase", {"first": uuid4()}, BackupMode.PULL, backup_set_hashes={"first": ObjectIdHash.BLAKE3})
     connector = str(tmp_path / "8472backup-connector")
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net") if storage_configured else None
     expected = "Server pull public key is unavailable" if storage_configured else "storage.storage_root is not configured on the server"

@@ -30,7 +30,7 @@ Apply the client FastCDC chunker to each source file. Use the agreed initial siz
 
 ## 6. Object IDs and deduplication
 
-The client uses stable type-specific HMAC-SHA-256 IDs for batched existence queries. It uploads requested data and metadata records and the final snapshot root. The server collects reused and newly written IDs in the snapshot catalogue.
+The client uses stable type-specific keyed BLAKE3 or HMAC-SHA-256 IDs for batched existence queries, as fixed in the client state for the backup set. It uploads requested data and metadata records and the final snapshot root. The server collects reused and newly written IDs in the snapshot catalogue.
 
 ## 7. Compression
 

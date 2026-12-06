@@ -6,6 +6,7 @@ import sys
 from os import getenv
 from uuid import UUID
 
+from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import check
 from p8472backup.client.connection import ClientConnection
@@ -27,6 +28,7 @@ def main(argv: list[str] | None = None) -> None:
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    init.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), default=ObjectIdHash.BLAKE3, help="Object ID hash for the new sets (default: blake3)")
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
@@ -35,6 +37,7 @@ def main(argv: list[str] | None = None) -> None:
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
     add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
+    add_set.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), help="Object ID hash for the new set (default: blake3)")
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
     remove_set.add_argument("name", help="Registered backup-set name")
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
@@ -77,11 +80,12 @@ def main(argv: list[str] | None = None) -> None:
                     mode=args.mode,
                     skip_ssh=args.skip_ssh,
                     skip_confirmation=args.skip_confirmation,
+                    id_hash=args.hash,
                 )
             case "set-mode":
                 operations.set_mode(args.mode, server=args.server)
             case "add-set":
-                operations.add_set(args.name, server=args.server)
+                operations.add_set(args.name, server=args.server, id_hash=args.hash)
             case "remove-set":
                 operations.remove_set(args.name, server=args.server)
             case "remove-repo":

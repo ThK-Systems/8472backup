@@ -17,6 +17,8 @@ from socket import AI_CANONNAME, SOCK_STREAM, getaddrinfo, getfqdn
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
+from p8472backup.archive.objects import ObjectIdHash
+
 
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
@@ -43,6 +45,8 @@ class ClientState:
     mode: BackupMode
     deleted_backup_sets: frozenset[str] = frozenset()
     repository_deleted: bool = False
+    backup_set_hashes: dict[str, ObjectIdHash] = field(kw_only=True)
+    pending_backup_sets: dict[str, ObjectIdHash] = field(default_factory=dict[str, ObjectIdHash], kw_only=True)
 
     def to_toml(self) -> str:
         """Render the client state using the fixed TOML layout."""
@@ -64,14 +68,19 @@ class ClientState:
             lines.append("repository_deleted = true")
         lines.extend(("", f'[key_domains."{key_id}"]', f"passphrase = {_quote(self.passphrase)}"))
         for name, set_id in self.backup_sets.items():
-            lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{key_id}"'))
+            lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{key_id}"', f'hash = "{self.backup_set_hashes[name]}"'))
             if name in self.deleted_backup_sets:
                 lines.append("deleted = true")
+        if self.pending_backup_sets:
+            lines.extend(("", "[pending_backup_sets]"))
+            lines.extend(f'{_quote(name)} = "{id_hash}"' for name, id_hash in self.pending_backup_sets.items())
         return "\n".join(lines) + "\n"
 
 
 @contextmanager
-def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None) -> Iterator[tuple[Path, ClientState]]:
+def prepare_client_state(
+    server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3
+) -> Iterator[tuple[Path, ClientState]]:
     """Keep the pending state under lock until the caller finishes registration."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
@@ -105,7 +114,16 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
         try:
             state = _read_state(pending)
         except FileNotFoundError:
-            state = ClientState(fqdn, ip, client_id or uuid4(), uuid4(), passphrase if passphrase is not None else token_urlsafe(48), {name: uuid4() for name in backup_sets}, mode)
+            state = ClientState(
+                fqdn,
+                ip,
+                client_id or uuid4(),
+                uuid4(),
+                passphrase if passphrase is not None else token_urlsafe(48),
+                {name: uuid4() for name in backup_sets},
+                mode,
+                backup_set_hashes=dict.fromkeys(backup_sets, id_hash),
+            )
             write_client_state(pending, state, directory_fd)
         else:
             if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
@@ -114,6 +132,8 @@ def prepare_client_state(server: str, backup_sets: tuple[str, ...], passphrase: 
                 raise ValueError(f"Configured client ID does not match the pending state: {pending}")
             if state.backup_sets.keys() != set(backup_sets):
                 raise ValueError(f"Selected backup sets do not match the pending state: {pending}")
+            if any(saved_hash != id_hash for saved_hash in state.backup_set_hashes.values()):
+                raise ValueError(f"Requested object ID hash {id_hash} does not match the pending state: {pending}")
             if passphrase is not None and passphrase != state.passphrase:
                 raise ValueError(f"Passphrase does not match the pending state: {pending}")
             if state.mode != mode:
@@ -255,6 +275,7 @@ def _read_state(path: Path) -> ClientState:
                 raise ValueError
             default_key_id = UUID(key)
             backup_sets: dict[str, UUID] = {}
+            backup_set_hashes: dict[str, ObjectIdHash] = {}
             deleted_backup_sets: set[str] = set()
             for name, entry in data["backup_sets"].items():
                 if UUID(entry["key_id"]) != default_key_id:
@@ -265,6 +286,22 @@ def _read_state(path: Path) -> ClientState:
                 if deleted:
                     deleted_backup_sets.add(name)
                 backup_sets[name] = UUID(entry["id"])
-            return ClientState(fqdn, str(ip_address(ip)), UUID(client["client_id"]), default_key_id, passphrase, backup_sets, mode, frozenset(deleted_backup_sets), repository_deleted)
+                backup_set_hashes[name] = ObjectIdHash(entry["hash"])
+            pending_backup_sets = {name: ObjectIdHash(value) for name, value in data.get("pending_backup_sets", {}).items()}
+            if pending_backup_sets.keys() & backup_sets.keys():
+                raise ValueError
+            return ClientState(
+                fqdn,
+                str(ip_address(ip)),
+                UUID(client["client_id"]),
+                default_key_id,
+                passphrase,
+                backup_sets,
+                mode,
+                frozenset(deleted_backup_sets),
+                repository_deleted,
+                backup_set_hashes=backup_set_hashes,
+                pending_backup_sets=pending_backup_sets,
+            )
         except AttributeError, KeyError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

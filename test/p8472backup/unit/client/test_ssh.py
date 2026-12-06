@@ -96,7 +96,7 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 
 def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
     identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{state.client_id}@{getfqdn()}")
     with (
         patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run,
@@ -114,7 +114,7 @@ def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, m
 
 def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH)
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH, backup_set_hashes={})
     identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
     identity.parent.mkdir(mode=0o700)
     identity.touch(mode=0o600)
@@ -141,7 +141,7 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
 @pytest.mark.parametrize("mode", (0o400, 0o640))
 def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL)
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
     identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
     identity.parent.mkdir(mode=0o700)
     identity.touch()

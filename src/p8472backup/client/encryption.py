@@ -4,6 +4,7 @@ from dataclasses import replace
 from hmac import compare_digest
 from secrets import token_bytes
 from threading import Lock
+from typing import cast
 from uuid import UUID
 
 from cryptography.exceptions import InvalidTag
@@ -15,7 +16,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from p8472backup.archive.compression import COMPRESSION_NONE
 from p8472backup.archive.datacontent import DATA_CONTENT_HEADER_SIZE, DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, OBJECT_NONCE_SIZE, SESSION_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, OBJECT_NONCE_SIZE, SESSION_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.protocol.protected_key import KEY_SIZE, NONCE_SIZE, SALT_SIZE, ProtectedKey
 
@@ -25,7 +26,10 @@ _MAX_SESSION_OBJECTS = 2**24
 _MAX_SESSION_BLOCKS = 2**32
 _SESSION_CONTEXT = b"8472backup AES-256-GCM write session v1\0"
 _PROTECTION_CONTEXT = b"8472backup AES-256-GCM key protection v1\0"
-_ID_CONTEXT = b"8472backup object ID v1\0"
+_ID_CONTEXTS = {
+    ObjectIdHash.SHA256: b"8472backup SHA256 object ID v1\0",
+    ObjectIdHash.BLAKE3: b"8472backup BLAKE3 object ID v1\0",
+}
 
 type ArchiveContent = DataContent | MetaContent | SnapshotRootContent
 
@@ -58,20 +62,20 @@ def unprotect_key(protected_key: ProtectedKey, passphrase: str, *, client_id: UU
     return cipher.decrypt(protected_key.nonce, protected_key.ciphertext, aad)
 
 
-def derive_id_key(encryption_key: bytes, *, client_id: UUID, key_id: UUID) -> bytes:
-    """Derive the stable HMAC key for one client and key domain."""
+def derive_id_key(encryption_key: bytes, *, client_id: UUID, key_id: UUID, id_hash: ObjectIdHash = ObjectIdHash.SHA256) -> bytes:
+    """Derive the stable object ID key for one algorithm, client, and key domain."""
     if len(encryption_key) != KEY_SIZE:
         raise ValueError("Encryption key must contain 32 bytes")
-    return HKDF(algorithm=SHA256(), length=KEY_SIZE, salt=key_id.bytes, info=_ID_CONTEXT + client_id.bytes).derive(encryption_key)
+    return HKDF(algorithm=SHA256(), length=KEY_SIZE, salt=key_id.bytes, info=_ID_CONTEXTS[id_hash] + client_id.bytes).derive(encryption_key)
 
 
-def identify_archive_content(id_key: bytes, content: ArchiveContent) -> tuple[int, ObjectId, int]:
+def identify_archive_content(id_key: bytes, content: ArchiveContent, *, id_hash: ObjectIdHash) -> tuple[int, ObjectId, int]:
     """Return the type, stable ID and uncompressed plaintext size of content."""
     if isinstance(content, DataContent):
-        return TYPE_DATA, identify_content(id_key, TYPE_DATA, content.data), DATA_CONTENT_HEADER_SIZE + len(content.data) + len(content.padding)
+        return TYPE_DATA, identify_content(id_key, TYPE_DATA, content.data, id_hash=id_hash), DATA_CONTENT_HEADER_SIZE + len(content.data) + len(content.padding)
     object_type = TYPE_METADATA if isinstance(content, MetaContent) else TYPE_SNAPSHOT
     canonical = replace(content, padding=b"").to_plaintext()
-    return object_type, identify_content(id_key, object_type, canonical), len(canonical) + len(content.padding)
+    return object_type, identify_content(id_key, object_type, canonical, id_hash=id_hash), len(canonical) + len(content.padding)
 
 
 def _session_cipher(encryption_key: bytes, session_id: bytes, scope: bytes) -> AESGCM:
@@ -100,10 +104,12 @@ class WriteSession:
         """Return the public identifier needed to derive this session's key."""
         return self._session_id
 
-    def encrypt_content(self, content: ArchiveContent, id_key: bytes, *, compression: int = COMPRESSION_NONE, pad: bool = False, identity: tuple[int, ObjectId] | None = None) -> tuple[Object, bytes]:
+    def encrypt_content(
+        self, content: ArchiveContent, id_key: bytes, *, id_hash: ObjectIdHash = ObjectIdHash.SHA256, compression: int = COMPRESSION_NONE, pad: bool = False, identity: tuple[int, ObjectId] | None = None
+    ) -> tuple[Object, bytes]:
         """Identify the content, build its final header, and seal the stored body."""
         if identity is None:
-            object_type, object_id, _ = identify_archive_content(id_key, content)
+            object_type, object_id, _ = identify_archive_content(id_key, content, id_hash=id_hash)
         else:
             object_type, object_id = identity
         if isinstance(content, DataContent):
@@ -131,11 +137,14 @@ class WriteSession:
 
 
 class ReadSession:
-    """Decrypt objects in one client and key domain, retaining the last session cipher."""
+    """Verify one snapshot and retain its ID key and the last session cipher."""
 
     def __init__(self, encryption_key: bytes, *, client_id: UUID, key_id: UUID) -> None:
         self._encryption_key = encryption_key
+        self._client_id = client_id
+        self._key_id = key_id
         self._scope = client_id.bytes + key_id.bytes
+        self._snapshot_id_key: tuple[ObjectIdHash, bytes] | None = None
         self._last_cipher: tuple[bytes, AESGCM] | None = None
 
     def decrypt(self, header: Object, ciphertext: bytes, *, session_id: bytes, nonce: bytes) -> bytes:
@@ -148,7 +157,7 @@ class ReadSession:
             self._last_cipher = cached
         return cached[1].decrypt(nonce, ciphertext, self._scope + header.to_header())
 
-    def decrypt_content(self, id_key: bytes, header: Object, body: bytes, *, expected_id: ObjectId, expected_type: int) -> ArchiveContent:
+    def decrypt_content(self, header: Object, body: bytes, *, expected_id: ObjectId, expected_type: int, id_key: bytes | None = None, id_hash: ObjectIdHash = ObjectIdHash.SHA256) -> ArchiveContent:
         """Verify the expected reference and stored body before returning decoded content."""
         if header.object_id != expected_id:
             raise ValueError("Unexpected object ID")
@@ -170,8 +179,16 @@ class ReadSession:
             content = MetaContent.from_plaintext(plaintext)
         else:
             content = SnapshotRootContent.from_plaintext(plaintext)
-        if not compare_digest(identify_archive_content(id_key, content)[1], expected_id):
+            id_hash = ObjectIdHash(cast("str", content.description["hash"]))
+            id_key = derive_id_key(self._encryption_key, client_id=self._client_id, key_id=self._key_id, id_hash=id_hash)
+        if id_key is None:
+            if self._snapshot_id_key is None:
+                raise ValueError("Verify the snapshot root before reading its objects")
+            id_hash, id_key = self._snapshot_id_key
+        if not compare_digest(identify_archive_content(id_key, content, id_hash=id_hash)[1], expected_id):
             raise ValueError("Object content does not match its ID")
+        if expected_type == TYPE_SNAPSHOT:
+            self._snapshot_id_key = (id_hash, id_key)
         return content
 
 
@@ -180,6 +197,6 @@ def decrypt_object(encryption_key: bytes, header: Object, ciphertext: bytes, *, 
     return ReadSession(encryption_key, client_id=client_id, key_id=key_id).decrypt(header, ciphertext, session_id=session_id, nonce=nonce)
 
 
-def decrypt_content(encryption_key: bytes, id_key: bytes, header: Object, body: bytes, *, client_id: UUID, key_id: UUID, expected_id: ObjectId, expected_type: int) -> ArchiveContent:
+def decrypt_content(encryption_key: bytes, id_key: bytes, header: Object, body: bytes, *, client_id: UUID, key_id: UUID, expected_id: ObjectId, expected_type: int, id_hash: ObjectIdHash = ObjectIdHash.SHA256) -> ArchiveContent:
     """Verify and decode a single object."""
-    return ReadSession(encryption_key, client_id=client_id, key_id=key_id).decrypt_content(id_key, header, body, expected_id=expected_id, expected_type=expected_type)
+    return ReadSession(encryption_key, client_id=client_id, key_id=key_id).decrypt_content(header, body, expected_id=expected_id, expected_type=expected_type, id_key=id_key, id_hash=id_hash)

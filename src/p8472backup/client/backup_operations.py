@@ -18,7 +18,7 @@ from uuid import UUID
 from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, identify_content
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
@@ -146,7 +146,7 @@ class BackupOperations:
                     yield path, chunk
 
     @staticmethod
-    def iter_encrypted_objects(set_file: Path, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None) -> Generator[tuple[Object, BinaryIO]]:
+    def iter_encrypted_objects(set_file: Path, encryption_key: bytes, *, client_id: UUID, key_id: UUID, server: str | None = None, id_hash: ObjectIdHash = ObjectIdHash.SHA256) -> Generator[tuple[Object, BinaryIO]]:
         """Yield encrypted records from the selected sources, ending with the complete root."""
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
@@ -154,9 +154,9 @@ class BackupOperations:
         compression_settings = cast("dict[str, object]", settings["compression"])
         compression = COMPRESSION_ALGORITHMS[cast("str", compression_settings["algorithm"])]
         pad = cast("bool", compression_settings.get("padding", False))
-        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
+        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id, id_hash=id_hash)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
-        with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key)) as contents:
+        with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key, id_hash)) as contents:
             for identity, content, _ in contents:
                 try:
                     obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
@@ -166,7 +166,7 @@ class BackupOperations:
                 yield obj, BytesIO(body)
 
     @staticmethod
-    def _iter_snapshot_contents(set_file: Path, settings: dict[str, object], id_key: bytes) -> Generator[tuple[tuple[int, ObjectId], ArchiveContent, int]]:
+    def _iter_snapshot_contents(set_file: Path, settings: dict[str, object], id_key: bytes, id_hash: ObjectIdHash) -> Generator[tuple[tuple[int, ObjectId], ArchiveContent, int]]:
         """Identify plaintext contents from children through the final snapshot root."""
         from p8472backup.client.chunker import iter_chunks
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
@@ -177,7 +177,7 @@ class BackupOperations:
         roots: list[ObjectId] = []
 
         def identified(content: ArchiveContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
-            object_type, object_id, plaintext_size = identify_archive_content(id_key, content)
+            object_type, object_id, plaintext_size = identify_archive_content(id_key, content, id_hash=id_hash)
             return (object_type, object_id), content, HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD + plaintext_size
 
         def entry_record(path: Path, content: MetaContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
@@ -230,7 +230,7 @@ class BackupOperations:
 
             while directories:
                 yield finish_directory()
-        yield identified(SnapshotRootContent({"backup_config": settings}, tuple(roots)))
+        yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(roots)))
 
     @staticmethod
     async def push(name: str, *, server: str | None) -> UUID:
@@ -285,7 +285,17 @@ class BackupOperations:
         try:
             await _run_scripts(directory, "before-backup", scripts.get("before-backup", []))
             encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
-            snapshot_id = await BackupOperations.upload_backup(set_file, set_id, encryption_key, client_id=state.client_id, key_id=state.default_key_id, command=command, settings=settings, batch_window=window)
+            snapshot_id = await BackupOperations.upload_backup(
+                set_file,
+                set_id,
+                encryption_key,
+                client_id=state.client_id,
+                key_id=state.default_key_id,
+                id_hash=state.backup_set_hashes[name],
+                command=command,
+                settings=settings,
+                batch_window=window,
+            )
             return snapshot_id
         finally:
             cleanup_error = await _run_scripts(directory, "after-backup", scripts.get("after-backup", []))
@@ -305,6 +315,7 @@ class BackupOperations:
         *,
         client_id: UUID,
         key_id: UUID,
+        id_hash: ObjectIdHash,
         server: str | None = None,
         command: list[str],
         settings: dict[str, object] | None = None,
@@ -324,7 +335,7 @@ class BackupOperations:
         prune = "".join(f"{count}{RETENTION_SUFFIXES[unit]}" for unit, count in retention.items() if count)
         auto_cleanup = cast("dict[str, bool]", settings.get("cleanup", {})).get("auto-cleanup", False)
         start = _backup_start(backup_set_id, prune, auto_cleanup)
-        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id)
+        id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id, id_hash=id_hash)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
 
         def seal(identity: tuple[int, ObjectId], content: ArchiveContent) -> tuple[bytes, bytes]:
@@ -373,7 +384,7 @@ class BackupOperations:
                     if len(pending) == window:
                         await upload_pending()
 
-            with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key)) as contents:
+            with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key, id_hash)) as contents:
                 for identity, content, size in contents:
                     object_type, object_id = identity
                     if object_type == TYPE_SNAPSHOT:
@@ -398,7 +409,9 @@ class BackupOperations:
         raise ValueError("Backup input ended before the final snapshot root")
 
     @staticmethod
-    async def announce_objects(set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str]) -> AsyncGenerator[tuple[ObjectId, ...]]:
+    async def announce_objects(
+        set_file: Path, backup_set_id: UUID, id_key: bytes, *, prune: str, auto_cleanup: bool = False, server: str | None = None, command: list[str], id_hash: ObjectIdHash = ObjectIdHash.SHA256
+    ) -> AsyncGenerator[tuple[ObjectId, ...]]:
         """Start a backup connection and yield newly requested IDs for each batch."""
         if not id_key:
             raise ValueError("An object ID key is required")
@@ -417,7 +430,7 @@ class BackupOperations:
                             await slots.acquire()
                             batch: list[ObjectId] = []
                             for _, chunk in islice(chunks, MAX_ANNOUNCED_OBJECTS):
-                                batch.append(identify_content(id_key, TYPE_DATA, chunk))
+                                batch.append(identify_content(id_key, TYPE_DATA, chunk, id_hash=id_hash))
                                 await asyncio.sleep(0)
                             if not batch:
                                 slots.release()
