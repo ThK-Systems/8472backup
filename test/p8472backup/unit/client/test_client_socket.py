@@ -728,6 +728,78 @@ def test_object_batch_verifies_complete_records_in_requested_order(data_batch: b
         decode(first_record + second_record[:-1] + bytes((second_record[-1] ^ 1,)))
 
 
+def test_snapshot_diff_compares_authenticated_paths_within_one_set(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    first, second = state.backup_sets["first"], uuid4()
+    key_id, key = state.default_key_id, bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(
+        state.client_id,
+        {first: key_id, second: key_id},
+        backup_set_names={first: "first", second: "second"},
+        protected_keys={key_id: protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)},
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    def publish(set_id: UUID, files: dict[str, tuple[bytes, str]], *, other_mode: str = "0644", algorithm: ObjectIdHash = ObjectIdHash.BLAKE3, duplicate_root: bool = False) -> UUID:
+        session = WriteSession(key, client_id=state.client_id, key_id=key_id)
+        id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id, id_hash=algorithm)
+        records: list[tuple[Object, BinaryIO]] = []
+
+        def append(content: ArchiveContent) -> ObjectId:
+            obj, encrypted = session.encrypt_content(content, id_key, id_hash=algorithm)
+            records.append((obj, BytesIO(encrypted)))
+            return obj.object_id
+
+        children = {}
+        for name, (body, mode) in files.items():
+            path = f"docs/{name}".encode()
+            chunk = append(DataContent(COMPRESSION_NONE, len(body), body))
+            children[name.encode()] = append(MetaContent({"type": "file", "path_b64": b64encode(path).decode(), "mode": mode, "size": len(body)}, (chunk,)))
+        directory = append(MetaContent({"type": "directory", "path_b64": "ZG9jcw=="}, children=children))
+        other_root = append(MetaContent({"type": "file", "path_b64": "b3RoZXIvbm90ZXM=", "mode": other_mode}))
+        roots = (directory, directory if duplicate_root else other_root)
+        append(SnapshotRootContent({"backup_config": {}, "hash": algorithm.value}, roots))
+        return facade.backup(state.client_id, set_id, iter(records), prune="").snapshot_id
+
+    old_files = {"gone": (b"x", "0644"), "mode": (b"x", "0644"), "report": (b"old", "0644"), "both": (b"old", "0644"), "same": (b"x", "0644")}
+    new_files = {"added\nname": (b"x", "0644"), "mode": (b"x", "0600"), "report": (b"newer", "0644"), "both": (b"new", "0600"), "same": (b"x", "0644")}
+    old = publish(first, old_files)
+    new = publish(first, new_files, other_mode="0600")
+    foreign = publish(second, new_files)
+    other_hash = publish(first, new_files, algorithm=ObjectIdHash.SHA256)
+    malformed = publish(first, new_files, duplicate_root=True)
+
+    open_object = SnapshotReader.open_object
+
+    @contextmanager
+    def metadata_only(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+        with open_object(reader, object_id) as (obj, body):
+            assert obj.object_type != TYPE_DATA
+            yield obj, body
+
+    async def check_diff() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with patch.object(SnapshotReader, "open_object", metadata_only):
+                result = await _run_client(version_environment, "snapshot-diff", str(old), str(new), "--server", "192.0.2.42")
+                assert result == (0, b"A  '/docs/added\\nname'\nM  /docs/both   content, metadata\nD  /docs/gone\nM  /docs/mode   metadata\nM  /docs/report   content\nM  /other/notes   metadata\n", b"")
+                with patch.object(header, "MAX_METADATA_BATCH_BYTES", 0):
+                    assert await _run_client(version_environment, "snapshot-diff", str(old), str(old)) == (0, b"", b"")
+            for snapshot_id, diagnostic in (
+                (foreign, b"Snapshots must belong to the same backup set"),
+                (other_hash, b"Snapshots use different object ID hashes"),
+                (malformed, b"Duplicate archived source root"),
+                (uuid4(), b"Snapshot is not published in the selected backup set"),
+            ):
+                assert await _run_client(version_environment, "snapshot-diff", str(old), str(snapshot_id)) == (1, b"", b"ERROR Snapshot-diff failed: " + diagnostic + b"\n")
+
+    asyncio.run(check_diff())
+
+
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)

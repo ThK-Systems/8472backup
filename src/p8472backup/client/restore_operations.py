@@ -93,21 +93,10 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
 
     overwrite = force
 
-    selection: dict[str, str] = {}
-    if name is not None:
-        selection["name"] = name
-    if snapshot_id is not None:
-        selection["snapshot"] = str(snapshot_id)
-    request = dumps(selection).encode("utf-8")
-    if len(request) > MAX_SET_REQUEST_BYTES:
-        raise ValueError("Recovery selection exceeds the maximum size")
-
     config_directory = find_config_dir()
     with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
-    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
-    if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
-        raise ValueError("Invalid recovery selection response")
+    selected = await select_snapshot(command, action, name=name, snapshot_id=snapshot_id)
     set_id = UUID(bytes=selected[:UUID_BYTES])
     encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
     session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
@@ -217,6 +206,22 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
             await connection.finish(action)
         _confirm_overwrite(existing, all_roots=True)
         overwrite = True
+
+
+async def select_snapshot(command: list[str], action: Action, *, name: str | None, snapshot_id: UUID | None) -> bytes:
+    """Resolve a published snapshot to its set and snapshot UUIDs."""
+    selection: dict[str, str] = {}
+    if name is not None:
+        selection["name"] = name
+    if snapshot_id is not None:
+        selection["snapshot"] = str(snapshot_id)
+    request = dumps(selection).encode("utf-8")
+    if len(request) > MAX_SET_REQUEST_BYTES:
+        raise ValueError("Recovery selection exceeds the maximum size")
+    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
+    if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
+        raise ValueError("Invalid recovery selection response")
+    return selected
 
 
 def decode_metadata_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession) -> Iterator[MetaContent]:
