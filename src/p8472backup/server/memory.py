@@ -42,14 +42,15 @@ _operation_memory = ContextVar[_OperationMemory | None]("operation_memory", defa
 
 
 @contextmanager
-def operation_memory() -> Generator[None]:
+def operation_memory(*, reserve_io: bool = True) -> Generator[None]:
     """Account for one server operation until its resources are closed."""
     global _reserved_memory
 
     operation = _OperationMemory()
     token = _operation_memory.set(operation)
     try:
-        reserve_workspace("io", _IO_WORKSPACE)
+        if reserve_io:
+            reserve_workspace("io", _IO_WORKSPACE)
         yield
     finally:
         with _budget_lock:

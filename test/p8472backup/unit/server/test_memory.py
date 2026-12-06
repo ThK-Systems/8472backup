@@ -16,6 +16,7 @@ from p8472backup.server import memory, trusted_time
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_service import MountCatalogueCache
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 
@@ -90,6 +91,25 @@ def test_open_mounts_share_memory_and_release_it_on_close(facade: ServerFacade, 
 
     with facade.restore(second, _SET, second_snapshot.snapshot_id) as reader:
         assert reader.contains_object(_ROOT.object_id)
+
+
+def test_mount_bitmap_reservation_is_optional_and_ends_with_the_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    budget = 2048
+    monkeypatch.setattr(memory, "DEFAULT_MEMORY_BUDGET", budget)
+    bitmap = bytearray(budget // 2)
+    key = (tmp_path, _KEY, _ROOT.object_id, bytes(32), bytes(32))
+    with memory.operation_memory(reserve_io=False):
+        cache = MountCatalogueCache()
+        with memory.operation_memory(reserve_io=False):
+            memory.MemoryReservation().resize(budget // 2)
+            cache.remember(key, bitmap)
+            assert cache.entry is None
+        cache.remember(key, bitmap)
+        with memory.operation_memory(reserve_io=False), pytest.raises(MemoryBusyError):
+            memory.MemoryReservation().resize(budget // 2)
+
+    with memory.operation_memory(reserve_io=False):
+        memory.MemoryReservation().resize(budget)
 
 
 def test_catalogue_limit_stops_backup_before_commit_and_releases_its_resources(facade: ServerFacade, monkeypatch: pytest.MonkeyPatch) -> None:

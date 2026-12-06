@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, Object
-from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
+from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -30,6 +30,7 @@ from p8472backup.protocol.protected_key import ProtectedKey
 if TYPE_CHECKING:
     from p8472backup.server.server_facade import ServerFacade
     from p8472backup.server.snapshot_reader import SnapshotReader
+    from p8472backup.server.snapshot_service import MountCatalogueCache
     from p8472backup.server.snapshot_writer import SnapshotWriter
 
 
@@ -322,7 +323,10 @@ async def _handle_connection(
                 await _serve_snapshot(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.MOUNT:
-                await _serve_mount(reader, writer, request, facade, authenticated_id)
+                from p8472backup.server.memory import operation_memory
+
+                with operation_memory(reserve_io=False):
+                    await _serve_mount(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
                 if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
@@ -369,13 +373,14 @@ async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_
 
 async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
     """Serve mount reads over one connection, releasing locks between requests."""
-    from p8472backup.server.snapshot_service import SnapshotNotPublishedError
+    from p8472backup.server.snapshot_service import MountCatalogueCache, SnapshotNotPublishedError
 
     if client_id is None or facade is None:
         Log.warning("Mount denied request_id=%d", request.request_id)
         await _reply(writer, request, header.ERROR_SUB_ACTION, b"Mounting is not authorized on this connection")
         return
 
+    cache = MountCatalogueCache()
     loop = asyncio.get_running_loop()
     while True:
         length = request.payload_length
@@ -398,10 +403,12 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
         async with asyncio.timeout(10):
             payload = await reader.readexactly(length)
         try:
-            prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload)
+            prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, cache)
         except SnapshotNotPublishedError:
             await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
-        except BlockingIOError:
+        except BlockingIOError as error:
+            if isinstance(error, MemoryBusyError):
+                cache.clear()
             await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_REPOSITORY_BUSY.encode("ascii"))
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             Log.warning("Mount request failed client_id=%s request_id=%d reason=%s", client_id, request.request_id, type(error).__name__)
@@ -426,7 +433,7 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             return
 
 
-def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
+def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
     """Read small replies or retain a verified immutable pack descriptor for streaming."""
     if sub_action == header.MountSubAction.LIST:
         groups = facade.mount_listing(client_id)
@@ -438,7 +445,7 @@ def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payl
     set_id = UUID(bytes=payload[: header.UUID_BYTES])
     snapshot_id = UUID(bytes=payload[header.UUID_BYTES : 2 * header.UUID_BYTES])
     ids = payload[2 * header.UUID_BYTES :]
-    with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT) as snapshot:
+    with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT, catalogue_cache=cache) as snapshot:
         if sub_action == header.MountSubAction.METADATA_BATCH:
             return _read_metadata_records(snapshot, ids), None
         object_id = snapshot.root_id if sub_action == header.MountSubAction.ROOT else ids

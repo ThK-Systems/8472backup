@@ -30,7 +30,7 @@ import pytest
 from p8472backup.archive.compression import COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
@@ -988,6 +988,67 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert (restored / large.relative_to("/")).read_bytes() == b"local contents"
 
     asyncio.run(check())
+
+
+def test_mount_reuses_only_verified_catalogue_bitmaps(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repo = facade.init_repository(client_id, {set_id: key_id})
+    body = bytes(ENCRYPTED_BODY_OVERHEAD)
+    first_object, other_object = (Object(TYPE_DATA, marker * 32, len(body)) for marker in (b"a", b"b"))
+    first_root, other_root = (Object(TYPE_SNAPSHOT, marker * 32, len(body)) for marker in (b"r", b"s"))
+    first = facade.backup(client_id, set_id, iter((obj, BytesIO(body)) for obj in (first_object, first_root)), prune="")
+    other = facade.backup(client_id, set_id, iter((obj, BytesIO(body)) for obj in (other_object, other_root)), prune="")
+    checkpoint = repo.index_directory / str(key_id)
+    catalogue = repo.snapshot_file(set_id, first.snapshot_id).with_suffix(".catalog")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
+
+            async def read(snapshot_id: UUID, obj: Object) -> bytes:
+                return await connector.request(Action.MOUNT, 4096, payload=set_id.bytes + snapshot_id.bytes + obj.object_id, sub_action=header.MountSubAction.OBJECT)
+
+            assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
+            assert await read(first.snapshot_id, first_root) == first_root.to_header() + body
+            assert catalogue_checks.call_count == 1
+
+            for path in (catalogue, checkpoint):
+                original = path.read_bytes()
+                middle = len(original) // 2
+                with RepositoryLock(repo.path):
+                    path.write_bytes(original[:middle] + bytes((original[middle] ^ 1,)) + original[middle + 1 :])
+                with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                    await read(first.snapshot_id, first_object)
+                with RepositoryLock(repo.path):
+                    path.write_bytes(original)
+            assert catalogue_checks.call_count == 1
+
+            with RepositoryLock(repo.path) as lock, LocationIndex.load_from(checkpoint, lock) as index, LocationIndex() as reordered:
+                # Move both snapshots' members to the other pair of bitmap slots.
+                for obj in (other_object, other_root, first_object, first_root):
+                    location = index.get(obj.object_id)
+                    assert location is not None
+                    reordered.put(obj.object_id, location)
+                assert reordered.record_number(first_object.object_id) != index.record_number(first_object.object_id)
+                reordered.save_to(checkpoint, lock)
+
+            assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
+            with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                await read(first.snapshot_id, other_object)
+            assert catalogue_checks.call_count == 2
+            assert await read(other.snapshot_id, other_object) == other_object.to_header() + body
+            assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
+            assert catalogue_checks.call_count == 4
+            await connector.finish(Action.MOUNT)
+
+    with patch.object(SnapshotService, "_check_catalogue", autospec=True, side_effect=SnapshotService._check_catalogue) as catalogue_checks:
+        asyncio.run(check())
 
 
 def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

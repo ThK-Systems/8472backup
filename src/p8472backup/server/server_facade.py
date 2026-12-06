@@ -15,7 +15,7 @@ from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
 from p8472backup.server.snapshot_reader import SnapshotReader
-from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, SnapshotNotPublishedError, SnapshotService, backup_temporary_prefix, configured_protection_duration
+from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, MountCatalogueCache, SnapshotNotPublishedError, SnapshotService, backup_temporary_prefix, configured_protection_duration
 from p8472backup.server.snapshot_writer import BackupRecords
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
@@ -146,17 +146,17 @@ class ServerFacade:
         yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="recover")
 
     @contextmanager
-    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, log_access: bool = True) -> Generator[SnapshotReader]:
+    def mount(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, log_access: bool = True, catalogue_cache: MountCatalogueCache | None = None) -> Generator[SnapshotReader]:
         """Open a published snapshot for a read-only mount."""
-        yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="mount", log_access=log_access)
+        yield from self._open_snapshot_reader(client_id, backup_set_id, snapshot_id, operation="mount", log_access=log_access, catalogue_cache=catalogue_cache)
 
-    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str, log_access: bool = True) -> Generator[SnapshotReader]:
+    def _open_snapshot_reader(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID, *, operation: str, log_access: bool = True, catalogue_cache: MountCatalogueCache | None = None) -> Generator[SnapshotReader]:
         """Keep the snapshot reader and repository lock active for the operation."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation=operation, backup_set_id=backup_set_id, snapshot_id=snapshot_id) as (repository, lock):
             if operation == "mount" and backup_set_id not in repository.backup_sets:
                 raise SnapshotNotPublishedError(f"Snapshot is not published in this set: {snapshot_id}")
             backup_set = repository.get_backup_set(backup_set_id)
-            reader = SnapshotService().open_snapshot(repository, backup_set, snapshot_id, lock)
+            reader = SnapshotService().open_snapshot(repository, backup_set, snapshot_id, lock, catalogue_cache=catalogue_cache)
             try:
                 if log_access:
                     Log.info("Snapshot opened for %s client_id=%s backup_set_id=%s snapshot_id=%s", operation, client_id, backup_set_id, snapshot_id)

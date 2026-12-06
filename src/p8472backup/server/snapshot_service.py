@@ -6,7 +6,7 @@ from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from itertools import chain, count
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -21,7 +21,7 @@ from p8472backup.server import trusted_time
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, read_json_file, sync_directory, write_json
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.server.memory import reserve_workspace
+from p8472backup.server.memory import MemoryReservation, reserve_workspace
 from p8472backup.server.metadata_recovery import MetadataRecovery
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.retention.policy import retained_snapshots
@@ -44,6 +44,31 @@ _COMPACTION_TEMPORARY_PREFIX = ".compact-"
 
 class SnapshotNotPublishedError(FileNotFoundError):
     """The snapshot is absent from the published register for the set."""
+
+
+type _MountCatalogueKey = tuple[Path, UUID, ObjectId, bytes, bytes]
+
+
+class MountCatalogueCache:
+    """Keep the most recent validated membership bitmap for one mount connection."""
+
+    def __init__(self) -> None:
+        self.entry: tuple[_MountCatalogueKey, bytearray] | None = None
+        self._memory = MemoryReservation()
+
+    def remember(self, key: _MountCatalogueKey, bitmap: bytearray) -> None:
+        """Retain the bitmap if the connection can reserve space for it."""
+        try:
+            self._memory.resize(len(bitmap) + 256)
+        except MemoryBusyError, MemoryLimitError:
+            self.clear()
+        else:
+            self.entry = key, bitmap
+
+    def clear(self) -> None:
+        """Drop the cached bitmap and release its reservation."""
+        self.entry = None
+        self._memory.close()
 
 
 def configured_protection_duration(override: timedelta | None) -> timedelta:
@@ -286,7 +311,7 @@ class SnapshotService:
             self._require_published_snapshot(repository, backup_set_id, snapshot_id, lock)
             return self._load_snapshot(repository, backup_set_id, snapshot_id, lock)
 
-    def open_snapshot(self, repository: Repository, backup_set: BackupSet, snapshot_id: UUID, lock: RepositoryLock) -> SnapshotReader:
+    def open_snapshot(self, repository: Repository, backup_set: BackupSet, snapshot_id: UUID, lock: RepositoryLock, *, catalogue_cache: MountCatalogueCache | None = None) -> SnapshotReader:
         """Validate a published snapshot and load its catalogue under the caller's lock."""
         backup_set_id = backup_set.backup_set_id
         self._require_published_snapshot(repository, backup_set_id, snapshot_id, lock)
@@ -296,7 +321,10 @@ class SnapshotService:
         path = repository.snapshot_file(backup_set_id, snapshot_id)
         try:
             try:
-                catalogue_bits = self._check_catalogue(path, lock, metadata, index)
+                if catalogue_cache is None:
+                    catalogue_bits = self._check_catalogue(path, lock, metadata, index)
+                else:
+                    catalogue_bits = self._mount_catalogue_bitmap(path, lock, metadata, index, backup_set.key_id, catalogue_cache)
             except MemoryBusyError:
                 raise
             except (OSError, ValueError) as error:
@@ -704,6 +732,25 @@ class SnapshotService:
     def _check_file_error(self, repository: Repository, path: Path, error: Exception) -> str:
         detail = error.strerror if isinstance(error, OSError) and error.strerror else str(error)
         return f"{path.relative_to(repository.path)}: {detail}"
+
+    def _mount_catalogue_bitmap(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata, index: LocationIndex, key_id: UUID, cache: MountCatalogueCache) -> bytearray:
+        """Reuse membership only after verifying the current index and catalogue."""
+        index_checksum = index.checkpoint_checksum
+        if index_checksum is None:
+            return self._check_catalogue(path, lock, metadata, index)
+
+        # Bitmap positions refer to the order of records in this exact checkpoint.
+        cache_key = (path, key_id, metadata.root_id, metadata.catalogue_checksum, index_checksum)
+        if cache.entry is not None and cache.entry[0] == cache_key:
+            with lock.require_held_for(path.with_suffix(".catalog")).open("rb") as source:
+                if file_digest(source, "sha256").digest() != metadata.catalogue_checksum:
+                    raise ValueError("Invalid snapshot object catalogue: checksum mismatch")
+            return cache.entry[1]
+
+        cache.clear()
+        bitmap = self._check_catalogue(path, lock, metadata, index)
+        cache.remember(cache_key, bitmap)
+        return bitmap
 
     def _check_catalogue(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata, index: LocationIndex | None, *, live: bytearray | None = None, recovery: MetadataRecovery | None = None) -> bytearray:
         size = (len(index) + 7) // 8 if index is not None else 0

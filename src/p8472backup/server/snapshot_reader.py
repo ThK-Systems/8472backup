@@ -52,11 +52,11 @@ class SnapshotReader:
             yield opened
 
     def close(self) -> None:
-        """Release the in-memory index and catalogue at the end of the restore."""
+        """Release this reader's index and reference to the catalogue bitmap."""
         if self._index is not None:
             self._index.close()
             self._index = None
-        self._catalogue_bits.clear()
+        self._catalogue_bits = bytearray()
 
     def _require_index(self) -> LocationIndex:
         if self._index is None:

@@ -55,6 +55,7 @@ class LocationIndex:
         self._records = bytearray()
         self._count = 0
         self._dirty = True
+        self._checkpoint_checksum: bytes | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -67,7 +68,13 @@ class LocationIndex:
         self._buckets = array("I")
         self._records = bytearray()
         self._count = 0
+        self._checkpoint_checksum = None
         self._memory.close()
+
+    @property
+    def checkpoint_checksum(self) -> bytes | None:
+        """Return the checksum of the checkpoint matching these records."""
+        return None if self._dirty else self._checkpoint_checksum
 
     def _allocated_bytes(self) -> int:
         return self._records.__alloc__() + len(self._buckets) * _BUCKET_SIZE + _INDEX_OVERHEAD
@@ -244,8 +251,9 @@ class LocationIndex:
         if not self._dirty:
             return False
         header = _CHECKPOINT_HEADER.pack(_CHECKPOINT_MAGIC, _CHECKPOINT_VERSION, self._count)
-        checksum = sha256(header)
-        checksum.update(self._records)
+        digest = sha256(header)
+        digest.update(self._records)
+        checksum = digest.digest()
 
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
@@ -255,7 +263,7 @@ class LocationIndex:
                 with output:
                     output.write(header)
                     output.write(self._records)
-                    output.write(checksum.digest())
+                    output.write(checksum)
                     output.flush()
                     os.fsync(output.fileno())
                 os.replace(temporary_path, path)
@@ -265,6 +273,7 @@ class LocationIndex:
             os.fsync(directory_fd)
         finally:
             os.close(directory_fd)
+        self._checkpoint_checksum = checksum
         self._dirty = False
         return True
 
@@ -295,15 +304,17 @@ class LocationIndex:
                 index._records = bytearray(record_bytes)
                 if source.readinto(index._records) != record_bytes:
                     raise ValueError("Truncated location index records")
-                checksum = sha256(header)
-                checksum.update(index._records)
-                if source.read(_CHECKSUM_SIZE) != checksum.digest():
+                digest = sha256(header)
+                digest.update(index._records)
+                checksum = digest.digest()
+                if source.read(_CHECKSUM_SIZE) != checksum:
                     raise ValueError("Location index checksum mismatch")
                 index._count = count
                 index._rebuild_buckets(capacity)
             except BaseException:
                 index.close()
                 raise
+            index._checkpoint_checksum = checksum
             index._dirty = False
             return index
 
