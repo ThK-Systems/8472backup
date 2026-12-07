@@ -1,8 +1,10 @@
 import logging
+import sys
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
+from runpy import run_path
 from unittest.mock import Mock, patch
 from uuid import UUID
 
@@ -86,6 +88,32 @@ def test_admin_reports_a_locked_repository(rebuild_repository: tuple[ServerFacad
     output = capsys.readouterr()
     assert output.out == ""
     assert "BlockingIOError" in output.err
+
+
+@pytest.mark.usefixtures("admin_config")
+def test_admin_module_reports_missing_storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    (tmp_path / "server.toml").write_text("[storage]\n", encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["8472backup-admin", "rebuild-index", str(_CLIENT_ID)])
+    assert admin.__file__ is not None
+
+    with pytest.raises(SystemExit) as failure:
+        run_path(admin.__file__, run_name="__main__")
+
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert "Set storage.storage_root in server.toml" in output.err
+
+
+@pytest.mark.usefixtures("admin_config")
+def test_admin_exits_130_and_releases_the_lock_on_interrupt(rebuild_repository: tuple[ServerFacade, Repository], capsys: pytest.CaptureFixture[str]) -> None:
+    facade, _ = rebuild_repository
+    with patch.object(LocationIndex, "rebuild_from_packs", side_effect=KeyboardInterrupt), pytest.raises(SystemExit) as failure:
+        admin.main(["rebuild-index", str(_CLIENT_ID)])
+
+    assert failure.value.code == 130
+    assert capsys.readouterr().out == ""
+    facade.check(_CLIENT_ID)
 
 
 def test_rebuild_can_retry_after_a_later_domain_fails(rebuild_repository: tuple[ServerFacade, Repository]) -> None:
