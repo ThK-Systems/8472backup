@@ -79,6 +79,11 @@ the configured retention rules determine which snapshots are kept. This
 protection depends on the backup server and storage remaining under the
 operator's control.
 
+Run `8472backup prune --dry-run` to preview the effect of the server's saved
+retention rules. The read-only preview lists the UUIDs of snapshots that would
+be removed. You can compare them with `8472backup list`. If you try to remove
+a protected snapshot directly, the server reports its protection deadline.
+
 ## 🛠️ Platform and commands
 
 8472backup requires Python 3.14 or later. Debian Forky is the reference platform
@@ -101,7 +106,17 @@ object IDs.
 Report suspected vulnerabilities privately through the process described in
 the [Security Policy](SECURITY.md).
 
-## 🦉 For Neva
+## ✅ Quality assurance
+
+The automated test suite provides nearly 95% line coverage, as reported by
+[Codecov](https://app.codecov.io/gh/ThK-Systems/8472backup).
+Tests verify actual behavior, including restoring two versions of a backed-up
+file, keeping protected snapshots, and rejecting incomplete snapshots.
+
+We run manual regression tests before every release to verify critical
+workflows such as backup and recovery.
+
+## 🦉 Dedication
 
 <img src="resources/neva.png" align="left" width="160" alt="Neva, my little plush snowy owl">
 
