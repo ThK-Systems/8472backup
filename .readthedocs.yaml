@@ -6,9 +6,9 @@ build:
     python: "3.14"
 
 sphinx:
-  configuration: spec/public/conf.py
+  configuration: docs/conf.py
   fail_on_warning: true
 
 python:
   install:
-    - requirements: spec/public/requirements.txt
+    - requirements: docs/requirements.txt
