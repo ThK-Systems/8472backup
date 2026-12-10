@@ -40,7 +40,8 @@ appreciate their feedback.
   over SSH. Both modes use the same server-side protection and retention rules.
 - **Backup sets** group files and their backup history. For example, home
   directories and application data can use separate sets with different
-  schedules and retention policies. A client can register with multiple servers.
+  schedules and retention policies. 
+- A client can register with **multiple servers**.
 
 ## 📦 Snapshots and recovery
 
