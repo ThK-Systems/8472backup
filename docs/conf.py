@@ -1,4 +1,5 @@
-import guzzle_sphinx_theme
+from importlib.resources import files
+
 
 project = "8472backup"
 
@@ -6,8 +7,11 @@ extensions = ["sphinxcontrib.jquery"]
 templates_path = ["_templates"]
 
 html_theme = "guzzle_sphinx_theme"
-html_theme_path = guzzle_sphinx_theme.html_theme_path()
+html_theme_path = [str(files(html_theme))]
 html_logo = "../resources/8472backup-logo-1024x273.webp"
-html_sidebars = {"**": ["logo-text.html", "globaltoc.html", "searchbox.html"]}
+html_sidebars = {
+    "**": ["logo-text.html", "globaltoc.html", "searchbox.html"],
+    "index": ["logo-text.html", "globaltoc.html", "localtoc.html", "searchbox.html"],
+}
 html_static_path = ["_static"]
 html_css_files = ["8472backup.css"]
