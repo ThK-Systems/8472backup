@@ -10,11 +10,11 @@
 }
 
 .sphinxsidebar > :is(#documentation-versions, #documentation-downloads, .sidebar-block:has(#main-search)) {
-  margin-block: 7px;
+  margin-block: 10px;
 }
 
 .sphinxsidebar > :is(#documentation-versions, #documentation-downloads, .sidebar-block:has(#main-search))::after {
-  margin-block: 7px 0;
+  margin-block: 10px 0;
 }
 
 #main-search form .input-group {
