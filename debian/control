@@ -1,0 +1,60 @@
+Source: 8472backup
+Section: admin
+Priority: optional
+Maintainer: Thomas Kuhlmann <mail@thomas-kuhlmann.de>
+Build-Depends:
+ debhelper-compat (= 13),
+ dh-sequence-python3,
+ pybuild-plugin-pyproject,
+ python3-dev (>= 3.14),
+ python3-setuptools (>= 82.0.1),
+ python3-setuptools-scm (>= 9.2.2),
+ cython3 (>= 3.2),
+ ca-certificates <!nocheck>,
+ openssh-client <!nocheck>,
+ python3-blake3 <!nocheck>,
+ python3-cryptography <!nocheck>,
+ python3-lz4 <!nocheck>,
+ python3-openssl <!nocheck>,
+ python3-pytest <!nocheck>,
+ tzdata <!nocheck>,
+Standards-Version: 4.7.4
+Rules-Requires-Root: no
+Homepage: https://8472backup.readthedocs.io/
+
+Package: 8472backup-server
+Architecture: all
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+ adduser,
+ ca-certificates,
+ openssh-client,
+ passwd,
+ python3 (>= 3.14),
+ python3-cryptography,
+ python3-openssl,
+ tzdata,
+Recommends: openssh-server
+Description: encrypted backup repository server
+ Stores deduplicated and client-encrypted backups and enforces snapshot
+ retention. Provides the daemon, a local administration command, and
+ an SSH connector for access to the daemon.
+
+Package: 8472backup-client
+Architecture: any
+Depends:
+ ${misc:Depends},
+ ${python3:Depends},
+ ${shlibs:Depends},
+ openssh-client,
+ python3 (>= 3.14),
+ python3-blake3,
+ python3-cryptography,
+ python3-lz4,
+Recommends: fuse3, python3-pyfuse3
+Suggests: openssh-server
+Description: encrypted backup and recovery client
+ Backs up files to an 8472backup server using content-defined chunking,
+ deduplication and client-side encryption. Provides commands to inspect,
+ verify, recover and restore snapshots.

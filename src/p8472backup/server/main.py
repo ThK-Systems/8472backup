@@ -1,9 +1,10 @@
-#!/usr/bin/env python3
 """Entry point for the 8472backup server service."""
 
 import asyncio
+import sys
 from socket import getfqdn
 
+from p8472backup import __version__
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import SERVER_SSH_IDENTITY, ensure_ssh_key_pair
 from p8472backup.server import admission, memory, metadata_recovery, trusted_time
@@ -14,11 +15,15 @@ from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import DEFAULT_SOCKET_PATH, open_unix_socket
 
 
-VERSION: str = "0.1-dev"
+VERSION = __version__
 
 
 def main() -> None:
     """Start the server service."""
+    if sys.argv[1:] == ["--version"]:
+        print(VERSION)
+        return
+
     try:
         Log.configure()
     except ValueError as error:

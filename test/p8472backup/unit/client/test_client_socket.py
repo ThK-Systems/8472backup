@@ -73,7 +73,7 @@ main.main()
         encoding="utf-8",
     )
     connector.chmod(0o700)
-    return os.environ | {"PATH": str(tmp_path), "PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src")}
+    return os.environ | {"PATH": str(tmp_path), "PYTHONPATH": str(Path(client_main.__file__).resolve().parents[2])}
 
 
 def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

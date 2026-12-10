@@ -1,0 +1,201 @@
+%{!?release_version:%global release_version 0.0.0}
+%{!?release_tag:%global release_tag v0.0.0}
+%global debug_package %{nil}
+# The launchers import private modules from their own directories.
+%undefine _py3_shebang_P
+%global clientdir %{_libdir}/8472backup-client
+%global serverdir %{_datadir}/8472backup-server
+%global blake3_version 1.0.12
+
+Name:           8472backup
+Version:        %{release_version}
+Release:        1%{?dist}
+Summary:        Encrypted deduplicating backup
+License:        AGPL-3.0-only AND Apache-2.0
+URL:            https://8472backup.readthedocs.io/
+Source0:        https://github.com/ThK-Systems/8472backup/releases/download/%{release_tag}/%{name}-%{version}.tar.gz
+# Fedora 45 does not package the Python BLAKE3 binding.
+Source1:        https://files.pythonhosted.org/packages/3d/0a/9a90b16517890b7e16de25ad51bc9ce956d1ec288fed5975f9822845dfb4/blake3-%{blake3_version}.tar.gz
+Source2:        blake3-%{blake3_version}-cargo-vendor.tar.gz
+BuildRequires:  gcc
+BuildRequires:  cargo
+BuildRequires:  maturin
+BuildRequires:  pyproject-rpm-macros
+BuildRequires:  python3-devel >= 3.14
+BuildRequires:  python3dist(cython) >= 3.2
+BuildRequires:  python3dist(cryptography)
+BuildRequires:  python3dist(installer)
+BuildRequires:  python3dist(pip)
+BuildRequires:  python3dist(setuptools) >= 82.0.1
+BuildRequires:  python3dist(setuptools-scm) >= 9.2.2
+BuildRequires:  systemd-rpm-macros
+BuildRequires:  util-linux
+
+%description
+8472backup provides client-side encrypted backups with deduplication
+and server-enforced snapshot retention.
+
+%package server
+Summary:        Encrypted backup repository server
+BuildArch:      noarch
+Requires:       python3 >= 3.14
+Requires:       python3dist(cryptography)
+Requires:       python3dist(pyopenssl)
+Requires:       ca-certificates
+Requires:       openssh-clients
+Requires:       tzdata
+Requires(pre):  shadow-utils
+Requires(pre):  bash
+Recommends:     openssh-server
+%{?systemd_requires}
+
+%description server
+Store client-encrypted backups and enforce snapshot retention.
+Includes the daemon, local administration command, and SSH connector.
+
+%package client
+Summary:        Encrypted backup and recovery client
+License:        AGPL-3.0-only AND Apache-2.0 AND MIT AND Unicode-3.0 AND (Apache-2.0 WITH LLVM-exception)
+Requires:       python(abi) = %{python3_version}
+Provides:       bundled(python3dist(blake3)) = %{blake3_version}
+Requires:       python3dist(cryptography)
+Requires:       python3dist(lz4)
+Requires:       openssh-clients
+Recommends:     fuse3
+Recommends:     python3dist(pyfuse3)
+Suggests:       openssh-server
+
+%description client
+Back up files to an 8472backup server using content-defined chunking,
+deduplication and client-side encryption. Inspect, verify and recover snapshots.
+
+%prep
+%autosetup
+tar -xzf %{SOURCE1}
+tar -xzf %{SOURCE2} -C blake3-%{blake3_version}
+cat blake3-%{blake3_version}/vendor-config.toml >> blake3-%{blake3_version}/.cargo/config.toml
+
+%build
+export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_8472BACKUP=$(printf '%%s' '%{version}' | tr '~' '-')
+%pyproject_wheel
+pushd blake3-%{blake3_version}
+maturin build --offline --locked --release --compatibility linux --interpreter %{python3} --out ../blake3-wheel
+popd
+
+%install
+%pyproject_install
+%{python3} -m installer --destdir %{buildroot} --prefix %{_prefix} blake3-wheel/*.whl
+sitearch=%{buildroot}%{python3_sitearch}
+client=%{buildroot}%{clientdir}
+server=%{buildroot}%{serverdir}
+find "$sitearch/p8472backup" -type f -name '*.pyc' -delete
+install -d "$client/p8472backup" "$server/p8472backup/archive"
+cp -a "$sitearch"/8472backup-*.dist-info "$client/"
+mv "$sitearch"/8472backup-*.dist-info "$server/"
+rm -f "$client"/*.dist-info/RECORD "$server"/*.dist-info/{RECORD,WHEEL}
+rm -rf "$client"/*.dist-info/licenses "$server"/*.dist-info/licenses
+for item in __init__.py common protocol; do
+    cp -a "$sitearch/p8472backup/$item" "$client/p8472backup/"
+    mv "$sitearch/p8472backup/$item" "$server/p8472backup/"
+done
+cp -a "$sitearch/p8472backup/archive/"{__init__,objects}.py "$server/p8472backup/archive/"
+mv "$sitearch/p8472backup/"{archive,client} "$client/p8472backup/"
+mv "$sitearch/p8472backup/"{connector,server,storage} "$server/p8472backup/"
+mv "$sitearch"/blake3 "$sitearch"/blake3-*.dist-info "$client/"
+
+install -d blake3-licenses/blake3-python
+mv "$client"/blake3-*.dist-info/licenses/LICENSE blake3-licenses/blake3-python/
+for crate in blake3-%{blake3_version}/vendor/*; do
+    for license in "$crate"/LICENSE* "$crate"/COPYING*; do
+        if [ -f "$license" ]; then
+            install -D -m 0644 "$license" "blake3-licenses/${crate##*/}/${license##*/}"
+        fi
+    done
+done
+install -d %{buildroot}%{_licensedir}/8472backup-client
+mv blake3-licenses %{buildroot}%{_licensedir}/8472backup-client/
+hardlink --content %{buildroot}%{_licensedir}/8472backup-client/blake3-licenses
+find "$client" -type f -name '*.so' -exec strip --strip-unneeded {} +
+
+mv %{buildroot}%{_bindir}/8472backup "$client/"
+ln -sr "$client/8472backup" %{buildroot}%{_bindir}/8472backup
+for command in 8472backupd 8472backup-admin 8472backup-connector; do
+    mv "%{buildroot}%{_bindir}/$command" "$server/"
+    ln -sr "$server/$command" "%{buildroot}%{_bindir}/$command"
+done
+install -D -m 0644 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
+install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8472backupd.service
+install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 samples/client-config/*.toml
+install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
+    samples/server-config/server-config.toml samples/systemd/8472backupd.service.d/10-strict.conf
+install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1
+install -D -t %{buildroot}%{_mandir}/man8 -m 0644 packaging/man/*.8
+sed -i 's/@DOC_VERSION@/%{release_tag}/g' %{buildroot}%{_mandir}/man{1,8}/8472backup*.[18]
+
+%check
+export PYTHONDONTWRITEBYTECODE=1
+expected=$(%{python3} -c 'from packaging.version import Version; print(Version("%{version}".replace("~", "-")))')
+test "$(%{buildroot}%{clientdir}/8472backup --version)" = "$expected"
+test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
+PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
+
+%pre server
+getent group backup >/dev/null || groupadd --system backup
+if ! getent passwd backup >/dev/null; then
+    useradd --system --gid backup --create-home --home-dir /var/backups --shell /bin/bash backup
+elif [ "$(getent passwd backup | cut -d: -f7)" != /bin/bash ]; then
+    usermod --shell /bin/bash backup
+fi
+
+%post server
+backup_home=$(getent passwd backup | cut -d: -f6)
+if [ ! -d "$backup_home" ] || [ "$backup_home" = / ]; then
+    echo "The backup account needs a valid home directory" >&2
+    exit 1
+fi
+if [ ! -d "$backup_home/.ssh" ]; then
+    install -d -o backup -g backup -m 0700 "$backup_home/.ssh"
+fi
+if [ ! -d /srv/8472backup ]; then
+    install -d -o backup -g backup -m 0700 /srv/8472backup
+fi
+if [ -f %{_sysconfdir}/8472backup/server.toml ] && [ ! -L %{_sysconfdir}/8472backup/server.toml ]; then
+    chgrp backup %{_sysconfdir}/8472backup/server.toml
+    chmod 0640 %{_sysconfdir}/8472backup/server.toml
+fi
+%systemd_post 8472backupd.service
+if [ "$1" -eq 1 ] && [ -d /run/systemd/system ]; then
+    systemctl enable --now 8472backupd.service
+fi
+
+%preun server
+%systemd_preun 8472backupd.service
+
+%postun server
+%systemd_postun_with_restart 8472backupd.service
+
+%files server
+%license LICENSE src/p8472backup/server/trusted_time/LICENSE.nts
+%doc README.md SECURITY.md CHANGELOG.md
+%doc %{_docdir}/8472backup-server/examples
+%dir %{_sysconfdir}/8472backup
+%config(noreplace) %{_sysconfdir}/8472backup/server.toml
+%{_unitdir}/8472backupd.service
+%{serverdir}
+%{_bindir}/8472backup-admin
+%{_bindir}/8472backup-connector
+%{_bindir}/8472backupd
+%{_mandir}/man8/8472backup*.8*
+
+%files client
+%license LICENSE
+%license %{_licensedir}/8472backup-client/blake3-licenses
+%doc README.md SECURITY.md CHANGELOG.md
+%doc %{_docdir}/8472backup-client/examples
+%{clientdir}
+%{_bindir}/8472backup
+%{_mandir}/man1/8472backup.1*
+
+%changelog
+* Thu Dec 10 2026 Thomas Kuhlmann <mail@thomas-kuhlmann.de> - %{version}-%{release}
+- Initial RPM packaging.

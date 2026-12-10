@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    if ! getent group backup >/dev/null; then
+        addgroup --system backup
+    fi
+    if ! getent passwd backup >/dev/null; then
+        adduser --system --ingroup backup --home /var/backups --no-create-home --shell /bin/bash backup
+    elif [ "$(getent passwd backup | cut -d: -f7)" != /bin/bash ]; then
+        usermod --shell /bin/bash backup
+    fi
+
+    backup_home=$(getent passwd backup | cut -d: -f6)
+    if [ ! -d "$backup_home" ] || [ "$backup_home" = / ]; then
+        echo "The backup account needs a valid home directory" >&2
+        exit 1
+    fi
+    if [ ! -d "$backup_home/.ssh" ]; then
+        install -d -o backup -g backup -m 0700 "$backup_home/.ssh"
+    fi
+    if [ ! -d /srv/8472backup ]; then
+        install -d -o backup -g backup -m 0700 /srv/8472backup
+    fi
+
+    if [ -f /etc/8472backup/server.toml ] && [ ! -L /etc/8472backup/server.toml ]; then
+        chgrp backup /etc/8472backup/server.toml
+        chmod 0640 /etc/8472backup/server.toml
+    fi
+fi
+
+#DEBHELPER#

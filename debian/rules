@@ -1,0 +1,43 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/pkg-info.mk
+
+DOC_VERSION = v$(subst ~,-,$(DEB_VERSION_UPSTREAM))
+
+export SETUPTOOLS_SCM_PRETEND_VERSION_FOR_8472BACKUP = $(subst ~,-,$(DEB_VERSION_UPSTREAM))
+export PYBUILD_SYSTEM = pyproject
+export PYBUILD_DESTDIR = $(CURDIR)/debian/tmp
+export PYBUILD_TEST_CUSTOM = 1
+export PYBUILD_TEST_ARGS = PYTHONPATH={build_dir} {interpreter} -m pytest -o pythonpath= {dir}/test
+
+%:
+	dh $@ --buildsystem=pybuild
+
+override_dh_install:
+	find debian/tmp -type f -name '*.pyc' -delete
+	dh_install
+ifneq (,$(filter 8472backup-server,$(shell dh_listpackages)))
+	install -D -m 0644 samples/server-config/server-config.toml debian/8472backup-server/etc/8472backup/server.toml
+endif
+
+override_dh_python3:
+	dh_python3 -a /usr/lib/8472backup-client
+	dh_python3 -i /usr/share/8472backup-server
+
+override_dh_strip:
+	dh_strip --no-automatic-dbgsym
+
+override_dh_installchangelogs:
+	dh_installchangelogs CHANGELOG.md
+
+execute_after_dh_installdocs:
+	set -e; for package in $(shell dh_listpackages); do \
+		sed -i 's/@DOC_VERSION@/$(DOC_VERSION)/g' "debian/$$package/usr/share/doc/$$package/README.Debian"; \
+	done
+
+override_dh_installman:
+	mkdir -p debian/manpages
+	for page in packaging/man/*; do \
+		sed 's/@DOC_VERSION@/$(DOC_VERSION)/g' "$$page" > "debian/manpages/$${page##*/}"; \
+	done
+	dh_installman

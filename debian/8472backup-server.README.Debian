@@ -1,0 +1,19 @@
+8472backup server on Debian
+==========================
+
+The 8472backupd service starts after installation. The service and SSH
+connector share the backup account, whose login shell is set to /bin/bash.
+Keep its SSH settings and credentials under ~backup/.ssh.
+
+The default repository is /srv/8472backup and the recovery state is kept
+in /var/lib/8472backup-server. Both directories need to be writable by
+backup:backup. To use another repository, set storage.storage_root in
+/etc/8472backup/server.toml and give the service account access before
+restarting the service. Start-up requires working NTS time sources.
+
+To opt into stricter filesystem protection, install the example
+10-strict.conf in /etc/systemd/system/8472backupd.service.d/ and adjust its
+writable paths to match the server configuration and the backup account's
+home.
+
+Documentation: https://8472backup.readthedocs.io/en/@DOC_VERSION@/

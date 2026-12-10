@@ -38,7 +38,7 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
     config = ServerConfig.load()
     assert config == ServerConfig(
         storage_root=Path("/srv/8472backup"),
-        state_directory=Path("/var/lib/8472backup"),
+        state_directory=Path("/var/lib/8472backup-server"),
         socket_path=Path("/run/8472backup/8472backup.sock"),
         pull_start=time(2, tzinfo=ZoneInfo("Europe/Berlin")),
         time_sources=DEFAULT_SOURCES,

@@ -10,7 +10,7 @@ Use semantic versions in the form `<major>.<minor>.<patch>`:
 - **Minor:** compatible user-visible functionality.
 - **Patch:** compatible bug fixes and documentation corrections.
 
-Release tags use the form `v<major>.<minor>.<patch>`. Tags are immutable. The package version is derived from version-control metadata through `setuptools-scm`; verify the built package version against the intended tag before publishing.
+Release tags use the form `v<major>.<minor>.<patch>`. For prereleases append `-alpha.<number>` or `-beta.<number>`. Tags are immutable. The release workflow derives the Python, Debian, and RPM versions from the same tag. Verify the built package and executable versions against the intended tag before publishing.
 
 ## Branches
 

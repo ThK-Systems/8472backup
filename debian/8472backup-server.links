@@ -1,0 +1,3 @@
+usr/share/8472backup-server/8472backup-admin usr/bin/8472backup-admin
+usr/share/8472backup-server/8472backup-connector usr/bin/8472backup-connector
+usr/share/8472backup-server/8472backupd usr/bin/8472backupd

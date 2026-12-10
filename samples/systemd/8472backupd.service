@@ -6,9 +6,9 @@ After=network-online.target
 [Service]
 Type=exec
 # Use the same account for the daemon and the restricted SSH connector.
-# Set its home to /var/lib/8472backup for the SSH keys and known_hosts.
-User=backup8472
-Group=backup8472
+# Use the account's home directory for the SSH configuration and keys.
+User=backup
+Group=backup
 # Adjust the absolute path for a different installation location.
 # Install outside /home, /root and /run/user when using ProtectHome=yes.
 ExecStart=/usr/bin/8472backupd
@@ -17,7 +17,7 @@ ExecStart=/usr/bin/8472backupd
 # Create /srv/8472backup on the backup volume and give the service account access.
 RuntimeDirectory=8472backup
 RuntimeDirectoryMode=0700
-StateDirectory=8472backup
+StateDirectory=8472backup-server
 StateDirectoryMode=0700
 UMask=0077
 

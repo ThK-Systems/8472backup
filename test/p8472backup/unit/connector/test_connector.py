@@ -42,7 +42,7 @@ def test_connector_ignores_server_log_mode_and_preserves_protocol_stdout(tmp_pat
 @asynccontextmanager
 async def _connector(path: Path, *, client_id: UUID | None = None, ssh_connection: str | None = None) -> AsyncGenerator[asyncio.subprocess.Process]:
     (path.parent / "server.toml").write_text(f'[socket]\nsocket_path = "{path.name}"\n', encoding="utf-8")
-    env = os.environ | {"PYTHONPATH": str(Path(__file__).resolve().parents[4] / "src"), "P8472BACKUP_CONFIG_DIR": str(path.parent)}
+    env = os.environ | {"PYTHONPATH": str(Path(main.__file__).resolve().parents[2]), "P8472BACKUP_CONFIG_DIR": str(path.parent)}
     if ssh_connection is None:
         env.pop("SSH_CONNECTION", None)
     else:

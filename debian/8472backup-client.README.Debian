@@ -1,0 +1,16 @@
+8472backup client on Debian
+==========================
+
+Put system-wide client settings in /etc/8472backup/client.toml and
+backup-set configuration files alongside it. Example files are
+installed in the examples directory.
+
+The client uses SSH to connect to the server. Run init and subsequent
+commands as the same client user. The client stores registration state
+and passphrases in /var/lib/8472backup/state. Preserve that directory and
+the managed SSH identity in the client user's ~/.ssh directory.
+
+Run 8472backup --help for the available commands. For the read-only
+snapshot mount, install python3-pyfuse3 and fuse3.
+
+Documentation: https://8472backup.readthedocs.io/en/@DOC_VERSION@/

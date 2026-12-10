@@ -1,0 +1,7 @@
+usr/bin/8472backup usr/lib/8472backup-client
+usr/lib/python3.*/dist-packages/8472backup-*.dist-info usr/lib/8472backup-client
+usr/lib/python3.*/dist-packages/p8472backup/__init__.py usr/lib/8472backup-client/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/archive usr/lib/8472backup-client/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/client usr/lib/8472backup-client/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/common usr/lib/8472backup-client/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/protocol usr/lib/8472backup-client/p8472backup

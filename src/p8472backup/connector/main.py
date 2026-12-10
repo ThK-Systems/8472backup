@@ -7,6 +7,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from uuid import UUID
 
+from p8472backup import __version__
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.server.config import ServerConfig
@@ -18,9 +19,12 @@ _BLOCK_SIZE = 64 * 1024
 
 def main(argv: list[str] | None = None) -> None:
     """Run the local connector until the server closes the connection."""
+    args = sys.argv[1:] if argv is None else argv
+    if args == ["--version"]:
+        print(__version__)
+        return
     try:
         Log.configure(stdout_reserved=True)
-        args = sys.argv[1:] if argv is None else argv
         if len(args) > 1:
             raise ValueError("Expected at most one client UUID")
         client_id = UUID(args[0]) if args else None

@@ -4,6 +4,7 @@ import argparse
 from socket import gethostname
 from uuid import UUID
 
+from p8472backup import __version__
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.server import memory, metadata_recovery
@@ -14,6 +15,7 @@ from p8472backup.server.server_facade import ServerFacade
 def main(argv: list[str] | None = None) -> None:
     """Run the requested server administration command."""
     parser = argparse.ArgumentParser(prog="8472backup-admin", epilog="Run as the server service account with the same server.toml configuration.")
+    parser.add_argument("--version", action="version", version=__version__)
     commands = parser.add_subparsers(dest="command", required=True)
     rebuild = commands.add_parser("rebuild-index", help="Rebuild the location indexes of a client repository")
     rebuild.add_argument("client_id", type=UUID, metavar="CLIENT-UUID", help="Select the repository by its client UUID")

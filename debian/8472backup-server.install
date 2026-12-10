@@ -1,0 +1,13 @@
+usr/bin/8472backup-admin usr/share/8472backup-server
+usr/bin/8472backup-connector usr/share/8472backup-server
+usr/bin/8472backupd usr/share/8472backup-server
+usr/lib/python3.*/dist-packages/8472backup-*.dist-info usr/share/8472backup-server
+usr/lib/python3.*/dist-packages/p8472backup/__init__.py usr/share/8472backup-server/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/archive/__init__.py usr/share/8472backup-server/p8472backup/archive
+usr/lib/python3.*/dist-packages/p8472backup/archive/objects.py usr/share/8472backup-server/p8472backup/archive
+usr/lib/python3.*/dist-packages/p8472backup/common usr/share/8472backup-server/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/connector usr/share/8472backup-server/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/protocol usr/share/8472backup-server/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/server usr/share/8472backup-server/p8472backup
+usr/lib/python3.*/dist-packages/p8472backup/storage usr/share/8472backup-server/p8472backup
+samples/systemd/8472backupd.service usr/lib/systemd/system

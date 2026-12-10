@@ -1,0 +1,129 @@
+.TH 8472BACKUP 1
+.SH NAME
+8472backup \- back up and recover files from an encrypted repository
+.SH SYNOPSIS
+.B 8472backup
+.IR command " [" arguments ]
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show client usage or, after a command, command-specific usage.
+.TP
+.B \-\-version
+Print the local client version.
+.TP
+\fB\-\-show\-set\-config\fR \fISET\fR [\fB\-\-server\fR \fISERVER\fR]
+Print the effective configuration of a backup set as TOML.
+.SH COMMANDS
+Except for \fBinit\fR, each command below accepts
+\fB\-\-server\fR \fISERVER\fR to select a registered server by name or IP address.
+.PP
+\fBversion\fR
+.RS
+Print the version of the selected server.
+.RE
+.PP
+\fBinit\fR \fISERVER\fR [\fB\-\-sets\fR \fINAMES\fR]... [\fB\-\-hash\fR {\fBsha256\fR|\fBblake3\fR}]
+.br
+[\fB\-\-push\fR] [\fB\-\-passphrase\fR \fIPASSPHRASE\fR] [\fB\-\-skip\-ssh\fR] [\fB\-\-skip\-confirmation\fR]
+.RS
+Initialize a repository on the given server and register its backup sets.
+.RE
+.PP
+\fBset\-mode\fR {\fBpull\fR|\fBpush\fR}
+.RS
+Change the backup mode of a registered server.
+.RE
+.PP
+\fBadd\-set\fR \fINAME\fR [\fB\-\-hash\fR {\fBsha256\fR|\fBblake3\fR}]
+.br
+[\fB\-\-key\-domain\fR \fIUUID\fR | \fB\-\-new\-key\-domain\fR]
+.RS
+Register a backup set with the selected server.
+.RE
+.PP
+\fBlist\-state\fR
+.RS
+Show the locally stored client, backup set, and key domain IDs.
+.RE
+.PP
+\fBrepo\-info\fR [\fB\-\-set\fR \fINAME\fR]
+.RS
+Show repository details and pack storage usage.
+.RE
+.PP
+\fBremove\-set\fR \fINAME\fR
+.RS
+Remove the named backup set from the server.
+.RE
+.PP
+\fBremove\-repo\fR
+.RS
+Remove the repository from the server.
+.RE
+.PP
+\fBremove\-snapshot\fR \fISNAPSHOT\-UUID\fR
+.RS
+Remove the specified snapshot after its protection expires.
+.RE
+.PP
+\fBbackup\fR \fINAME\fR
+.RS
+Run a push backup for the named set.
+.RE
+.PP
+\fBlist\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-newest\fR \fIWINDOW\fR]
+.RS
+List published snapshots, optionally restricting the list to a time window measured from each set's newest snapshot.
+.RE
+.PP
+\fBlist\-paths\fR \fISNAPSHOT\-UUID\fR [\fB\-\-set\fR \fINAME\fR]
+.RS
+List the archived paths of the specified snapshot.
+.RE
+.PP
+\fBsnapshot\-diff\fR \fIOLD\-SNAPSHOT\-UUID\fR \fINEW\-SNAPSHOT\-UUID\fR
+.RS
+Compare two snapshots of the same backup set.
+.RE
+.PP
+\fBprune\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-dry\-run\fR]
+.RS
+Apply the server's retention rules or preview which snapshots would be removed.
+.RE
+.PP
+\fBcleanup\fR [\fB\-\-set\fR \fINAME\fR]
+.RS
+Clean up interrupted backup runs.
+.RE
+.PP
+\fBcompact\fR
+.RS
+Reclaim unused pack space on the server.
+.RE
+.PP
+\fBcheck\fR [\fB\-\-repository\-only\fR | \fB\-\-verify\-data\fR]
+.RS
+Verify repository and snapshot integrity, with optional verification of all referenced file chunks.
+.RE
+.PP
+\fBrecover\fR \fIPATH\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-snapshot\fR \fIUUID\fR]
+.br
+[\fB\-\-force\fR] [\fB\-\-strip\-components\fR \fIN\fR]
+.RS
+Recover the specified file or directory from a published snapshot.
+.RE
+.PP
+\fBrestore\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-snapshot\fR \fIUUID\fR] [\fB\-\-force\fR]
+.RS
+Restore all source roots from a published snapshot.
+.RE
+.PP
+\fBmount\fR \fIMOUNTPOINT\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-snapshot\fR \fIUUID\fR] [\fB\-\-foreground\fR]
+.RS
+Browse snapshots as a read-only filesystem at the given mountpoint.
+.RE
+.SH DOCUMENTATION
+.UR https://8472backup.readthedocs.io/en/@DOC_VERSION@/
+Read the Docs
+.UE

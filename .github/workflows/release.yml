@@ -1,0 +1,245 @@
+name: Release packages
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  source:
+    runs-on: ubuntu-26.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      python-version: ${{ steps.version.outputs.python-version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read version from the release tag
+        id: version
+        run: |
+          pattern='^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))(-(alpha|beta)\.(0|[1-9][0-9]*))?$'
+          if [[ ! $GITHUB_REF_NAME =~ $pattern ]]; then
+            echo "Invalid release tag: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          version=${BASH_REMATCH[1]}
+          python_version=$version
+          prerelease=false
+          if [[ -n ${BASH_REMATCH[5]} ]]; then
+            stage=${BASH_REMATCH[6]}
+            number=${BASH_REMATCH[7]}
+            version+="~$stage.$number"
+            python_version+="${stage:0:1}$number"
+            prerelease=true
+          fi
+          {
+            echo "version=$version"
+            echo "python-version=$python_version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build source archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          stem="8472backup-$VERSION"
+          mkdir source
+          git archive --prefix="$stem/" "$GITHUB_SHA" -- . ':!debian' | gzip -n > "source/$stem.tar.gz"
+          ln "source/$stem.tar.gz" "source/8472backup_${VERSION}.orig.tar.gz"
+          tar -xzf "source/$stem.tar.gz" -C source
+          cp -a debian "source/$stem/"
+          sed -i "1s/(.*)/($VERSION-1)/" "source/$stem/debian/changelog"
+          cd source
+          dpkg-source -b "$stem"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-source
+          path: |
+            source/*.dsc
+            source/*.tar.*
+          if-no-files-found: error
+
+  debs:
+    needs: source
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+            build: any,all
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+            build: any
+    runs-on: ${{ matrix.runner }}
+    container: debian:forky
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-source
+          path: source
+
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential debhelper lintian
+          apt-get build-dep -y --no-install-recommends ./source/*.dsc
+
+      - name: Build and lint Debian packages
+        env:
+          ARCHITECTURE: ${{ matrix.arch }}
+          BUILD: ${{ matrix.build }}
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          test "$(dpkg --print-architecture)" = "$ARCHITECTURE"
+          useradd --create-home builder
+          chown -R builder:builder source
+          cd source
+          runuser -u builder -- dpkg-source -x "8472backup_$VERSION-1.dsc" build
+          cd build
+          runuser -u builder -- dpkg-buildpackage --build="$BUILD" --no-sign
+          cd ..
+          runuser -u builder -- lintian --fail-on error,warning ./*.dsc ./*.changes
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: debs-${{ matrix.arch }}
+          path: |
+            source/*.deb
+            source/*.buildinfo
+            source/*.changes
+          if-no-files-found: error
+
+  deb-install:
+    needs: [source, debs]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: debian:forky
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: debs-*
+          path: debs
+          merge-multiple: true
+
+      - name: Test installation and co-installation
+        env:
+          ARCHITECTURE: ${{ matrix.arch }}
+          PYTHON_VERSION: ${{ needs.source.outputs.python-version }}
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends systemd
+          apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
+          test "$(8472backup --version)" = "$PYTHON_VERSION"
+          apt-get remove -y 8472backup-client
+          apt-get install -y --no-install-recommends ./debs/8472backup-server_*_all.deb
+          systemd-analyze verify /usr/lib/systemd/system/8472backupd.service
+          systemctl --root=/ is-enabled --quiet 8472backupd.service
+          test "$(getent passwd backup | cut -d: -f7)" = /bin/bash
+          runuser -u backup -- test -r /etc/8472backup/server.toml
+          runuser -u backup -- test -w /srv/8472backup
+          test "$(8472backupd --version)" = "$PYTHON_VERSION"
+          test "$(8472backup-admin --version)" = "$PYTHON_VERSION"
+          test "$(8472backup-connector --version)" = "$PYTHON_VERSION"
+          apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
+          test "$(8472backup --version)" = "$(8472backupd --version)"
+          test -s /usr/share/doc/8472backup-client/examples/client.toml
+          test -s /usr/share/doc/8472backup-server/examples/server-config.toml
+          for package in 8472backup-client 8472backup-server; do
+            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" /usr/share/doc/"$package"/README.Debian
+          done
+          for page in /usr/share/man/man1/8472backup.1.gz /usr/share/man/man8/8472backup*.8.gz; do
+            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" "$page"
+          done
+
+  rpms:
+    needs: source
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-26.04
+          - arch: aarch64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-source
+          path: source
+
+      - name: Build and lint Fedora packages
+        env:
+          ARCHITECTURE: ${{ matrix.arch }}
+          VERSION: ${{ needs.source.outputs.version }}
+          PYTHON_VERSION: ${{ needs.source.outputs.python-version }}
+        run: |
+          test "$(uname -m)" = "$ARCHITECTURE"
+          dnf -y --setopt=install_weak_deps=False install rpm-build redhat-rpm-config rpmlint gcc cargo maturin curl pyproject-rpm-macros \
+            python3-devel python3-cython python3-cryptography python3-installer python3-pip python3-setuptools \
+            python3-setuptools_scm systemd-rpm-macros util-linux
+          stem="8472backup-$VERSION"
+          topdir="$PWD/rpmbuild"
+          mkdir -p "$topdir/SOURCES" release-rpms
+          cp "source/$stem.tar.gz" "$topdir/SOURCES/"
+          tar -xOf "source/$stem.tar.gz" "$stem/packaging/8472backup.spec" > 8472backup.spec
+          tar -xOf "source/$stem.tar.gz" "$stem/packaging/fetch-rpm-sources.sh" | bash -s -- "$topdir/SOURCES"
+          rpmbuild -ba --define "_topdir $topdir" --define "release_version $VERSION" \
+            --define "release_tag $GITHUB_REF_NAME" 8472backup.spec
+          rpmlint "$topdir"/SRPMS/*.src.rpm "$topdir"/RPMS/*/*.rpm
+          dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
+            "$topdir"/RPMS/noarch/8472backup-server-*.rpm \
+            "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm
+          test "$(8472backup --version)" = "$PYTHON_VERSION"
+          test "$(8472backupd --version)" = "$PYTHON_VERSION"
+          test -s /usr/share/doc/8472backup-client/examples/client.toml
+          test -s /usr/share/doc/8472backup-server/examples/server-config.toml
+          for page in /usr/share/man/man1/8472backup.1* /usr/share/man/man8/8472backup*.8*; do
+            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" "$page"
+          done
+          cp "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm release-rpms/
+          if [[ $ARCHITECTURE == x86_64 ]]; then
+            cp "$topdir"/RPMS/noarch/8472backup-server-*.rpm "$topdir"/SRPMS/*.src.rpm release-rpms/
+          fi
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rpms-${{ matrix.arch }}
+          path: release-rpms/*.rpm
+          if-no-files-found: error
+
+  release:
+    needs: [source, deb-install, rpms]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.source.outputs.prerelease }}
+        run: |
+          options=()
+          if [[ $PRERELEASE == true ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --generate-notes "${options[@]}" release/*

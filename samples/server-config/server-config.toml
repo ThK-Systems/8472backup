@@ -1,6 +1,6 @@
 [storage]
 storage_root = "/srv/8472backup"
-state_directory = "/var/lib/8472backup"
+state_directory = "/var/lib/8472backup-server"
 target_pack_size_bytes = 50_000_000
 
 [socket]
