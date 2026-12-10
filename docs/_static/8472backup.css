@@ -36,7 +36,7 @@
 }
 
 img.backup-topology.align-right {
-  width: min(52%, 600px);
+  width: min(62.4%, 720px);
 }
 
 @media screen and (max-width: 1200px) {
@@ -44,6 +44,6 @@ img.backup-topology.align-right {
     display: block;
     float: none;
     margin: 0 auto 1em;
-    width: min(100%, 600px);
+    width: min(100%, 720px);
   }
 }
