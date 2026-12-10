@@ -1,6 +1,6 @@
 # Security Policy
 
-8472backup is in early development and does not yet have a stable backup release. Until a supported-release policy is published, security fixes are handled on a best-effort basis by the project owner.
+Until a supported-release policy is published, the project owner handles security fixes on a best-effort basis.
 
 ## Reporting a vulnerability
 
@@ -17,6 +17,6 @@ Do not send real backup data, credentials, private keys, or unredacted secrets. 
 
 ## Disclosure and fixes
 
-Do not publish vulnerability details before a coordinated disclosure or public fix. Confirmed vulnerabilities will be fixed and documented in the changelog when appropriate. A CVE may be requested when the issue and distribution warrant one. Reporter credit is given if requested and safe to do so.
+Do not publish vulnerability details before a coordinated disclosure or public fix. Confirmed vulnerabilities will be fixed and documented in the [changelog](CHANGELOG.md) when appropriate. A CVE may be requested when the issue and distribution warrant one. Reporter credit is given if requested and safe to do so.
 
 Security reports are handled independently of commercial support arrangements. The project does not offer automatic troubleshooting solutions for problems caused by use outside its documented operating rules.

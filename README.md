@@ -8,43 +8,80 @@
   <img src="resources/8472backup-logo-1024x273.webp" alt="8472backup" height=100>
 </p>
 
-A planned client/server backup system with client-side encryption, deduplication, and server-enforced retention. It is inspired by BorgBackup2 with borgmatic.
+8472backup is a client/server backup system for Linux. It combines client-side
+encryption, deduplicated storage, and server-enforced snapshot protection. Its
+main goal is to preserve existing recovery points when a machine being backed
+up is compromised. The project draws on BorgBackup 2 and borgmatic.
 
-## 🚧 Project status
+The current version is **`1.0.0-alpha1`**.
 
-8472backup is in the early design and development phase. No usable backup implementation is available yet.
+The documentation is available on [Read the Docs](https://8472backup.readthedocs.io/en/latest/).
 
----
+## How backups work
 
-## 🔐 Protecting backup history
+- **Pull** is the default. The server connects to the client over SSH and
+  triggers the backup on its schedule.
+- **Push** backups are started by the client, which connects to the server
+  over SSH. Both modes use the same server-side protection and retention rules.
+- **Backup sets** group files and their backup history. For example, home
+  directories and application data can use separate sets with different
+  schedules and retention policies. A client can register with multiple servers.
 
-The server enforces a minimum protection period for committed snapshots. This is intended to protect existing backup history if a source client is compromised.
+## Snapshots and recovery
 
-Backup data is encrypted on the client. The server stores and manages the encrypted data without holding the client's data decryption keys.
+Each successful backup creates a snapshot of the selected files. Snapshots can
+share stored objects within the same key domain, so later backups can reuse
+unchanged content while each snapshot represents a complete recovery point.
+The repository groups stored objects into packs.
 
----
+You can list snapshots, browse their contents, or compare two snapshots of the
+same backup set. Use `recover` for an individual file or directory and `restore`
+for all source locations in a snapshot.
 
-## 📦 Snapshots and storage
+On Linux, `8472backup mount` uses FUSE to expose published snapshots through a
+read-only mount. It requires `python3-pyfuse3` and `fusermount3`.
 
-Backups create complete snapshots for a client's backup set. Deduplication allows snapshots to share stored objects. Objects are grouped into packs for physical storage.
+```bash
+8472backup mount /mnt/backup
+fusermount3 -u /mnt/backup
+```
 
----
+Use `--set daily` to show the snapshots of a specific set directly at the
+mountpoint, or add `--snapshot UUID` to open a single archived tree. With
+`--foreground`, the mount and its diagnostics stay attached to the terminal
+until you press Ctrl+C.
 
-## 🔄 Backup modes
+## Encryption and retention
 
-- **Pull** is the default. The server schedules and connects to the client.
-- **Push** lets the client initiate the backup.
+The client encrypts backup data before transfer. Decryption keys stay with the
+client. Backup sets can share a key domain or use separate key domains to isolate
+their encryption keys and deduplication.
 
-Both modes use SSH and the same server-side retention and protection rules.
+The server enforces a minimum protection period for committed snapshots. This
+is designed to keep previously committed recovery points protected from
+deletion by a compromised client during that period. After protection expires,
+the configured retention rules determine which snapshots are kept. This
+protection depends on the backup server and storage remaining under the
+operator's control.
 
----
+## Platform and commands
 
-## 🛠️ Technology
+8472backup requires Python 3.14 or later. Debian Forky is the reference platform
+for runtime dependencies. The client uses `python3-blake3` for keyed BLAKE3
+object IDs.
 
-8472backup uses Python 3.14 or later. External runtime dependencies must be available as Debian Forky packages. The client uses `python3-blake3` for keyed BLAKE3 object IDs. The project aims to keep dependencies small.
+- `8472backup` is the client CLI for backup, recovery, and repository operations.
+- `8472backupd` is the backup server service.
+- `8472backup-admin` is the local server administration CLI.
 
-`8472backup mount` requires Linux FUSE, `python3-pyfuse3`, and `fusermount3`. Run `8472backup mount /mnt/backup` to browse sets and their published snapshots. The command returns when the background mount is ready. With `--set daily`, the snapshot directories appear directly at the mountpoint. Add `--snapshot UUID` to open the archived tree directly. Unmount with `fusermount3 -u /mnt/backup`. Use `--foreground` to keep the mount and its diagnostics attached to the terminal, then press Ctrl+C to unmount.
+## Project resources
 
----
+- [Example configuration and systemd service](samples/)
+- [Changelog](CHANGELOG.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Project website](https://www.thk-systems.net/8472backup/)
 
-See [the project page](https://www.thk-systems.net/8472backup/) for details.
+## Security Policy
+
+Report suspected vulnerabilities privately through the process described in
+the [Security Policy](SECURITY.md).
