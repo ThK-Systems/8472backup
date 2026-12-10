@@ -4,3 +4,7 @@
   {{ super() }}
   <meta name="readthedocs-addons-api-version" content="1">
 {% endblock %}
+
+{% block footer_wrapper %}
+  <div class="footer">&copy; Copyright {{ copyright | e }}.</div>
+{% endblock %}

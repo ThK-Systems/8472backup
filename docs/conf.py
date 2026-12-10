@@ -2,6 +2,7 @@ from importlib.resources import files
 
 
 project = "8472backup"
+copyright = "2026-2027 by Thomas Kuhlmann & Partners"
 
 extensions = ["sphinxcontrib.jquery"]
 templates_path = ["_templates"]
