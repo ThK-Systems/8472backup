@@ -62,7 +62,7 @@ protected snapshots taken before the attack. This protection depends on the
 backup server and its storage remaining under your control.
 
 .. image:: images/ransomware-protection.png
-   :align: center
+   :align: right
    :width: 540px
    :alt: The server protects a snapshot from commit through its protection
          deadline. A compromised client cannot delete it during this period.
