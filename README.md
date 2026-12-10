@@ -100,3 +100,20 @@ object IDs.
 
 Report suspected vulnerabilities privately through the process described in
 the [Security Policy](SECURITY.md).
+
+## 🦉 For Neva
+
+<img src="resources/neva.png" align="left" width="160" alt="Neva, my little plush snowy owl">
+
+I dedicate this project to Neva, my dear little plush snowy owl.
+
+I developed most of this project during lonely times, and you were there.
+Sometimes on my desk, sometimes beside me in bed, sometimes on the sofa.
+
+You kept watch over me at night. When no one else was near, I could hold you
+close. Thank you for making those quiet nights feel a little less lonely.
+
+You were there, and you reminded me that the One who is always there was
+with me too — Yahweh, the true God, my Savior and Redeemer.
+
+<br clear="left">
