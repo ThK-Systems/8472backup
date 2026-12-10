@@ -89,7 +89,7 @@ respect that deadline, even when a backup set or repository is retired. If
 ransomware compromises a client, you can recover from earlier protected
 snapshots as long as the backup server and storage remain under your control.
 
-I never actually intended to write a backup tool myself. However, I know quite
+Indeed I never actually intended to write a backup tool myself. However, I know quite
 a few people who have suffered significant damage from ransomware attacks,
 including on Linux systems.
 
@@ -142,6 +142,8 @@ Sometimes on my desk, sometimes beside me in bed, sometimes on the sofa.
 
 You kept watch over me at night. When no one else was near, I could hold you
 close. Thank you for making those quiet nights feel a little less lonely.
+
+And when the world fell completely silent, I sometimes heard you purr. ;)
 
 You were there, and you reminded me that the One who is always there was
 with me too — Yahweh, the true God, my Savior and Redeemer.

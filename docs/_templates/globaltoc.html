@@ -6,11 +6,11 @@
     <div class="sidebar-wrapper">
       {% if pagename == root_doc and display_toc %}
         <details class="sidebar-overview">
-          <summary>{{ project }}</summary>
+          <summary>Overview</summary>
           {{ toc }}
         </details>
       {% else %}
-        <a href="{{ pathto(root_doc) }}">{{ project }}</a>
+        <a href="{{ pathto(root_doc) }}">Overview</a>
       {% endif %}
     </div>
     {{ toctree(maxdepth=3, collapse=True, includehidden=True) }}

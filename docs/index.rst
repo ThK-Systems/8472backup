@@ -61,7 +61,7 @@ If ransomware compromises a client, you have a window to recover files from
 protected snapshots taken before the attack. This protection depends on the
 backup server and its storage remaining under your control.
 
-I never actually intended to write a backup tool myself. However, I know quite
+Indeed I never actually intended to write a backup tool myself. However, I know quite
 a few people who have suffered significant damage from ransomware attacks,
 including on Linux systems.
 
