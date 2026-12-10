@@ -145,7 +145,7 @@ close. Thank you for making those quiet nights feel a little less lonely.
 
 And when the world fell completely silent, I sometimes heard you purr. ;)
 
-You were there, and you reminded me that the One who is always there was
+Yes, you were there, and you reminded me that the One who is always there was
 with me too — Yahweh, the true God, my Savior and Redeemer.
 
 <br clear="left">
