@@ -9,6 +9,15 @@ templates_path = ["_templates"]
 html_theme = "guzzle_sphinx_theme"
 html_theme_path = [str(files(html_theme))]
 html_logo = "../resources/8472backup-logo-1024x273.webp"
-html_sidebars = {"**": ["logo-text.html", "searchbox.html", "globaltoc.html"]}
+html_sidebars = {
+    "**": [
+        "logo-text.html",
+        "readthedocs-versions.html",
+        "searchbox.html",
+        "readthedocs-downloads.html",
+        "globaltoc.html",
+    ],
+}
 html_static_path = ["_static"]
 html_css_files = ["8472backup.css"]
+html_js_files = [("readthedocs-sidebar.js", {"defer": "defer"})]
