@@ -73,17 +73,31 @@ The client encrypts backup data before transfer. Decryption keys stay with the
 client. Backup sets can share a key domain or use separate key domains to isolate
 their encryption keys and deduplication.
 
-The server enforces a minimum protection period for committed snapshots. This
-is designed to keep previously committed recovery points protected from
-deletion by a compromised client during that period. After protection expires,
-the configured retention rules determine which snapshots are kept. This
-protection depends on the backup server and storage remaining under the
-operator's control.
+The server stores retention rules for each backup set. Those rules determine
+which snapshots are kept once their minimum protection period ends.
 
 Run `8472backup prune --dry-run` to preview the effect of the server's saved
 retention rules. The read-only preview lists the UUIDs of snapshots that would
 be removed. You can compare them with `8472backup list`. If you try to remove
 a protected snapshot directly, the server reports its protection deadline.
+
+## 🛡️ Automatic ransomware protection
+
+8472backup automatically protects each committed snapshot for a minimum period
+configured and enforced by the backup server. Pruning and deletion requests
+respect that deadline, even when a backup set or repository is retired. If
+ransomware compromises a client, you can recover from earlier protected
+snapshots as long as the backup server and storage remain under your control.
+
+I never actually intended to write a backup tool myself. However, I know quite
+a few people who have suffered significant damage from ransomware attacks,
+including on Linux systems.
+
+For me, ransomware protection should therefore be an integral part of a backup
+solution, built into its architecture and working entirely automatically,
+rather than relying on append-only mode or similar mechanisms.
+
+That is why I decided to develop 8472 Backup.
 
 ## 🛠️ Platform and commands
 

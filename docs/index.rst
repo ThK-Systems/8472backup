@@ -46,10 +46,30 @@ can deduplicate data with one another. A client can use one key domain for all
 its sets or separate key domains for individual sets. The server manages the
 stored backups while the data decryption keys remain on the client side.
 
-The server enforces a minimum protection period for committed snapshots. This
-is designed to preserve earlier recovery points if a source machine is
-compromised. After that period, the server can remove snapshots according to
-the configured retention rules.
+The server stores retention rules for each backup set. Those rules determine
+which snapshots are kept once their minimum protection period ends.
+
+Automatic ransomware protection
+-------------------------------
+
+8472backup automatically protects each committed snapshot for a minimum period
+configured on the server. The server uses its own clock to decide when
+protection expires. It enforces the deadline during pruning, direct snapshot
+removal, and cleanup of retired backup sets or repositories.
+
+If ransomware compromises a client, you have a window to recover files from
+protected snapshots taken before the attack. This protection depends on the
+backup server and its storage remaining under your control.
+
+I never actually intended to write a backup tool myself. However, I know quite
+a few people who have suffered significant damage from ransomware attacks,
+including on Linux systems.
+
+For me, ransomware protection should therefore be an integral part of a backup
+solution, built into its architecture and working entirely automatically,
+rather than relying on append-only mode or similar mechanisms.
+
+That is why I decided to develop 8472 Backup.
 
 Browsing and restoring backups
 ------------------------------
