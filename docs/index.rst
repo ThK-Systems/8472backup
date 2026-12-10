@@ -1,6 +1,11 @@
 8472backup
 ==========
 
+.. image:: images/backup-topology.png
+   :class: backup-topology
+   :align: right
+   :alt: Two clients connect to two servers over SSH. Home and Photos on Server 1 share a key domain. Other sets use separate domains.
+
 8472backup is a client/server backup system for Linux. It is designed to keep
 earlier versions of your files recoverable even if the machine being backed up
 is compromised. The client encrypts backup data before sending it to the
