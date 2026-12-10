@@ -21,12 +21,20 @@ from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_VERSION_BYTES, Action
 
 
+class _MainParser(argparse.ArgumentParser):
+    """Leave a blank line after the top-level help."""
+
+    def format_help(self) -> str:
+        """Append a newline after argparse has formatted the help text."""
+        return super().format_help() + "\n"
+
+
 def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
-    parser = argparse.ArgumentParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
+    parser = _MainParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
     parser.add_argument("--show-set-config", metavar="SET", help="Print the effective backup set configuration as TOML")
     parser.add_argument("--server", dest="config_server", metavar="SERVER", help="Apply server overrides to --show-set-config")
-    commands = parser.add_subparsers(dest="command")
+    commands = parser.add_subparsers(dest="command", parser_class=argparse.ArgumentParser)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     commands.add_parser("version", parents=[server_options], help="Show the server version")

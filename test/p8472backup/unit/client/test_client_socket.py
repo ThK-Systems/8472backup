@@ -410,6 +410,13 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {s
     return init_environment
 
 
+def test_client_main_help_ends_with_a_blank_line(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        client_main.main(["--help"])
+    assert result.value.code == 0
+    assert capsys.readouterr().out.endswith("Run 8472backup <command> --help for command-specific help.\n\n")
+
+
 def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
     caplog.set_level(logging.INFO, logger="p8472backup")
