@@ -1,0 +1,18 @@
+<nav class="sidebar-block" aria-labelledby="sidebar-contents-title">
+  <div class="sidebar-wrapper">
+    <h2 id="sidebar-contents-title">Contents</h2>
+  </div>
+  <div class="sidebar-toc">
+    <div class="sidebar-wrapper">
+      {% if pagename == root_doc and display_toc %}
+        <details class="sidebar-overview">
+          <summary>{{ project }}</summary>
+          {{ toc }}
+        </details>
+      {% else %}
+        <a href="{{ pathto(root_doc) }}">{{ project }}</a>
+      {% endif %}
+    </div>
+    {{ toctree(maxdepth=3, collapse=True, includehidden=True) }}
+  </div>
+</nav>

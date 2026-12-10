@@ -9,6 +9,22 @@
   height: auto;
 }
 
+.sidebar-overview summary {
+  cursor: pointer;
+}
+
+.sidebar-overview > ul {
+  padding-inline-start: 1.25em;
+}
+
+.sidebar-overview > ul > li > a {
+  display: none;
+}
+
+#right-column {
+  max-width: none;
+}
+
 #right-column h1 {
   padding-inline-start: 57px;
 }
