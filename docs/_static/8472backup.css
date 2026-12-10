@@ -9,6 +9,18 @@
   height: auto;
 }
 
+.sphinxsidebar > :is(#documentation-versions, #documentation-downloads, .sidebar-block:has(#main-search)) {
+  margin-block: 7px;
+}
+
+.sphinxsidebar > :is(#documentation-versions, #documentation-downloads, .sidebar-block:has(#main-search))::after {
+  margin-block: 7px 0;
+}
+
+#main-search form .input-group {
+  margin-bottom: 0;
+}
+
 .sidebar-overview summary {
   cursor: pointer;
 }

@@ -86,3 +86,10 @@ Project status
 repository formats may change during development. Treat this documentation as
 a guide to the current development version and keep a separate, tested backup
 for important data.
+
+.. only:: not latex
+
+   .. toctree::
+      :hidden:
+
+      license

@@ -149,3 +149,9 @@ Yes, you were there, and you reminded me that the One who is always there was
 with me too — Yahweh, the true God, my Savior and Redeemer.
 
 <br clear="left">
+
+## 📄 License and copyright
+
+8472backup is licensed under the [GNU Affero General Public License, version 3](LICENSE).
+
+Copyright 2026-2027 by Thomas Kuhlmann & Partners.

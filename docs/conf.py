@@ -21,3 +21,5 @@ html_sidebars = {
 html_static_path = ["_static"]
 html_css_files = ["8472backup.css"]
 html_js_files = [("readthedocs-sidebar.js", {"defer": "defer"})]
+
+latex_appendices = ["license"]
