@@ -61,6 +61,13 @@ If ransomware compromises a client, you have a window to recover files from
 protected snapshots taken before the attack. This protection depends on the
 backup server and its storage remaining under your control.
 
+.. image:: images/ransomware-protection.png
+   :align: center
+   :width: 540px
+   :alt: The server protects a snapshot from commit through its protection
+         deadline. A compromised client cannot delete it during this period.
+         After protection expires, retention rules determine what is kept.
+
 Indeed I never actually intended to write a backup tool myself. However, I know quite
 a few people who have suffered significant damage from ransomware attacks,
 including on Linux systems.
