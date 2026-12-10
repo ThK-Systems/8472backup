@@ -20,7 +20,7 @@ Build-Depends:
  tzdata <!nocheck>,
 Standards-Version: 4.7.4
 Rules-Requires-Root: no
-Homepage: https://8472backup.readthedocs.io/
+Homepage: https://www.8472backup.org
 
 Package: 8472backup-server
 Architecture: all

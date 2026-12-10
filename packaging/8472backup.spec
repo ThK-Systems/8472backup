@@ -12,7 +12,7 @@ Version:        %{release_version}
 Release:        1%{?dist}
 Summary:        Encrypted deduplicating backup
 License:        AGPL-3.0-only AND Apache-2.0
-URL:            https://8472backup.readthedocs.io/
+URL:            https://8472backup.readthedocs.io/en/%{release_tag}/
 Source0:        https://github.com/ThK-Systems/8472backup/releases/download/%{release_tag}/%{name}-%{version}.tar.gz
 # Fedora 45 does not package the Python BLAKE3 binding.
 Source1:        https://files.pythonhosted.org/packages/3d/0a/9a90b16517890b7e16de25ad51bc9ce956d1ec288fed5975f9822845dfb4/blake3-%{blake3_version}.tar.gz
@@ -131,6 +131,7 @@ install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
 install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1
 install -D -t %{buildroot}%{_mandir}/man8 -m 0644 packaging/man/*.8
 sed -i 's/@DOC_VERSION@/%{release_tag}/g' %{buildroot}%{_mandir}/man{1,8}/8472backup*.[18]
+sed -i 's|https://8472backup\.readthedocs\.io/en/latest/|%{url}|g' README.md
 
 %check
 export PYTHONDONTWRITEBYTECODE=1

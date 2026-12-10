@@ -32,7 +32,9 @@ override_dh_installchangelogs:
 
 execute_after_dh_installdocs:
 	set -e; for package in $(shell dh_listpackages); do \
-		sed -i 's/@DOC_VERSION@/$(DOC_VERSION)/g' "debian/$$package/usr/share/doc/$$package/README.Debian"; \
+		docdir="debian/$$package/usr/share/doc/$$package"; \
+		sed -i 's/@DOC_VERSION@/$(DOC_VERSION)/g' "$$docdir/README.Debian"; \
+		sed -i 's|https://8472backup\.readthedocs\.io/en/latest/|https://8472backup.readthedocs.io/en/$(DOC_VERSION)/|g' "$$docdir/README.md"; \
 	done
 
 override_dh_installman:

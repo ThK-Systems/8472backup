@@ -157,11 +157,14 @@ jobs:
           test "$(8472backup --version)" = "$(8472backupd --version)"
           test -s /usr/share/doc/8472backup-client/examples/client.toml
           test -s /usr/share/doc/8472backup-server/examples/server-config.toml
+          docs_url="https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/"
           for package in 8472backup-client 8472backup-server; do
-            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" /usr/share/doc/"$package"/README.Debian
+            test "$(dpkg-query -W -f='${Homepage}' "$package")" = 'https://www.8472backup.org'
+            zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.Debian
+            zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.md*
           done
           for page in /usr/share/man/man1/8472backup.1.gz /usr/share/man/man8/8472backup*.8.gz; do
-            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" "$page"
+            zgrep -Fq "$docs_url" "$page"
           done
 
   rpms:
@@ -207,8 +210,13 @@ jobs:
           test "$(8472backupd --version)" = "$PYTHON_VERSION"
           test -s /usr/share/doc/8472backup-client/examples/client.toml
           test -s /usr/share/doc/8472backup-server/examples/server-config.toml
+          docs_url="https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/"
+          for package in 8472backup-client 8472backup-server; do
+            test "$(rpm -q --qf '%{URL}' "$package")" = "$docs_url"
+            zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.md
+          done
           for page in /usr/share/man/man1/8472backup.1* /usr/share/man/man8/8472backup*.8*; do
-            zgrep -Fq "https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/" "$page"
+            zgrep -Fq "$docs_url" "$page"
           done
           cp "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm release-rpms/
           if [[ $ARCHITECTURE == x86_64 ]]; then
