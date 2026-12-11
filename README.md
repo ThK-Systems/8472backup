@@ -131,14 +131,15 @@ file, keeping protected snapshots, and rejecting incomplete snapshots.
 We run manual regression tests before every release to verify critical
 workflows such as backup and recovery.
 
-## 🦉 Dedication
+## 🦉 Dedication (from Thomas)
 
 <img src="resources/neva.png" align="left" width="160" alt="Neva, my little plush snowy owl">
 
 I dedicate this project to Neva, my dear little plush snowy owl.
 
-I developed most of this project during lonely times, and you were there.
-Sometimes on my desk, sometimes beside me in bed, sometimes on the sofa.
+I did most of my work on this project on my own while my team was elsewhere.
+You were there, sometimes on my desk, sometimes beside me in bed, sometimes on
+the sofa.
 
 You kept watch over me at night. When no one else was near, I could hold you
 close. Thank you for making those quiet nights feel a little less lonely.
