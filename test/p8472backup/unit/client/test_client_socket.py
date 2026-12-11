@@ -478,19 +478,20 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
 
 
 @pytest.mark.parametrize("fail_first", (False, True))
-def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
+@pytest.mark.parametrize("mode", (BackupMode.PULL, BackupMode.PUSH))
+def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool, mode: BackupMode) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
     state = replace(
         state,
-        mode=BackupMode.PULL,
+        mode=mode,
         backup_sets=state.backup_sets | {"second": uuid4(), "retired": uuid4()},
         backup_set_hashes=state.backup_set_hashes | {"second": ObjectIdHash.SHA256, "retired": ObjectIdHash.BLAKE3},
         deleted_backup_sets=frozenset({"retired"}),
     )
     state_path.write_text(state.to_toml(), encoding="utf-8")
     other_state_path = state_path.with_name("other.example.net.toml")
-    other = replace(state, fqdn="other.example.net", ip="192.0.2.43", client_id=uuid4(), mode=BackupMode.PUSH)
+    other = replace(state, fqdn="other.example.net", ip="192.0.2.43", client_id=uuid4(), mode=BackupMode.PUSH if mode is BackupMode.PULL else BackupMode.PULL)
     other_state_path.write_text(other.to_toml(), encoding="utf-8")
     other_state_path.chmod(0o600)
     protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=state.default_key_id)
@@ -498,7 +499,7 @@ def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, ve
     facade.init_repository(
         state.client_id,
         {set_id: state.default_key_id for set_id in state.backup_sets.values()},
-        mode="pull",
+        mode=mode.value,
         backup_set_names={set_id: name for name, set_id in state.backup_sets.items()},
         protected_keys={state.default_key_id: protected},
     )
@@ -520,15 +521,20 @@ def test_pull_trigger_backs_up_all_active_sets_for_its_server(tmp_path: Path, ve
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_client(local, "pull", "backup.example.net") == (1, b"", b"ERROR Pull failed: Pull requires the restricted SSH command\n")
             assert await _run_client(trigger | {"SSH_ORIGINAL_COMMAND": "backup"}, "pull", "backup.example.net") == (1, b"", b"ERROR Pull failed: Pull requires the restricted SSH command\n")
-            assert await _run_client(trigger, "pull", "other.example.net") == (1, b"", b"ERROR Pull failed: The repository is not in pull mode\n")
-            assert await _run_client(local, "backup", "first", "--server", "backup.example.net") == (1, b"", b"ERROR Backup failed: The repository is not in push mode\n")
+            if mode is BackupMode.PULL:
+                assert await _run_client(trigger, "pull", "other.example.net") == (1, b"", b"ERROR Pull failed: The repository is not in pull mode\n")
+                assert await _run_client(local, "backup", "first", "--server", "backup.example.net") == (1, b"", b"ERROR Backup failed: The repository is not in push mode\n")
+                result = await _run_client(trigger, "pull", "backup.example.net")
+            else:
+                assert await _run_client(local, "backup") == (1, b"", b"ERROR Backup failed: Multiple client state files found; specify --server\n")
+                assert await _run_client(local, "backup", "--server", "other.example.net") == (1, b"", b"ERROR Backup failed: The repository is not in push mode\n")
+                result = await _run_client(local, "backup", "--server", "backup.example.net")
             if not fail_first:
                 status, output, _ = await _run_client(local, "--help")
                 assert status == 0 and b"pull" not in output
-            result = await _run_client(trigger, "pull", "backup.example.net")
             if fail_first:
                 assert result[:2] == (1, b"")
-                assert b"Pull backup failed server=backup.example.net set=first" in result[2]
+                assert f"{mode.value.capitalize()} backup failed server=backup.example.net set=first".encode() in result[2]
             else:
                 assert result == (0, b"", b"")
 
@@ -2101,15 +2107,19 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {c
     return init_environment | {"P8472BACKUP_CLIENT_ID": client_id}
 
 
-async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, push: bool = False, ssh_config: Path | None = None) -> tuple[int, bytes, bytes]:
+async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, push: bool = False, ssh_config: Path | None = None, path: Path | None = None) -> tuple[int, bytes, bytes]:
     args = ["init", "127.0.0.1"]
     if push:
         args.append("--push")
+    if path is not None:
+        args.extend(("--path", str(path)))
     if skip_ssh:
         args.append("--skip-ssh")
         input_data = b"Y\n"
     elif ssh_config is not None:
         input_data = f"c\n{ssh_config}\nYES\nY\n".encode()
+    elif path is not None:
+        input_data = b"YES\ny\n"
     else:
         input_data = b"m\nYES\ny\n"
     return await _run_client(env, *args, input_data=input_data)
@@ -2701,8 +2711,54 @@ def test_init_rejects_missing_custom_ssh_config(tmp_path: Path, init_environment
     assert not (Path(init_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml").exists()
 
 
-@pytest.mark.parametrize(("matched", "mode", "custom"), [(True, BackupMode.PULL, False), (False, BackupMode.PULL, False), (True, BackupMode.PUSH, False), (True, BackupMode.PUSH, True)])
-def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, mode: BackupMode, custom: bool) -> None:
+def test_init_path_rejects_empty_paths_and_conflicting_configs(tmp_path: Path, init_environment: dict[str, str]) -> None:
+    source = tmp_path / "first.tar.gz"
+    source.touch()
+    existing = Path(init_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    original = existing.read_bytes()
+
+    async def check() -> None:
+        assert await _run_client(init_environment, "init", "127.0.0.1", "--path", "") == (1, b"", b"ERROR Init failed: --path must not be empty\n")
+        assert await _run_client(init_environment, "init", "127.0.0.1", "--path", source.name, cwd=tmp_path) == (
+            1,
+            b"",
+            f"ERROR Init failed: Backup set configuration already exists: {existing}\n".encode(),
+        )
+        status, stdout, stderr = await _run_client(init_environment, "init", "127.0.0.1", "--path", str(source), "--sets", "first")
+        assert status == 2 and not stdout and b"not allowed with argument" in stderr
+
+    asyncio.run(check())
+    assert existing.read_bytes() == original
+    assert not Path(init_environment["TEST_STATE_ROOT"]).exists()
+
+
+@pytest.mark.parametrize("name", ("/", "...", ".config"))
+def test_init_path_uses_backupset_when_the_path_has_no_usable_name(tmp_path: Path, name: str) -> None:
+    source = tmp_path / name
+    if source != Path("/"):
+        source.mkdir()
+    set_file, contents = repository_operations.RepositoryOperations._quick_start_set(tmp_path, str(source))
+
+    assert set_file == tmp_path / "backupset.toml"
+    assert contents == f'[common]\npaths = ["{source}"]\n'
+
+
+def test_init_path_uses_backupset_for_a_trailing_parent_component(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    projects = tmp_path / "projects"
+    (projects / "abc").mkdir(parents=True)
+
+    set_file, contents = repository_operations.RepositoryOperations._quick_start_set(tmp_path, "~/projects/abc/..")
+
+    assert set_file == tmp_path / "backupset.toml"
+    assert contents == f'[common]\npaths = ["{projects}"]\n'
+
+
+@pytest.mark.parametrize(
+    ("matched", "mode", "custom", "quick_start"),
+    [(True, BackupMode.PULL, False, False), (False, BackupMode.PULL, False, False), (True, BackupMode.PUSH, False, False), (True, BackupMode.PUSH, True, False), (True, BackupMode.PUSH, False, True)],
+)
+def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, mode: BackupMode, custom: bool, quick_start: bool) -> None:
     keygen = which("ssh-keygen")
     if keygen is None:
         pytest.skip("OpenSSH keygen is unavailable")
@@ -2745,13 +2801,24 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
     pull_key = key + b" 8472backup-server@backup.example.net"
     state_root = Path(init_environment["TEST_STATE_ROOT"])
     push = mode is BackupMode.PUSH
+    source = None
+    if quick_start:
+        source = tmp_path / "documents.tar.gz"
+        source.write_bytes(b"First backup")
+        init_environment["P8472BACKUP_CONFIG_DIR"] = str(tmp_path / "quick-config")
     if push:
         Path(init_environment["TEST_CLIENT_HOST_KEY"]).unlink()
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade, pull_key=b"" if push else pull_key):
-            status, stdout, stderr = await _run_init(init_environment, push=push, ssh_config=ssh_config)
-            assert stdout.startswith(b"Use a managed key pair [M] or your own SSH config [C]? [M] ")
+            status, stdout, stderr = await _run_init(init_environment, push=push, ssh_config=ssh_config, path=source)
+            if source is None:
+                assert stdout.startswith(b"Use a managed key pair [M] or your own SSH config [C]? [M] ")
+            else:
+                set_file = tmp_path / "quick-config" / "documents.toml"
+                assert stdout.startswith(f"Backup set 'documents' created automatically at {set_file}\n".encode())
+                assert set_file.read_text(encoding="utf-8").splitlines() == ["[common]", f'paths = ["{source}"]']
+                assert tuple(set_file.parent.iterdir()) == (set_file,)
             assert b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector " in stdout
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
@@ -2766,7 +2833,16 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage, mode).decode())
                 (state_path,) = state_root.glob("*.toml")
-                assert await _run_init(init_environment, push=push, ssh_config=ssh_config) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
+                assert await _run_init(init_environment, push=push, ssh_config=ssh_config, path=source) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
+                if quick_start:
+                    assert set(state["backup_sets"]) == {"documents"}
+                    now = datetime(2026, 1, 1, tzinfo=UTC)
+                    with patch.object(trusted_time, "server_clock", create=True) as clock:
+                        clock.now.return_value = now
+                        clock.bounds.return_value = (now, now)
+                        assert await _run_client(init_environment, "backup") == (0, b"", b"")
+                        (backup_set,) = facade.list(UUID(state["client"]["client_id"])).backup_sets
+                        assert backup_set.name == "documents" and len(backup_set.snapshots) == 1
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"
                 if custom:
                     assert not identity.exists()

@@ -111,7 +111,7 @@ On the local Unix socket, an authenticated connector prefixes the request with a
 - Verify SSH peer identity; do not disable host-key checking as a convenience default.
 - Specify reconnect, abort, duplicate request, and commit acknowledgement behaviour.
 
-`8472backup backup <name> [--server <fqdn-or-ip>]` opens a push backup for the registered set. The client retrieves the protected key before opening the write connection. All frames from `START` through commit use one SSH connection and action `8` (`BACKUP`). The connector relays the frames unchanged to the server socket. The server holds the repository lock for one façade `backup()` call.
+`8472backup backup [<name>] [--server <fqdn-or-ip>]` opens a push backup for the named set. Without a name, the client backs up all active sets for the selected server in sequence. It tries the remaining sets after a failure and exits with status 1 if any set fails. For each set, the client retrieves the protected key before opening the write connection. All frames from `START` through commit use one SSH connection and action `8` (`BACKUP`). The connector relays the frames unchanged to the server socket. The server holds the repository lock for one façade `backup()` call.
 
 | Sub-action | Request payload | Success reply |
 | --- | --- | --- |
@@ -182,6 +182,8 @@ The intended user workflow is:
 9. After successful initialization, tell the user to back up the contents of `/var/lib/8472backup` regularly because it holds the client IDs and passphrases needed for recovery. Include the separate SSH identity when the managed pair is used. Ask the user to confirm the backup with the single letter `Y` or `y` and repeat the same question for other inputs.
 
 With `--skip-ssh`, initialization uses preconfigured SSH. Set `P8472BACKUP_CLIENT_ID` to the UUID in the server's forced connector command. State creation and repository registration follow the same workflow. Independently, `--skip-confirmation` omits the state backup notice and confirmation.
+
+`init --path <path>` creates and registers a single backup set. It ignores trailing slashes and takes the part of the last supplied path component before its first dot as the set name. If that leaves no usable name, for example with a final `..` component or a dotfile, it uses `backupset.toml`. The client resolves a relative source from the current working directory, writes only a `[common]` table with the absolute path in the `paths` array, and reports the created file. An identical existing set file can be reused. A conflicting file is rejected. This option is mutually exclusive with `--sets`. It uses the configured or default managed SSH setup without prompting for an SSH configuration or creating `client.toml`.
 
 `add-set` uses the repository's default key domain unless `--key-domain=<UUID>` selects another existing domain or `--new-key-domain` requests a new one. The options are mutually exclusive. For a new domain the client sends the set UUID and the protected domain key with the registration. The server writes the key and its recovery copy before publishing the set. A retry uses the saved pending registration. `list-state` reads local state and displays the server, client UUID, default domain and the names, UUIDs, domain UUIDs and deletion status of the sets. Its server selection follows the usual `--server` rules.
 

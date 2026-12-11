@@ -3,9 +3,11 @@
 import asyncio
 from dataclasses import replace
 from json import dumps
-from os import getenv
+from os import getenv, link
+from os.path import abspath, basename, expanduser
 from pathlib import Path
 from secrets import token_bytes
+from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
@@ -13,6 +15,7 @@ from p8472backup.client.config import backup_set_files, find_config_dir, format_
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
 from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.common.config import config_directories
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
@@ -23,12 +26,22 @@ from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
         """Create client state and publish it after repository registration."""
         directory = find_config_dir()
-        if directory is None:
-            raise ValueError("No client configuration directory found")
-        sets = select_backup_sets(directory, selected_sets)
+        new_set = None
+        if path is None:
+            if directory is None:
+                raise ValueError("No client configuration directory found")
+            sets = select_backup_sets(directory, selected_sets)
+        else:
+            directory = directory or next(config_directories())
+            set_file, contents = self._quick_start_set(directory, path)
+            sets = (set_file.stem,)
+            if not set_file.exists(follow_symlinks=False):
+                new_set = set_file, contents
+            elif not set_file.is_file() or set_file.read_text(encoding="utf-8") != contents:
+                raise FileExistsError(f"Backup set configuration already exists: {set_file}")
 
         client_id = None
         if skip_ssh:
@@ -45,7 +58,15 @@ class RepositoryOperations:
             client_id=client_id,
             id_hash=id_hash,
         ) as (state_path, state):
-            if skip_ssh:
+            if new_set is not None:
+                set_file, contents = new_set
+                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, prefix=".backup-set-") as output:
+                    output.write(contents)
+                    output.flush()
+                    link(output.name, set_file)
+                print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
+            if skip_ssh or path is not None:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
             else:
                 ssh_config = self._choose_ssh_config()
@@ -63,6 +84,19 @@ class RepositoryOperations:
         print()
         self._confirm_state_backup()
         print()
+
+    @staticmethod
+    def _quick_start_set(directory: Path, path: str) -> tuple[Path, str]:
+        """Derive a set filename and a minimal config from the source path."""
+        if not path:
+            raise ValueError("--path must not be empty")
+        expanded = expanduser(path)
+        source = Path(abspath(expanded))
+        name = basename(expanded.rstrip("/")).partition(".")[0]
+        if not name.strip() or not name.isprintable() or name in ("client", "server"):
+            name = "backupset"
+        source.lstat()
+        return directory / f"{name}.toml", format_backup_set({"common": {"paths": [str(source)]}}) + "\n"
 
     def set_mode(self, mode: BackupMode, *, server: str | None) -> None:
         """Update the local backup mode after the server accepts the change."""

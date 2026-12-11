@@ -266,14 +266,17 @@ class BackupOperations:
         yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(roots)))
 
     @staticmethod
-    async def push(name: str, *, server: str | None) -> UUID:
-        """Upload a configured push backup set and return the committed snapshot ID."""
+    async def push(name: str | None = None, *, server: str | None) -> UUID | None:
+        """Back up one push set or run all active sets sequentially."""
         with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
             if state.mode != BackupMode.PUSH:
                 raise ValueError("The repository is not in push mode")
-        return await BackupOperations._backup_set(name, state, server=server)
+        if name is not None:
+            return await BackupOperations._backup_set(name, state, server=server)
+        await BackupOperations._backup_sets(state, server=server)
+        return None
 
     @staticmethod
     async def pull(server: str) -> None:
@@ -283,16 +286,20 @@ class BackupOperations:
                 raise ValueError("The repository is marked as deleted")
             if state.mode != BackupMode.PULL:
                 raise ValueError("The repository is not in pull mode")
-            names = sorted(state.backup_sets.keys() - state.deleted_backup_sets)
-            if not names:
-                raise ValueError("No active backup sets for this server")
+        await BackupOperations._backup_sets(state, server=server)
 
+    @staticmethod
+    async def _backup_sets(state: ClientState, *, server: str | None) -> None:
+        """Try each active set and report failure if any backup fails."""
+        names = sorted(state.backup_sets.keys() - state.deleted_backup_sets)
+        if not names:
+            raise ValueError("No active backup sets for this server")
         failed = False
         for name in names:
             try:
                 await BackupOperations._backup_set(name, state, server=server)
             except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError, SystemExit) as error:
-                Log.error("Pull backup failed server=%s set=%s reason=%s", server, name, str(error) or type(error).__name__)
+                Log.error("%s backup failed server=%s set=%s reason=%s", state.mode.value.capitalize(), server or state.fqdn or state.ip, name, str(error) or type(error).__name__)
                 failed = True
         if failed:
             raise SystemExit(1)

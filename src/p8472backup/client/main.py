@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("version", parents=[server_options], help="Show the server version")
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
-    init.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    init_sets = init.add_mutually_exclusive_group()
+    init_sets.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
+    init_sets.add_argument("--path", metavar="PATH", help="Create and register one backup set for this path")
     init.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), default=ObjectIdHash.BLAKE3, help="Object ID hash for the new sets (default: blake3)")
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
@@ -64,8 +66,8 @@ def main(argv: list[str] | None = None) -> None:
     commands.add_parser("remove-repo", parents=[server_options], help="Remove the repository on the server")
     remove_snapshot = commands.add_parser("remove-snapshot", parents=[server_options], help="Remove one snapshot after its protection expires")
     remove_snapshot.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
-    backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for a registered set")
-    backup.add_argument("name", help="Registered backup-set name")
+    backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for one set or all active sets")
+    backup.add_argument("name", nargs="?", help="Registered backup-set name (default: all active sets)")
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
@@ -124,6 +126,7 @@ def main(argv: list[str] | None = None) -> None:
                 operations.init(
                     args.server,
                     selected_sets=args.sets,
+                    path=args.path,
                     passphrase=args.passphrase,
                     mode=args.mode,
                     skip_ssh=args.skip_ssh,
