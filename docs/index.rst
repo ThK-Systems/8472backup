@@ -24,6 +24,7 @@ In **pull mode**, the server starts a backup on the client according to its
 schedule. In **push mode**, the client starts the backup and connects to the
 server. Both modes use SSH. The server applies the same snapshot protection
 and retention rules in either mode.
+Pull is the default when registering a client with a server.
 
 Backup sets and snapshots
 -------------------------
@@ -37,6 +38,15 @@ Each successful backup creates a **snapshot** of the selected files. You can
 choose a snapshot by the point in time you want to recover and restore files
 directly from it. Snapshots can share stored data, so unchanged content can be
 reused across successive backups.
+Content-defined chunking and deduplication let backups reuse identical data
+within a client key domain when the backup sets use the same object ID hash
+algorithm. Each retained snapshot describes a complete backup state and can
+be restored directly.
+
+Each backup set can use Zstandard (the default), LZ4, or no compression.
+The client uses the compressed representation only when it is smaller.
+
+.. _retention:
 
 Encryption and retention
 ------------------------
@@ -46,11 +56,21 @@ can deduplicate data with one another. A client can use one key domain for all
 its sets or separate key domains for individual sets. The server manages the
 stored backups while the data decryption keys remain on the client side.
 
+The client encrypts file contents and filesystem metadata, including file names
+and directory structure. The server keeps the management metadata it needs to
+track snapshots, object references, and storage. Deduplication stays within a
+client's key domain. Optional Padmé padding rounds encrypted object sizes into
+size classes without changing deduplication identities. It is disabled by
+default and can be enabled per backup set.
+
 The server stores retention rules for each backup set. Those rules determine
 which snapshots are kept once their minimum protection period ends.
+Run ``8472backup prune --dry-run`` on the client to list the UUIDs of snapshots
+that the current rules would remove. The preview leaves snapshots intact.
 
 Automatic ransomware protection
 -------------------------------
+
 .. image:: images/ransomware-protection.png
    :align: right
    :width: 500px
@@ -59,13 +79,15 @@ Automatic ransomware protection
          After protection expires, retention rules determine what is kept.
 
 8472backup automatically protects each committed snapshot for a minimum period
-configured on the server. The server uses its own clock to decide when
-protection expires. It enforces the deadline during pruning, direct snapshot
-removal, and cleanup of retired backup sets or repositories.
+of seven days by default. The server uses its own clock to enforce the configured
+deadline during pruning, direct snapshot removal, and cleanup of retired backup
+sets or repositories. Protection covers the data and metadata needed to restore
+the snapshot, including unchanged chunks reused from earlier backups.
 
 If ransomware compromises a client, you have a window to recover files from
 protected snapshots taken before the attack. This protection depends on the
-backup server and its storage remaining under your control.
+backup server and its storage remaining under your control. Newly backed-up
+files can already be compromised.
 
 Indeed I never actually intended to write a backup tool myself. However, I know quite
 a few people who have suffered significant damage from ransomware attacks,
@@ -84,6 +106,7 @@ You can list published snapshots, inspect the files in a snapshot, or compare
 two snapshots of the same backup set. You can recover an individual file or
 directory, restore all source locations from a snapshot, or browse snapshots
 through a read-only filesystem mount on Linux.
+See :doc:`recovery` for the available commands and a mount example.
 
 Project status
 --------------
@@ -92,6 +115,16 @@ Project status
 repository formats may change during development. Treat this documentation as
 a guide to the current development version and keep a separate, tested backup
 for important data.
+
+This is alpha software for testing only. Do not use it in production. Testers
+and feedback are welcome.
+
+.. toctree::
+   :hidden:
+
+   installation
+   quick-start
+   recovery
 
 .. only:: not latex
 

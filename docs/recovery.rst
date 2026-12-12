@@ -1,0 +1,45 @@
+Recovery
+========
+
+Select a snapshot
+-----------------
+
+Run the client commands below from a client with access to the backup and its
+decryption keys.
+
+* Use ``8472backup list`` to list published snapshots. Add ``--set Documents``
+  to list snapshots for that backup set.
+* Use ``8472backup list-paths SNAPSHOT-UUID`` to inspect archived paths.
+* Use ``8472backup snapshot-diff OLD-UUID NEW-UUID`` to compare two snapshots
+  of the same backup set.
+
+Recover files
+-------------
+
+Use ``8472backup recover`` to recover an individual file or directory, or
+``8472backup restore`` to restore all source locations from a snapshot. Both
+commands accept ``--set`` to select a backup set and ``--snapshot`` to choose a
+specific snapshot. Without ``--snapshot`` they use the newest snapshot in the
+selected set.
+
+Mount snapshots read-only
+-------------------------
+
+On Linux, ``8472backup mount`` makes published snapshots available through a
+read-only FUSE mount. Browse them in a file manager or copy individual files
+out. Mounting requires the Python ``pyfuse3`` module and the FUSE 3 tools. On
+Debian, install ``python3-pyfuse3`` and ``fuse3``.
+
+Mount into an existing directory you can use as a mount point.
+
+.. code-block:: console
+
+   $ 8472backup mount /mnt/backup
+
+Unmount when finished.
+
+.. code-block:: console
+
+   $ fusermount3 -u /mnt/backup
+
+You can also use ``umount /mnt/backup`` if your permissions allow it.

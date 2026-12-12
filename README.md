@@ -36,12 +36,12 @@ directory, and installs and starts the systemd service. Example configuration
 files are included.
 
 After installation, configure your source paths and SSH access, then register
-the client with the server.
+the client with the server. See the [installation guide on Read the Docs](https://8472backup.readthedocs.io/en/latest/installation.html).
 
 ## ⚡ Quick Start
 
-This example uses the development version. For a released version, see
-the [documentation on Read the Docs](https://8472backup.readthedocs.io/en/latest/).
+This example uses the development version. For `v1.0.0-alpha.1`, use the
+[release-specific Quick Start on Read the Docs](https://8472backup.readthedocs.io/en/latest/quick-start.html#quick-start-alpha-1).
 
 Run these commands on the client after installing the backup server. Replace
 `backup-server.example.net` with your server's address.
@@ -52,9 +52,9 @@ Run these commands on the client after installing the backup server. Replace
 8472backup init backup-server.example.net --push --path "$HOME/Documents"
 ```
 
-The client creates the backup set `$HOME/.config/8472backup/Documents.toml`
-with the source path, sets up SSH access, registers the backup set on the
-server, and saves the client state locally.
+On a fresh setup, the client creates `$HOME/.config/8472backup/Documents.toml`
+with the source path. Follow the SSH prompt to authorize the client key on the
+server. Initialization then registers the backup set and saves the client state.
 
 ### 2. Run the backup
 
@@ -65,7 +65,8 @@ server, and saves the client state locally.
 The client backs up all active backup sets on the selected server. In this
 example, it encrypts and transfers the data from `Documents`. Deduplication
 avoids uploading chunks already stored in the same key domain. The server
-then publishes the completed snapshot.
+then publishes the completed snapshot. See the [recovery guide](https://8472backup.readthedocs.io/en/latest/recovery.html)
+to browse or restore a file.
 
 ## 🔗 Project resources
 
