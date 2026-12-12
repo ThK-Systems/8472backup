@@ -69,6 +69,8 @@ then publishes the completed snapshot.
 
 ## 🔗 Project resources
 
+- [Project website](https://www.8472backup.org/)
+- [Read the Docs](https://8472backup.readthedocs.io/en/latest/)
 - [Changelog](CHANGELOG.md)
 - [Contributing guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
