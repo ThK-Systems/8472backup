@@ -1,6 +1,6 @@
 # 8472backup — Verification and Development
 
-Specification version: 0.74 — Define the version 1.0 server administration CLI, 2026-12-06
+Specification version: 0.75 — Define Read the Docs as the primary documentation, 2026-12-12
 
 requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
@@ -87,6 +87,7 @@ Include candidate ciphers, keyed hashes, chunkers, object overhead, and pack beh
 - Work in small coherent increments Thomas can review completely.
 - Explain consequential format, protocol, cryptographic, and durability decisions before implementing them. Resolve routine reversible choices without repeated permission requests.
 - Keep comments, identifiers, tests, and project documentation in English.
+- Treat the [Read the Docs sources](../docs/) as the authoritative public documentation for 8472backup. Update these sources first. Carry over only selected passages to the project website (`/web`) or `README.md` and link to the relevant Read the Docs pages for details.
 - Use `p8472backup.common.log.Log` for operational logging. Use `INFO` for significant events, `WARNING` when service can continue after a problem, and `ERROR` for fatal failures. Add `DEBUG` for a concrete diagnostic need. Log each incident once at the point that determines its outcome. Keep logs free of credentials, source paths, and file contents.
 - Keep modules explicit and comprehensible. Avoid speculative frameworks, clever metaprogramming, or hidden generated logic.
 - Record accepted decisions and recovery procedures in Git; chat history must not be essential project documentation.

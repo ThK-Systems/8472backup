@@ -1,6 +1,6 @@
 # 8472backup — Project Specification for Codex
 
-Version: 0.74 — Define the version 1.0 server administration CLI, 2026-12-06
+Version: 0.75 — Define Read the Docs as the primary documentation, 2026-12-12
 
 Status: requirements and agreed architectural direction; early design phase. No production-ready implementation is implied.
 
