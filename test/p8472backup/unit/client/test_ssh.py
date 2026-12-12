@@ -88,6 +88,20 @@ def test_unknown_remote_host_rejects_unconfirmed_key(tmp_path: Path, answer: str
     assert not store.exists()
 
 
+def test_unknown_remote_host_rejects_missing_fingerprint(tmp_path: Path) -> None:
+    store = tmp_path / "known_hosts"
+    with (
+        patch.object(ssh, "_command_output", return_value=(255, b"", _UNKNOWN.removeprefix(_HOST_KEY))) as run,
+        patch("builtins.input") as prompt,
+        pytest.raises(ValueError, match="Unable to read the SSH host key fingerprint"),
+    ):
+        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store))
+
+    run.assert_awaited_once()
+    prompt.assert_not_called()
+    assert not store.exists()
+
+
 @pytest.mark.parametrize(
     ("fingerprint", "results", "message"),
     [
@@ -190,6 +204,19 @@ def test_ssh_requires_a_resolved_user_for_the_authorization_prompt(tmp_path: Pat
     ):
         asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state, ssh_config=tmp_path / "ssh_config"))
     prompt.assert_not_called()
+
+
+def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
+    with (
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user archive\n", b"")]),
+        patch("builtins.input", side_effect=EOFError) as prompt,
+        pytest.raises(ValueError, match="SSH key installation was not confirmed"),
+    ):
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state, ssh_config=tmp_path / "ssh_config"))
+
+    prompt.assert_called_once_with("Has the public key been installed? [y/N] ")
 
 
 def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
