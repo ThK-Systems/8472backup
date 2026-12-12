@@ -1,6 +1,8 @@
 #!/bin/sh
 set -e
 
+. /usr/share/debconf/confmodule
+
 if [ "$1" = configure ]; then
     if ! getent group backup >/dev/null; then
         addgroup --system backup
@@ -19,14 +21,63 @@ if [ "$1" = configure ]; then
     if [ ! -d "$backup_home/.ssh" ]; then
         install -d -o backup -g backup -m 0700 "$backup_home/.ssh"
     fi
-    if [ ! -d /srv/8472backup ]; then
-        install -d -o backup -g backup -m 0700 /srv/8472backup
-    fi
+    config=/etc/8472backup/server.toml
+    if [ -z "${2:-}" ] && [ ! -e "$config" ] && [ ! -L "$config" ]; then
+        db_get 8472backup-server/storage-root
+        storage_root=$RET
+        if [ "${storage_root#/}" = "$storage_root" ]; then
+            db_fset 8472backup-server/storage-root seen false
+            echo "The backup storage directory must be an absolute path" >&2
+            exit 1
+        fi
 
-    if [ -f /etc/8472backup/server.toml ] && [ ! -L /etc/8472backup/server.toml ]; then
-        chgrp backup /etc/8472backup/server.toml
-        chmod 0640 /etc/8472backup/server.toml
+        resolved_root=$(realpath -m -- "$storage_root")
+        case "${resolved_root#/}" in
+            ''|home|home/*|root|root/*|run/user|run/user/*|\
+            etc|etc/*|usr|usr/*|boot|boot/*|efi|efi/*|\
+            tmp|tmp/*|var/tmp|var/tmp/*)
+                db_fset 8472backup-server/storage-root seen false
+                echo "The backup storage directory must be outside paths restricted by the service" >&2
+                exit 1
+                ;;
+        esac
+
+        install -d -m 0755 /etc/8472backup
+        temporary_config=$(mktemp "$config.XXXXXX")
+        trap 'rm -f -- "$temporary_config"' EXIT
+        python3 - "$storage_root" > "$temporary_config" <<'PY'
+import json
+import re
+import sys
+import tomllib
+from pathlib import Path
+
+template = Path("/usr/share/8472backup-server/server-config.toml").read_text(encoding="utf-8")
+storage_root = sys.argv[1]
+setting = f"storage_root = {json.dumps(storage_root, ensure_ascii=False)}"
+config, replacements = re.subn(r"^storage_root = .*$", lambda _: setting, template, flags=re.MULTILINE)
+if replacements != 1 or tomllib.loads(config)["storage"]["storage_root"] != storage_root:
+    sys.exit("Could not set the backup storage directory in server.toml")
+sys.stdout.buffer.write(config.encode("utf-8"))
+PY
+        if [ ! -d "$storage_root" ]; then
+            install -d -o backup -g backup -m 0700 -- "$storage_root"
+        fi
+        if ! runuser -u backup -- test -w "$storage_root" || ! runuser -u backup -- test -x "$storage_root"; then
+            db_fset 8472backup-server/storage-root seen false
+            echo "The backup account needs write and search access to the storage directory" >&2
+            exit 1
+        fi
+        chgrp backup "$temporary_config"
+        chmod 0640 "$temporary_config"
+        ln -T -- "$temporary_config" "$config"
+        rm -- "$temporary_config"
+        trap - EXIT
+    elif [ -f "$config" ] && [ ! -L "$config" ]; then
+        chgrp backup "$config"
+        chmod 0640 "$config"
     fi
 fi
 
+db_stop
 #DEBHELPER#

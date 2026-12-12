@@ -24,9 +24,16 @@ appropriate command with the name of the downloaded file.
 
    $ sudo dnf install ./8472backup-server.rpm
 
-The package prepares the ``backup`` service account and the default storage
-directory, ``/srv/8472backup``. On a systemd host it installs and starts
-``8472backupd.service``. The server needs working NTS time sources to start.
+The Debian package asks where to store backups on first installation. It
+creates the directory if needed and saves the selected path, including the
+default ``/srv/8472backup``, in ``/etc/8472backup/server.toml``. Unattended
+installation uses the default or a preseeded Debconf value. Upgrades keep
+the existing configuration. The Fedora package sets up the default path
+automatically.
+
+Both packages prepare the ``backup`` service account. On a systemd host they
+install and start ``8472backupd.service``. The server needs working NTS time
+sources to start.
 
 The package includes example configuration files. Keep the SSH service
 reachable from the client and make sure you can authorize the client key for

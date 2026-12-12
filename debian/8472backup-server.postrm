@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = purge ]; then
+    rm -f /etc/8472backup/server.toml
+    if [ -d /etc/8472backup ] && [ ! -L /etc/8472backup ]; then
+        rmdir --ignore-fail-on-non-empty /etc/8472backup
+    fi
+fi
+
+#DEBHELPER#

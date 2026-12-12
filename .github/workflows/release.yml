@@ -138,6 +138,7 @@ jobs:
         env:
           ARCHITECTURE: ${{ matrix.arch }}
           PYTHON_VERSION: ${{ needs.source.outputs.python-version }}
+          DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
           apt-get install -y --no-install-recommends systemd
@@ -150,6 +151,7 @@ jobs:
           test "$(getent passwd backup | cut -d: -f7)" = /bin/bash
           runuser -u backup -- test -r /etc/8472backup/server.toml
           runuser -u backup -- test -w /srv/8472backup
+          grep -Fxq 'storage_root = "/srv/8472backup"' /etc/8472backup/server.toml
           test "$(8472backupd --version)" = "$PYTHON_VERSION"
           test "$(8472backup-admin --version)" = "$PYTHON_VERSION"
           test "$(8472backup-connector --version)" = "$PYTHON_VERSION"
@@ -166,6 +168,12 @@ jobs:
           for page in /usr/share/man/man1/8472backup.1.gz /usr/share/man/man8/8472backup*.8.gz; do
             zgrep -Fq "$docs_url" "$page"
           done
+          apt-get purge -y 8472backup-server
+          test -d /srv/8472backup
+          printf '%s\n' '8472backup-server 8472backup-server/storage-root string /srv/8472 backup custom' | debconf-set-selections
+          apt-get install -y --no-install-recommends ./debs/8472backup-server_*_all.deb
+          grep -Fxq 'storage_root = "/srv/8472 backup custom"' /etc/8472backup/server.toml
+          test "$(stat -c '%U:%G %a' '/srv/8472 backup custom')" = 'backup:backup 700'
 
   rpms:
     needs: source

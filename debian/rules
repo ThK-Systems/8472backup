@@ -16,9 +16,6 @@ export PYBUILD_TEST_ARGS = PYTHONPATH={build_dir} {interpreter} -m pytest -o pyt
 override_dh_install:
 	find debian/tmp -type f -name '*.pyc' -delete
 	dh_install
-ifneq (,$(filter 8472backup-server,$(shell dh_listpackages)))
-	install -D -m 0644 samples/server-config/server-config.toml debian/8472backup-server/etc/8472backup/server.toml
-endif
 
 override_dh_python3:
 	dh_python3 -a /usr/lib/8472backup-client

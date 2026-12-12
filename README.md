@@ -35,9 +35,10 @@ server, with runtime dependencies handled by the package manager. Install
 `8472backup-client` on the machines you want to back up and `8472backup-server`
 on the backup host.
 
-The server package creates the service account, prepares the default storage
-directory, and installs and starts the systemd service. Example configuration
-files are included.
+On first installation, the Debian server package asks where to store backups
+and creates the selected directory if needed. The default is `/srv/8472backup`.
+Both server packages prepare the service account and install and start the
+systemd service. Example configuration files are included.
 
 After installation, configure your source paths and SSH access, then register
 the client with the server. See the [installation guide on Read the Docs](https://8472backup.readthedocs.io/en/latest/installation.html).

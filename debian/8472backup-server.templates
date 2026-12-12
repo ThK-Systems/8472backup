@@ -1,0 +1,7 @@
+Template: 8472backup-server/storage-root
+Type: string
+Default: /srv/8472backup
+_Description: Backup storage directory:
+ Enter an absolute path for the backup repositories. The installer will
+ create the directory if needed. The backup service account must be able
+ to write to it.

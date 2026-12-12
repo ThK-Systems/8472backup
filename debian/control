@@ -5,6 +5,7 @@ Maintainer: Thomas Kuhlmann <mail@thomas-kuhlmann.de>
 Build-Depends:
  debhelper-compat (= 13),
  dh-sequence-python3,
+ po-debconf,
  pybuild-plugin-pyproject,
  python3-dev (>= 3.14),
  python3-setuptools (>= 82.0.1),

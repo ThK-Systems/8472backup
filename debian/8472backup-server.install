@@ -11,3 +11,4 @@ usr/lib/python3.*/dist-packages/p8472backup/protocol usr/share/8472backup-server
 usr/lib/python3.*/dist-packages/p8472backup/server usr/share/8472backup-server/p8472backup
 usr/lib/python3.*/dist-packages/p8472backup/storage usr/share/8472backup-server/p8472backup
 samples/systemd/8472backupd.service usr/lib/systemd/system
+samples/server-config/server-config.toml usr/share/8472backup-server
