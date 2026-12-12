@@ -6,6 +6,7 @@
 - Document the availability of Fedora RPM packages in the README.
 - Enable weekly Dependabot version updates for GitHub Actions and documentation dependencies.
 - Add Read the Docs guides for installation, the first backup, and recovery, and document snapshot protection and pruning previews.
+- Add an Ownership page explaining AI assistance, human code review, and project responsibility.
 
 ### [0.0.1-alpha.1]
 - Initial release

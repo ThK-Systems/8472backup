@@ -132,3 +132,4 @@ and feedback are welcome.
       :hidden:
 
       license
+      ownership
