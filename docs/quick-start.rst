@@ -37,24 +37,3 @@ The client backs up all active sets on the selected server. In this example,
 it encrypts and sends new data from ``Documents``. The server publishes the
 completed snapshot. Run ``8472backup list --set Documents`` to find it, then
 try browsing or restoring a file with :doc:`recovery`.
-
-.. _quick-start-alpha-1:
-
-Quick Start with v1.0.0-alpha.1
--------------------------------
-
-Create ``$HOME/.config/8472backup/Documents.toml`` and put the absolute path to
-the directory you want to back up in ``paths``.
-
-.. code-block:: toml
-
-   [common]
-   paths = ["/home/alex/Documents"]
-
-Register the named set and run the first backup. Follow the SSH prompts during
-registration as described above.
-
-.. code-block:: console
-
-   $ 8472backup init backup-server.example.net --push --sets Documents
-   $ 8472backup backup Documents
