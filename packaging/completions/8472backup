@@ -1,0 +1,88 @@
+# Bash completion for the 8472backup client.
+_8472backup()
+{
+    local cur prev words cword split
+    _init_completion -s || return
+
+    local command="${words[1]-}" options='-h --help' start=2
+    if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
+        mapfile -t COMPREPLY < <(compgen -W '
+            version init set-mode add-set list-state repo-info
+            remove-set remove-repo remove-snapshot backup list list-paths
+            snapshot-diff prune cleanup compact check recover restore mount
+        ' -- "$cur")
+        return
+    fi
+
+    case "$command" in
+        -*)
+            options+=' --version --show-set-config --server'
+            start=1
+            ;;
+        init)
+            options+=' --sets --path --hash --push --passphrase --skip-ssh --skip-confirmation'
+            ;;
+        add-set)
+            options+=' --server --hash --key-domain --new-key-domain'
+            ;;
+        repo-info|list-paths|cleanup)
+            options+=' --server --set'
+            ;;
+        list)
+            options+=' --server --set --newest'
+            ;;
+        prune)
+            options+=' --server --set --dry-run'
+            ;;
+        check)
+            options+=' --server --repository-only --verify-data'
+            ;;
+        recover|restore)
+            options+=' --server --set --snapshot --force'
+            [[ $command == recover ]] && options+=' --strip-components'
+            ;;
+        mount)
+            options+=' --server --set --snapshot --foreground'
+            ;;
+        version|set-mode|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
+            options+=' --server'
+            ;;
+        *) return ;;
+    esac
+
+    local value_options='--server --show-set-config --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components'
+    local argument= end_options= word index positional=0
+    for ((index = start; index < cword; index++)); do
+        word="${words[index]}"
+        if [[ -n $argument ]]; then
+            argument=
+        elif [[ -n $end_options || $word != -* ]]; then
+            positional=$((positional + 1))
+        elif [[ $word == -- ]]; then
+            end_options=1
+        elif [[ " $options " == *" $word "* && " $value_options " == *" $word "* ]]; then
+            argument=$word
+        fi
+    done
+    if [[ $split == true && -z $end_options && -z $argument ]]; then
+        [[ " $options " == *" $prev "* && " $value_options " == *" $prev "* ]] || return
+        argument=$prev
+    fi
+
+    case "$argument" in
+        --hash) mapfile -t COMPREPLY < <(compgen -W 'sha256 blake3' -- "$cur") ;;
+        --path) _filedir ;;
+        '')
+            if [[ -z $end_options && $cur == -* ]]; then
+                mapfile -t COMPREPLY < <(compgen -W "$options" -- "$cur")
+            elif ((positional == 0)); then
+                case "$command" in
+                    set-mode) mapfile -t COMPREPLY < <(compgen -W 'push pull' -- "$cur") ;;
+                    mount) _filedir -d ;;
+                esac
+            fi
+            ;;
+    esac
+}
+
+complete -F _8472backup 8472backup

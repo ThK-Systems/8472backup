@@ -5,3 +5,5 @@ usr/lib/python3.*/dist-packages/p8472backup/archive usr/lib/8472backup-client/p8
 usr/lib/python3.*/dist-packages/p8472backup/client usr/lib/8472backup-client/p8472backup
 usr/lib/python3.*/dist-packages/p8472backup/common usr/lib/8472backup-client/p8472backup
 usr/lib/python3.*/dist-packages/p8472backup/protocol usr/lib/8472backup-client/p8472backup
+packaging/completions/8472backup usr/share/bash-completion/completions
+packaging/completions/_8472backup usr/share/zsh/vendor-completions

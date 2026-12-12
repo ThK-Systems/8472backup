@@ -35,6 +35,8 @@ server, with runtime dependencies handled by the package manager. Install
 `8472backup-client` on the machines you want to back up and `8472backup-server`
 on the backup host.
 
+The client packages include Bash and Zsh tab completion.
+
 On first installation, the Debian server package asks where to store backups
 and creates the selected directory if needed. The default is `/srv/8472backup`.
 Both server packages prepare the service account and install and start the

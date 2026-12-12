@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Ship Bash and Zsh tab completion for the Debian and Fedora client packages.
 - Ask for the backup storage directory on first installation of the Debian server package and save the selected path in the server configuration.
 - Add `init --path` to create a backup set for a single source path on first use.
 - Back up all active sets on the selected server when `backup` is run without a set name.

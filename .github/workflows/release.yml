@@ -144,6 +144,9 @@ jobs:
           apt-get install -y --no-install-recommends systemd
           apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
           test "$(8472backup --version)" = "$PYTHON_VERSION"
+          test -r /usr/share/bash-completion/completions/8472backup
+          test -r /usr/share/zsh/vendor-completions/_8472backup
+          bash -n /usr/share/bash-completion/completions/8472backup
           apt-get remove -y 8472backup-client
           apt-get install -y --no-install-recommends ./debs/8472backup-server_*_all.deb
           systemd-analyze verify /usr/lib/systemd/system/8472backupd.service
@@ -216,6 +219,9 @@ jobs:
             "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm
           test "$(8472backup --version)" = "$PYTHON_VERSION"
           test "$(8472backupd --version)" = "$PYTHON_VERSION"
+          test -r /usr/share/bash-completion/completions/8472backup
+          test -r /usr/share/zsh/site-functions/_8472backup
+          bash -n /usr/share/bash-completion/completions/8472backup
           test -s /usr/share/doc/8472backup-client/examples/client.toml
           test -s /usr/share/doc/8472backup-server/examples/server-config.toml
           docs_url="https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/"

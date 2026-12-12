@@ -53,6 +53,9 @@ the filename with the name of the downloaded file.
 
    $ sudo dnf install ./8472backup-client.rpm
 
+The client packages include tab completion for Bash and Zsh. Bash loads it
+through ``bash-completion``, and Zsh loads it when ``compinit`` is enabled.
+
 Run client commands as the account that will perform the backups. Continue
 with the :doc:`quick-start` to configure the first backup set and register it
 with the server.

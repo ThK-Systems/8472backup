@@ -1,0 +1,111 @@
+#compdef 8472backup
+
+local context state line
+local -A opt_args
+local -a subcommands completion_options
+subcommands=(
+    'version:Show the server version'
+    'init:Initialize a backup repository'
+    'set-mode:Change the backup mode'
+    'add-set:Register a backup set'
+    'list-state:Show local registration state'
+    'repo-info:Show repository information'
+    'remove-set:Remove a backup set'
+    'remove-repo:Remove the repository'
+    'remove-snapshot:Remove one expired snapshot'
+    'backup:Run a push backup'
+    'list:List published snapshots'
+    'list-paths:List archived paths'
+    'snapshot-diff:Compare two snapshots'
+    'prune:Apply the retention rules'
+    'cleanup:Clean up interrupted backups'
+    'compact:Reclaim unused pack space'
+    'check:Verify repository and snapshot integrity'
+    'recover:Recover a file or directory'
+    'restore:Restore all source roots'
+    'mount:Browse snapshots in a read-only filesystem'
+)
+
+_arguments -C -S -A '-*' \
+    '(-h --help)'{-h,--help}'[Show help]' \
+    '--version[Print the client version]' \
+    '--show-set-config=[Print the effective backup set configuration]:backup set:' \
+    '--server=[Apply server overrides to --show-set-config]:server:' \
+    '1:command:->commands' \
+    '*::argument:->arguments'
+
+case "$state" in
+    commands)
+        _describe 'command' subcommands
+        ;;
+    arguments)
+        completion_options=('(-h --help)'{-h,--help}'[Show help]')
+        if [[ $words[1] != init ]]; then
+            completion_options+=('--server=[Select a registered server]:server:')
+        fi
+        case "$words[1]" in
+            init)
+                completion_options+=(
+                    '(--path)*--sets=[Select backup sets by name]:backup sets:'
+                    '(--sets)--path=[Create a backup set for this path]:source path:_files'
+                    '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
+                    '--push[Register in push mode]'
+                    '--passphrase=[Set the shared backup passphrase]:passphrase:'
+                    '--skip-ssh[Use prepared SSH settings]'
+                    '--skip-confirmation[Omit the confirmation]'
+                    '1:server:_nothing'
+                )
+                ;;
+            set-mode)
+                completion_options+=('1:backup mode:(push pull)')
+                ;;
+            add-set)
+                completion_options+=(
+                    '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
+                    '(--new-key-domain)--key-domain=[Reuse an existing key domain]:key domain UUID:'
+                    '(--key-domain)--new-key-domain[Create a separate key domain]'
+                    '1:backup set:_nothing'
+                )
+                ;;
+            repo-info|list|list-paths|prune|cleanup|recover|restore|mount)
+                completion_options+=('--set=[Select a registered backup set]:backup set:')
+                case "$words[1]" in
+                    list) completion_options+=('--newest=[Restrict the snapshot time window]:time window:') ;;
+                    list-paths) completion_options+=('1:snapshot UUID:_nothing') ;;
+                    prune) completion_options+=('--dry-run[Preview snapshots to remove]') ;;
+                    recover|restore)
+                        completion_options+=(
+                            '--snapshot=[Select a snapshot]:snapshot UUID:'
+                            '--force[Overwrite existing entries]'
+                        )
+                        if [[ $words[1] == recover ]]; then
+                            completion_options+=(
+                                '--strip-components=[Strip leading path components]:number:'
+                                '1:archived path:_nothing'
+                            )
+                        fi
+                        ;;
+                    mount)
+                        completion_options+=(
+                            '--snapshot=[Select a snapshot]:snapshot UUID:'
+                            '--foreground[Run in the foreground]'
+                            '1:mountpoint:_files -/'
+                        )
+                        ;;
+                esac
+                ;;
+            check)
+                completion_options+=(
+                    '(--verify-data)--repository-only[Check the repository only]'
+                    '(--repository-only)--verify-data[Verify all referenced file chunks]'
+                )
+                ;;
+            backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
+            remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
+            snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
+            version|list-state|remove-repo|compact) ;;
+            *) return 1 ;;
+        esac
+        _arguments -S "$completion_options[@]"
+        ;;
+esac

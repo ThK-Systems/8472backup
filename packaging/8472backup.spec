@@ -130,6 +130,8 @@ install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
     samples/server-config/server-config.toml samples/systemd/8472backupd.service.d/10-strict.conf
 install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1
 install -D -t %{buildroot}%{_mandir}/man8 -m 0644 packaging/man/*.8
+install -D -m 0644 packaging/completions/8472backup %{buildroot}%{_datadir}/bash-completion/completions/8472backup
+install -D -m 0644 packaging/completions/_8472backup %{buildroot}%{_datadir}/zsh/site-functions/_8472backup
 sed -i 's/@DOC_VERSION@/%{release_tag}/g' %{buildroot}%{_mandir}/man{1,8}/8472backup*.[18]
 sed -i 's|https://8472backup\.readthedocs\.io/en/latest/|%{url}|g' README.md
 
@@ -196,6 +198,8 @@ fi
 %{clientdir}
 %{_bindir}/8472backup
 %{_mandir}/man1/8472backup.1*
+%{_datadir}/bash-completion/completions/8472backup
+%{_datadir}/zsh/site-functions/_8472backup
 
 %changelog
 * Thu Dec 10 2026 Thomas Kuhlmann <mail@thomas-kuhlmann.de> - %{version}-%{release}
