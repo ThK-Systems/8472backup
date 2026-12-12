@@ -20,6 +20,7 @@ from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 _PQC_TYPE = "mldsa44-ed25519"
 _LOCAL_HOST_PUBLIC_KEY = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+_HOST_KEY_FINGERPRINT = re.compile(rb"^debug1: Server host key: ([A-Za-z0-9@._+-]+) (SHA256:[A-Za-z0-9+/]{43})\r?$", re.MULTILINE)
 
 
 def local_host_public_key() -> bytes:
@@ -36,12 +37,13 @@ async def prepare_ssh_connection(
     state: ClientState,
     *,
     ssh_config: Path | None = None,
+    unattended: bool = False,
 ) -> list[str]:
-    """Prepare SSH authentication and ask the operator to authorize it."""
+    """Verify the SSH host and prepare the client identity for registration."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
     command = ssh_command(host_alias, state.ip, ssh_config=ssh_config)
     pin_alias = f"8472backup-server-{state.client_id}"
-    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, pin_alias=pin_alias)
+    command, diagnostic = await _verify_host_key(command, server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, unattended=unattended)
     if ssh_config is None:
         key_type = "ed25519"
         if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
@@ -57,13 +59,14 @@ async def prepare_ssh_connection(
         command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
     else:
         key = "<public key for your SSH identity>"
-    print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key}\n', flush=True)
-    try:
-        confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
-    except EOFError:
-        confirmed = False
-    if not confirmed:
-        raise ValueError("SSH key installation was not confirmed")
+    if not unattended:
+        print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key}\n', flush=True)
+        try:
+            confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            confirmed = False
+        if not confirmed:
+            raise ValueError("SSH key installation was not confirmed")
     return [*command, "--", server, "8472backup-connector"]
 
 
@@ -106,21 +109,37 @@ async def _verify_host_key(
     known_hosts: Path,
     *,
     pin_alias: str | None = None,
+    unattended: bool = False,
 ) -> tuple[list[str], bytes]:
+    fingerprint = os.getenv("P8472BACKUP_SSH_HOST_FINGERPRINT") if unattended else None
+    if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", fingerprint):
+        raise ValueError("P8472BACKUP_SSH_HOST_FINGERPRINT must contain an OpenSSH SHA256 fingerprint")
     trust_option = ["-o", f'UserKnownHostsFile="{known_hosts}"']
     if alias == pin_alias:
         command = [*command, *trust_option]
 
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
-    fingerprint = None
     if alias != pin_alias and re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
-        if not ip_address(ip).is_loopback:
-            raise ValueError("Unknown SSH host key. Add the verified server key to known_hosts before initializing.")
-        try:
-            fingerprint = _fingerprint(local_host_public_key().split()[1])
-        except OSError as error:
-            raise ValueError("Local SSH host key unavailable. Add the verified server key to known_hosts before initializing.") from error
+        if fingerprint is None:
+            if ip_address(ip).is_loopback:
+                try:
+                    fingerprint = _fingerprint(local_host_public_key().split()[1])
+                except OSError as error:
+                    raise ValueError("Local SSH host key unavailable. Add the verified server key to known_hosts before initializing.") from error
+            elif unattended:
+                raise ValueError("Unknown SSH host key. Set P8472BACKUP_SSH_HOST_FINGERPRINT to the verified server fingerprint")
+            else:
+                offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
+                if offered is None:
+                    raise ValueError("Unable to read the SSH host key fingerprint")
+                algorithm, fingerprint = (field.decode("ascii") for field in offered.groups())
+                try:
+                    confirmed = input(f"Verify the {algorithm} host key fingerprint for {server} on the server console.\nTrust {fingerprint}? [y/N] ").strip().lower() in ("y", "yes")
+                except EOFError:
+                    confirmed = False
+                if not confirmed:
+                    raise ValueError("SSH host key fingerprint was not confirmed")
 
         status, settings, _ = await _command_output(*command, "-G", "--", server)
         port = re.search(rb"^port ([0-9]+)$", settings, re.MULTILINE)
@@ -143,8 +162,8 @@ async def _verify_host_key(
         detail = lines[-1] if lines and lines[-1].isprintable() else "no SSH response"
         raise ValueError(f"SSH host verification failed: {detail}")
     if fingerprint is not None:
-        offered = re.search(rb"Server host key: [^ ]+ (SHA256:[A-Za-z0-9+/]+)", diagnostic)
-        if offered is None or offered[1].decode("ascii") != fingerprint:
+        offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
+        if offered is None or offered[2].decode("ascii") != fingerprint:
             raise ValueError("The SSH host key does not match the trusted fingerprint")
     return command, diagnostic
 

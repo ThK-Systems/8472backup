@@ -211,25 +211,30 @@ def test_show_set_config_cannot_be_combined_with_other_commands(arguments: list[
 
 
 @pytest.mark.parametrize(("mode_options", "mode"), [((), BackupMode.PULL), (("--push",), BackupMode.PUSH)])
-def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, mode_options: tuple[str, ...], mode: BackupMode) -> None:
+@pytest.mark.parametrize("unattended", (False, True))
+def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, mode_options: tuple[str, ...], mode: BackupMode, unattended: bool) -> None:
     for name in ("second", "third", "unused"):
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
 
     state = SimpleNamespace(fqdn="backup.example.net", ip="192.0.2.42")
     with (
-        patch.object(RepositoryOperations, "_choose_ssh_config", return_value=None),
-        patch.object(RepositoryOperations, "_confirm_state_backup"),
+        patch.object(RepositoryOperations, "_choose_ssh_config", return_value=None) as choose_ssh,
+        patch.object(RepositoryOperations, "_confirm_state_backup") as confirm_backup,
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
         patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
         patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
-        main.main(["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options])
+        args = ["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options]
+        if unattended:
+            args.append("--unattended")
+        main.main(args)
 
     prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, mode=mode, client_id=None, id_hash=ObjectIdHash.BLAKE3)
-    initialize.assert_awaited_once_with("backup.example.net", state, skip_ssh=False, ssh_config=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, skip_ssh=False, ssh_config=None, unattended=unattended)
+    assert choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
     error.assert_not_called()
 

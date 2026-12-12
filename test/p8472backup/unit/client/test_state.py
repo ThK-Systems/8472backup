@@ -97,7 +97,7 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
         patch.object(repository_operations, "local_host_public_key", return_value=b"ssh-ed25519 key"),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
     ):
-        main.main(["init", "backup.example.net", "--skip-ssh", "--skip-confirmation"])
+        main.main(["init", "backup.example.net", "--skip-ssh", "--unattended"])
 
     exchange.assert_awaited_once()
     request = exchange.await_args

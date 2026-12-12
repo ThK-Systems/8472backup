@@ -20,7 +20,7 @@ _8472backup()
             start=1
             ;;
         init)
-            options+=' --sets --path --hash --push --passphrase --skip-ssh --skip-confirmation'
+            options+=' --sets --path --hash --push --passphrase --skip-ssh --unattended'
             ;;
         add-set)
             options+=' --server --hash --key-domain --new-key-domain'

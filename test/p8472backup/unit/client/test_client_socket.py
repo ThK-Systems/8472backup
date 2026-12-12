@@ -2304,7 +2304,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert await _run_client(environment, "init", "127.0.0.1", "--push", "--skip-ssh", "--skip-confirmation", "--sets", "first,second") == (0, b"", b"")
+            assert await _run_client(environment, "init", "127.0.0.1", "--push", "--skip-ssh", "--unattended", "--sets", "first,second") == (0, b"", b"")
             (state_path,) = state_root.glob("*.toml")
             state = client_state._read_state(state_path)
             second = state.backup_set_keys["second"]
@@ -2387,7 +2387,7 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert (await _run_client(prepared_init_environment, "init", "127.0.0.1", "--skip-ssh", "--sets", "first", "--skip-confirmation")) == (0, b"", b"")
+            assert (await _run_client(prepared_init_environment, "init", "127.0.0.1", "--skip-ssh", "--sets", "first", "--unattended")) == (0, b"", b"")
             (state_path,) = state_root.glob("*.toml")
             original = state_path.read_bytes()
             client_id = tomllib.loads(original.decode())["client"]["client_id"]

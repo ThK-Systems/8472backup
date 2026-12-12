@@ -26,7 +26,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, skip_confirmation: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
         """Create client state and publish it after repository registration."""
         directory = find_config_dir()
         new_set = None
@@ -66,15 +66,15 @@ class RepositoryOperations:
                     output.flush()
                     link(output.name, set_file)
                 print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
-            if skip_ssh or path is not None:
+            if skip_ssh or unattended or path is not None:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
             else:
                 ssh_config = self._choose_ssh_config()
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
 
-            asyncio.run(self._init_repository(server, state, skip_ssh=skip_ssh, ssh_config=ssh_config))
+            asyncio.run(self._init_repository(server, state, skip_ssh=skip_ssh, ssh_config=ssh_config, unattended=unattended))
 
-        if skip_confirmation:
+        if unattended:
             return
         backup_directory = state_path.parent.parent
         print()
@@ -239,7 +239,7 @@ class RepositoryOperations:
 
         return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
 
-    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None) -> None:
+    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None, unattended: bool = False) -> None:
         """Register the client and its initial sets after any required SSH setup."""
         domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
@@ -257,7 +257,7 @@ class RepositoryOperations:
         if skip_ssh:
             command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
         else:
-            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
+            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config, unattended=unattended)
             if state.mode == BackupMode.PULL:
                 await self._install_server_pull_key(state, command)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)

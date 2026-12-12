@@ -23,9 +23,9 @@ Except for \fBinit\fR, each command below accepts
 Print the version of the selected server.
 .RE
 .PP
-\fBinit\fR \fISERVER\fR [\fB\-\-sets\fR \fINAMES\fR]... [\fB\-\-hash\fR {\fBsha256\fR|\fBblake3\fR}]
+\fBinit\fR \fISERVER\fR [[\fB\-\-sets\fR \fINAMES\fR]... | \fB\-\-path\fR \fIPATH\fR] [\fB\-\-hash\fR {\fBsha256\fR|\fBblake3\fR}]
 .br
-[\fB\-\-push\fR] [\fB\-\-passphrase\fR \fIPASSPHRASE\fR] [\fB\-\-skip\-ssh\fR] [\fB\-\-skip\-confirmation\fR]
+[\fB\-\-push\fR] [\fB\-\-passphrase\fR \fIPASSPHRASE\fR] [\fB\-\-skip\-ssh\fR] [\fB\-\-unattended\fR]
 .RS
 Initialize a repository on the given server and register its backup sets.
 .RE

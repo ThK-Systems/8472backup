@@ -61,8 +61,9 @@ Run these commands on the client after installing the backup server. Replace
 ```
 
 On a fresh setup, the client creates `$HOME/.config/8472backup/Documents.toml`
-with the source path. Follow the SSH prompt to authorize the client key on the
-server. Initialization then registers the backup set and saves the client state.
+with the source path. If prompted, verify the SSH host key fingerprint against
+the server console and confirm it. Then authorize the client key on the server.
+Initialization registers the backup set and saves the client state.
 
 ### 2. Run the backup
 

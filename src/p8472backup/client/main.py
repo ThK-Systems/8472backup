@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> None:
     init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
-    init.add_argument("--skip-confirmation", action="store_true", help="Omit the state backup notice and confirmation")
+    init.add_argument("--unattended", action="store_true", help="Initialize without interactive prompts")
     set_mode = commands.add_parser("set-mode", parents=[server_options], help="Change the backup mode for a registered server")
     set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
     add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
@@ -130,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
                     passphrase=args.passphrase,
                     mode=args.mode,
                     skip_ssh=args.skip_ssh,
-                    skip_confirmation=args.skip_confirmation,
+                    unattended=args.unattended,
                     id_hash=args.hash,
                 )
             case "set-mode":

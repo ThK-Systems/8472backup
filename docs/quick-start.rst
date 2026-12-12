@@ -4,8 +4,7 @@ Quick Start
 This example backs up the client's ``Documents`` directory in push mode. First
 complete :doc:`installation` on both hosts. Run the commands on the client as
 the same user and replace ``backup-server.example.net`` with your server's
-address. Verify the server's SSH host key and add it to the client's
-``~/.ssh/known_hosts`` before registration.
+address.
 
 .. note::
 
@@ -20,10 +19,12 @@ address. Verify the server's SSH host key and add it to the client's
 
 The client creates the ``Documents`` backup set in the active configuration
 directory, or in ``$HOME/.config/8472backup`` by default on a fresh setup.
-Follow the SSH prompt to install the generated entry in the server's
-``backup`` account. Initialization then registers the set on the server and
-saves the client state locally. Keep a safe copy of that state and the SSH
-identity as prompted. The state contains information needed to recover files.
+If prompted, compare the SSH host key fingerprint with the fingerprint on the
+server console and confirm the match. The client then saves the host key in
+``~/.ssh/known_hosts``. Follow the next SSH prompt to install the generated entry
+in the server's ``backup`` account. Initialization then registers the set on the
+server and saves the client state locally. Keep a safe copy of that state and the
+SSH identity as prompted. The state contains information needed to recover files.
 
 2. Run the backup
 -----------------
@@ -36,3 +37,14 @@ The client backs up all active sets on the selected server. In this example,
 it encrypts and sends new data from ``Documents``. The server publishes the
 completed snapshot. Run ``8472backup list --set Documents`` to find it, then
 try browsing or restoring a file with :doc:`recovery`.
+
+Initialize from a script
+------------------------
+
+Use ``--unattended`` to run ``init`` without prompts. When ``init`` sets up SSH
+for an unknown remote host, provide its verified OpenSSH SHA256 fingerprint in
+``P8472BACKUP_SSH_HOST_FINGERPRINT``.
+
+For ``--skip-ssh``, provision host trust and the client SSH identity first.
+Authorize that identity on the server with the restricted connector command and
+set ``P8472BACKUP_CLIENT_ID`` to the UUID in that command.

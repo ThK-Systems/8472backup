@@ -52,7 +52,7 @@ case "$state" in
                     '--push[Register in push mode]'
                     '--passphrase=[Set the shared backup passphrase]:passphrase:'
                     '--skip-ssh[Use prepared SSH settings]'
-                    '--skip-confirmation[Omit the confirmation]'
+                    '--unattended[Initialize without interactive prompts]'
                     '1:server:_nothing'
                 )
                 ;;
