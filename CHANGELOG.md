@@ -1,5 +1,5 @@
 ### [Unreleased]
-- Show the destination server in the SSH authorization prompt.
+- Show the destination server and SSH login account in the SSH authorization prompt.
 - Confirm and save new remote SSH host keys during `init`. Replace `init --skip-confirmation` with `--unattended` for scripts using verified host trust.
 - Ship Bash and Zsh tab completion for the Debian and Fedora client packages.
 - Ask for the backup storage directory on first installation of the Debian server package and save the selected path in the server configuration.

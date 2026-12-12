@@ -59,9 +59,14 @@ async def prepare_ssh_connection(
         command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
     else:
         key = "<public key for your SSH identity>"
+    remote_args = ("--", server, "8472backup-connector")
     if not unattended:
+        status, settings, _ = await _command_output(*command, "-G", *remote_args)
+        user = re.search(rb"^user (\S+)\r?$", settings, re.MULTILINE)
+        if status != 0 or user is None:
+            raise ValueError(f"Unable to determine the SSH login user for {server}")
         print(
-            f"Add to the SERVER '{state.fqdn or server}' account's authorized_keys:\n\nrestrict,command=\"8472backup-connector {state.client_id}\" {key}\n",
+            f"Add to the SERVER '{state.fqdn or server}' {user[1].decode()} account's authorized_keys:\n\nrestrict,command=\"8472backup-connector {state.client_id}\" {key}\n",
             flush=True,
         )
         try:
@@ -70,7 +75,7 @@ async def prepare_ssh_connection(
             confirmed = False
         if not confirmed:
             raise ValueError("SSH key installation was not confirmed")
-    return [*command, "--", server, "8472backup-connector"]
+    return [*command, *remote_args]
 
 
 def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None, preconfigured: bool = False) -> list[str]:
