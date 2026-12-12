@@ -17,4 +17,5 @@ spec/private/
 scripts
 .coverage*
 docker
-/web/
+web/
+spec/
