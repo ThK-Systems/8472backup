@@ -159,7 +159,7 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 
 
 @pytest.mark.parametrize("unattended", (False, True))
-def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
+def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unattended: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("P8472BACKUP_SSH_HOST_FINGERPRINT", raising=False)
     state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
@@ -168,11 +168,12 @@ def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, m
         patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command = asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state, unattended=unattended))
+        command = asyncio.run(ssh.prepare_ssh_connection("backup", state, unattended=unattended))
     assert "StrictHostKeyChecking=yes" in command
-    assert command[-5:] == ["-i", str(identity), "--", "backup.example.net", "8472backup-connector"]
+    assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     run.assert_awaited_once()
     assert prompt.call_count == (0 if unattended else 1)
+    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' account's authorized_keys:\n\n") == (not unattended)
     assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
     with pytest.raises(ValueError, match="Invalid SSH host key alias"):

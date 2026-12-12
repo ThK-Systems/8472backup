@@ -60,7 +60,10 @@ async def prepare_ssh_connection(
     else:
         key = "<public key for your SSH identity>"
     if not unattended:
-        print(f'Add to the server account\'s authorized_keys:\n\nrestrict,command="8472backup-connector {state.client_id}" {key}\n', flush=True)
+        print(
+            f"Add to the SERVER '{state.fqdn or server}' account's authorized_keys:\n\nrestrict,command=\"8472backup-connector {state.client_id}\" {key}\n",
+            flush=True,
+        )
         try:
             confirmed = input("Has the public key been installed? [y/N] ").strip().lower() in ("y", "yes")
         except EOFError:

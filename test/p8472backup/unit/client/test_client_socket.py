@@ -2819,7 +2819,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert stdout.startswith(f"Backup set 'documents' created automatically at {set_file}\n".encode())
                 assert set_file.read_text(encoding="utf-8").splitlines() == ["[common]", f'paths = ["{source}"]']
                 assert tuple(set_file.parent.iterdir()) == (set_file,)
-            assert b"Add to the server account's authorized_keys:\n\nrestrict,command=\"8472backup-connector " in stdout
+            assert re.search(rb"Add to the SERVER '[^'\n]+' account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ", stdout)
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             if push:
