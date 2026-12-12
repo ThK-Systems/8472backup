@@ -44,8 +44,9 @@ the client with the server. See the [installation guide on Read the Docs](https:
 
 ## ⚡ Quick Start
 
-This example uses the development version. For `v1.0.0-alpha.1`, use the
-[release-specific Quick Start on Read the Docs](https://8472backup.readthedocs.io/en/latest/quick-start.html#quick-start-alpha-1).
+This example uses the development version. See the
+[Quick Start on Read the Docs](https://8472backup.readthedocs.io/en/latest/quick-start.html)
+for the full setup.
 
 Run these commands on the client after installing the backup server. Replace
 `backup-server.example.net` with your server's address.

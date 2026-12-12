@@ -9,8 +9,7 @@ address. Verify the server's SSH host key and add it to the client's
 
 .. note::
 
-   The two-command example uses the development version. If you installed
-   ``v1.0.0-alpha.1``, follow :ref:`quick-start-alpha-1` below.
+   The two-command example uses the development version.
 
 1. Initialize the client
 ------------------------
