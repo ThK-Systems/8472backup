@@ -124,6 +124,7 @@ and feedback are welcome.
    quick-start
    recovery
    usage
+   server-config
 
 .. only:: not latex
 

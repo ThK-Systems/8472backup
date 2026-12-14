@@ -39,6 +39,8 @@ The package includes example configuration files. Keep the SSH service
 reachable from the client and make sure you can authorize the client key for
 the ``backup`` account when you register the client.
 
+See :doc:`server-config` for service operation and configuration options.
+
 Client
 ------
 
