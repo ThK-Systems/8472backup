@@ -2,7 +2,7 @@
 
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -160,12 +160,17 @@ class ServerFacade:
         if log_access:
             Log.info("%s completed client_id=%s backup_set_id=%s snapshot_id=%s", operation.capitalize(), client_id, backup_set_id, snapshot_id)
 
-    def mount_listing(self, client_id: UUID) -> dict[UUID, tuple[str, list[UUID]]]:
-        """Group published snapshot UUIDs by the registered names for a mount."""
+    def mount_listing(self, client_id: UUID, *, with_timestamps: bool) -> dict[UUID, tuple[str, list[tuple[UUID, datetime | None]]]]:
+        """Group published snapshots by the registered names for a mount."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="mount_listing") as (repository, lock):
-            groups: dict[UUID, tuple[str, list[UUID]]] = {set_id: (entry.name or str(set_id), []) for set_id, entry in repository.backup_sets.items()}
-            for snapshot_id, set_id in SnapshotService().published_snapshot_ids(repository, lock).items():
-                groups[set_id][1].append(snapshot_id)
+            groups: dict[UUID, tuple[str, list[tuple[UUID, datetime | None]]]] = {set_id: (entry.name or str(set_id), []) for set_id, entry in repository.backup_sets.items()}
+            snapshots = SnapshotService()
+            if with_timestamps:
+                for snapshot in snapshots.list_snapshots(repository, lock):
+                    groups[snapshot.backup_set_id][1].append((snapshot.snapshot_id, snapshot.committed_at))
+            else:
+                for snapshot_id, set_id in snapshots.published_snapshot_ids(repository, lock).items():
+                    groups[set_id][1].append((snapshot_id, None))
             return groups
 
     def cleanup(self, client_id: UUID, backup_set_id: UUID | str | None = None) -> int:

@@ -1,4 +1,6 @@
 ### [Unreleased]
+- Name mounted snapshots by UTC commit time, show relative source paths by default, and add `mount --absolute-path` for full source paths.
+- Show snapshot commit times on virtual mount directories.
 - Verify the SSH host key before writing client state or creating a backup set during `init`.
 - Make `init --unattended` imply `--skip-ssh` and use the prepared SSH identity and client UUID.
 - Confirm the local client account before initializing a backup repository interactively.

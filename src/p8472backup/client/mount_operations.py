@@ -14,10 +14,12 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Generator, Sequence
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from itertools import batched, chain, count, islice
 from json import loads
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from posixpath import commonpath
 from selectors import EVENT_READ, DefaultSelector
 from typing import TYPE_CHECKING, Never, cast
 from uuid import UUID
@@ -43,6 +45,7 @@ from p8472backup.protocol.header import (
     MAX_LIST_BYTES,
     MAX_METADATA_BATCH_BYTES,
     MAX_METADATA_BATCH_IDS,
+    MOUNT_LIST_WITH_TIMESTAMPS,
     MOUNT_READ_FAILED,
     MOUNT_REPOSITORY_BUSY,
     MOUNT_SNAPSHOT_UNAVAILABLE,
@@ -59,6 +62,7 @@ type _MountLink = tuple[_Snapshot, str, str, tuple[ObjectId, ...], int | None]
 
 _RECORD_LIMIT = HEADER_SIZE + MAX_OBJECT_BODY_SIZE
 _CACHE_LIMIT = 16 * 1024**2
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(slots=True)
@@ -68,6 +72,7 @@ class _Entry:
     snapshot: _Snapshot | None = None
     metadata: MetaContent | None = None
     children: dict[bytes, _Entry] = field(default_factory=dict[bytes, "_Entry"])
+    mtime_ns: int = 0
 
 
 @dataclass(slots=True)
@@ -87,6 +92,7 @@ class _Inode:
     last_small_read: int | None = None
     hardlink: _MountLink | None = None
     aliases: list[tuple[_Inode, bytes]] | None = None
+    archive_path: tuple[tuple[bytes, _Entry], ...] = ()
 
 
 def _mount_tree(data: bytes, *, name: str | None, snapshot_id: UUID | None) -> _Entry:
@@ -116,31 +122,49 @@ def _mount_tree(data: bytes, *, name: str | None, snapshot_id: UUID | None) -> _
             raise ValueError("Duplicate backup set in mount listing")
         seen_sets.add(set_id)
         seen_names.add(set_name)
-        entries: dict[bytes, _Entry] = {}
+        timestamps: dict[bytes, dict[bytes, _Entry]] = {}
         for raw_snapshot in cast("list[object]", snapshots):
-            if not isinstance(raw_snapshot, str):
+            if not isinstance(raw_snapshot, list) or len(raw_snapshot) != 2:
                 raise ValueError("Invalid snapshot in mount listing")
-            published_id = UUID(raw_snapshot)
+            raw_snapshot_id, raw_timestamp = cast("list[object]", raw_snapshot)
+            if not isinstance(raw_snapshot_id, str) or not isinstance(raw_timestamp, str):
+                raise ValueError("Invalid snapshot in mount listing")
+            published_id = UUID(raw_snapshot_id)
             if published_id in seen_snapshots:
                 raise ValueError("Duplicate snapshot in mount listing")
             seen_snapshots.add(published_id)
-            entry = _Entry(snapshot=(set_id, published_id))
-            entries[str(published_id).encode("ascii")] = entry
+            committed_at = datetime.fromisoformat(raw_timestamp)
+            if committed_at.utcoffset() != timedelta(0):
+                raise ValueError("Invalid snapshot timestamp in mount listing")
+            mtime_ns = ((committed_at - _EPOCH) // timedelta(microseconds=1)) * 1000
+            entry = _Entry(snapshot=(set_id, published_id), mtime_ns=mtime_ns)
+            timestamp = f"{committed_at:%Y-%m-%d-%H%M%S}".encode("ascii")
+            timestamps.setdefault(timestamp, {})[published_id.hex.encode("ascii")] = entry
             if published_id == snapshot_id and (name is None or set_name == name):
                 chosen = entry
         if snapshot_id is not None or (name is not None and set_name != name):
             continue
+        entries: dict[bytes, _Entry] = {}
+        for timestamp, group in timestamps.items():
+            if len(group) == 1:
+                entries[timestamp] = next(iter(group.values()))
+                continue
+            suffix_length = 8
+            while len({identity[:suffix_length] for identity in group}) < len(group):
+                suffix_length += 1
+            entries.update((timestamp + b"_" + identity[:suffix_length], entry) for identity, entry in group.items())
         if name is not None:
             root.children = entries
             continue
         component = os.fsencode(set_name)
         if component in (b".", b"..") or b"/" in component or len(component) > 255:
             raise ValueError(f"Set name cannot be a directory entry: {set_name!r}. Select it with --set.")
-        root.children[component] = _Entry(children=entries)
+        root.children[component] = _Entry(children=entries, mtime_ns=max((entry.mtime_ns for entry in entries.values()), default=0))
 
     if name is not None and name not in seen_names:
         raise ValueError(f"Unknown backup set: {name}")
     if snapshot_id is None:
+        root.mtime_ns = max((entry.mtime_ns for entry in root.children.values()), default=0)
         return root
     if chosen is None:
         raise ValueError(f"Snapshot is not published in the selected backup sets: {snapshot_id}")
@@ -172,6 +196,7 @@ def _attributes(inode: int, entry: _Entry) -> pyfuse3.EntryAttributes:
     attributes.st_gid = os.getegid()
     attributes.attr_timeout = attributes.entry_timeout = 30
     if entry.metadata is None:
+        attributes.st_mtime_ns = entry.mtime_ns
         return attributes
 
     metadata = entry.metadata.metadata
@@ -218,7 +243,7 @@ def _symlink_target(metadata: MetaContent) -> bytes:
 class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
     """Resolve snapshot paths and serve reads with one ordered SSH stream."""
 
-    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int, on_ready: Callable[[], None] | None = None) -> None:
+    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int, on_ready: Callable[[], None] | None = None, *, absolute_path: bool = False) -> None:
         self._connection = connection
         self._state = state
         self._command = command
@@ -231,6 +256,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._cached_bytes = 0
         self._cache_limit = cache_limit
         self._on_ready = on_ready
+        self._absolute_path = absolute_path
         self._next_inode = count(pyfuse3.ROOT_INODE + 1)
         self.root = _Inode(pyfuse3.ROOT_INODE, b"", None, tree, _attributes(pyfuse3.ROOT_INODE, tree), tree.snapshot, references=1)
         self._inodes = {self.root.number: self.root}
@@ -306,7 +332,8 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         if scope is None:
             return
         root, _ = await self._root(scope)
-        tree = _Entry()
+        tree = _Entry(mtime_ns=node.entry.mtime_ns)
+        base: PurePosixPath | None = None
         for ids in batched(root.metadata_ids, MAX_METADATA_BATCH_IDS):
             cached = await self._metadata(scope, ids) if len(ids) > 1 else {}
             for object_id in ids:
@@ -314,17 +341,26 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                 if metadata is None:
                     metadata = cast("MetaContent", await self._object(scope, object_id, TYPE_METADATA))
                 path = archive_path(metadata_path(metadata, "path_b64") or "/")
+                if not self._absolute_path:
+                    base = path.parent if base is None else PurePosixPath(commonpath((base, path.parent)))
                 entry = tree
                 for part in path.parts[1:]:
                     component = os.fsencode(part)
                     if len(component) > 255:
                         raise ValueError("Invalid archived source root name")
-                    entry = entry.children.setdefault(component, _Entry())
+                    entry = entry.children.setdefault(component, _Entry(mtime_ns=tree.mtime_ns))
                 if entry.metadata is not None:
                     raise ValueError("Duplicate archived source root")
                 entry.metadata = metadata
         if tree.metadata is not None and tree.metadata.metadata["type"] != "directory":
             raise ValueError("The archived filesystem root must be a directory")
+        if base is not None and base.parts[1:]:
+            archive_path_entries = [(b"", tree)]
+            for part in base.parts[1:]:
+                component = os.fsencode(part)
+                tree = tree.children[component]
+                archive_path_entries.append((component, tree))
+            node.archive_path = tuple(archive_path_entries)
         node.entry = tree
         if tree.metadata is not None:
             node.attributes = _attributes(node.number, tree)
@@ -504,19 +540,32 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
     async def _link_within_snapshot(self, parent: _Inode | None, scope: _Snapshot, target: bytes) -> bytes:
         """Resolve parent traversal after following links, treating the snapshot as root."""
         path: list[tuple[bytes, _Entry]] = []
+        archive_ancestors: tuple[tuple[bytes, _Entry], ...] = ()
         while parent is not None and parent.scope == scope:
             path.append((parent.name, parent.entry))
+            archive_ancestors = parent.archive_path
             parent = parent.parent
         if not path:
             raise ValueError("Symlink is missing its snapshot root")
         path.reverse()
         from_root = b"../" * (len(path) - 1)
+        prefix = tuple(name for name, _ in archive_ancestors[1:])
         absolute = target.startswith(b"/")
         components = target.lstrip(b"/").split(b"/")
         # With no parent traversal, FUSE can resolve the next link on demand.
         if b".." not in components:
-            return from_root + (target.lstrip(b"/") or b".") if absolute else target
+            if not absolute:
+                return target
+            remaining = deque(components)
+            for part in prefix:
+                while remaining and remaining[0] in (b"", b"."):
+                    remaining.popleft()
+                if not remaining or remaining.popleft() != part:
+                    raise pyfuse3.FUSEError(errno.ENOENT)
+            return from_root + (b"/".join(remaining).lstrip(b"/") or b".")
 
+        if archive_ancestors:
+            path[:1] = archive_ancestors
         if absolute:
             del path[1:]
         pending = deque(components)
@@ -548,7 +597,10 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                 pending.extendleft(reversed(nested_target.lstrip(b"/").split(b"/")))
             else:
                 path.append((name, child))
-        inside_snapshot = b"/".join(chain((name for name, _ in path[1:]), unresolved))
+        target_parts = tuple(chain((name for name, _ in path[1:]), unresolved))
+        if target_parts[: len(prefix)] != prefix:
+            raise pyfuse3.FUSEError(errno.ENOENT)
+        inside_snapshot = b"/".join(target_parts[len(prefix) :])
         return from_root + (inside_snapshot or b".")
 
     def _cache_chunk(self, scope: _Snapshot, object_id: ObjectId, data: bytes) -> None:
@@ -652,9 +704,9 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._drop_reference(self._inode(fh), 1)
 
 
-def run_mount(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, foreground: bool) -> None:
+def run_mount(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, foreground: bool, absolute_path: bool = False) -> None:
     """Run the mount directly or wait for a detached mount to become ready."""
-    mount = partial(mount_snapshots, mountpoint, server=server, name=name, snapshot_id=snapshot_id)
+    mount = partial(mount_snapshots, mountpoint, server=server, name=name, snapshot_id=snapshot_id, absolute_path=absolute_path)
     if foreground:
         asyncio.run(mount())
         return
@@ -759,7 +811,7 @@ def _wait_for_mount(pid: int, ready: int, diagnostics: int) -> None:
     raise OSError("Mount process exited before FUSE was ready")
 
 
-async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, on_ready: Callable[[], None] | None = None) -> None:
+async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | None, snapshot_id: UUID | None, on_ready: Callable[[], None] | None = None, absolute_path: bool = False) -> None:
     """Serve the read-only FUSE mount until unmounted."""
     mountpoint = mountpoint.resolve(strict=True)
     if not mountpoint.is_dir():
@@ -769,9 +821,9 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
     cache_limit = min(_CACHE_LIMIT, client_rss_headroom(config_directory) // 4)
     async with ClientConnection.open(command) as connection:
-        data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
+        data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, payload=MOUNT_LIST_WITH_TIMESTAMPS, sub_action=MountSubAction.LIST)
         tree = _mount_tree(data, name=name, snapshot_id=snapshot_id)
-        operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready)
+        operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready, absolute_path=absolute_path)
         await operations.load_roots(operations.root)
         pyfuse3.asyncio.enable()
         loop = asyncio.get_running_loop()

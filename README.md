@@ -26,7 +26,7 @@ by the backup server.
   recovery points if a client is compromised while the backup server and its
   storage remain under your control.
 - **Recovery.** Restore individual files or entire source trees, or browse
-  snapshots through a read-only FUSE mount.
+  snapshots by commit time through a read-only FUSE mount.
 
 ## 🚀 Installation
 

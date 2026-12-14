@@ -396,7 +396,7 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
         pair_size = 2 * header.UUID_BYTES
         match request.sub_action:
             case header.MountSubAction.LIST:
-                valid_length = length == 0
+                valid_length = length in (0, len(header.MOUNT_LIST_WITH_TIMESTAMPS))
             case header.MountSubAction.ROOT:
                 valid_length = length == pair_size
             case header.MountSubAction.OBJECT:
@@ -452,8 +452,14 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache | None) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
     """Read small replies or retain a verified immutable pack descriptor for streaming."""
     if sub_action == header.MountSubAction.LIST:
-        groups = facade.mount_listing(client_id)
-        listing = json.dumps([[str(set_id), name, list(map(str, snapshots))] for set_id, (name, snapshots) in groups.items()], separators=(",", ":")).encode("ascii")
+        if payload not in (b"", header.MOUNT_LIST_WITH_TIMESTAMPS):
+            raise ValueError("Invalid mount listing request")
+        groups = facade.mount_listing(client_id, with_timestamps=bool(payload))
+        rows = []
+        for set_id, (name, snapshots) in groups.items():
+            items = [str(snapshot_id) if committed_at is None else [str(snapshot_id), committed_at.isoformat()] for snapshot_id, committed_at in snapshots]
+            rows.append([str(set_id), name, items])
+        listing = json.dumps(rows, separators=(",", ":")).encode("ascii")
         if len(listing) > header.MAX_LIST_BYTES:
             raise ValueError("Mount listing exceeds the maximum response size")
         return listing, None

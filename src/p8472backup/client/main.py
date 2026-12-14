@@ -95,6 +95,7 @@ def main(argv: list[str] | None = None) -> None:
     mount.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
     mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
     mount.add_argument("--foreground", action="store_true", help="Keep the mount process attached to the terminal")
+    mount.add_argument("--absolute-path", action="store_true", help="Show full archived source paths inside each snapshot")
     args = parser.parse_args(argv)
     if args.show_set_config is not None:
         if args.command is not None:
@@ -163,7 +164,7 @@ def main(argv: list[str] | None = None) -> None:
                         raise
                     raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
 
-                run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground)
+                run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground, absolute_path=args.absolute_path)
             case "version":
                 _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:

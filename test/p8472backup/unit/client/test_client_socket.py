@@ -1270,8 +1270,8 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
         asyncio.run(check())
 
 
-@pytest.mark.parametrize("batch_error", (None, BlockingIOError, ValueError), ids=("batch", "busy-batch", "rejected-batch"))
-def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, batch_error: type[Exception] | None) -> None:
+@pytest.mark.parametrize(("batch_error", "absolute_path"), ((None, False), (BlockingIOError, False), (ValueError, True)), ids=("relative", "busy-batch", "absolute"))
+def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, batch_error: type[Exception] | None, absolute_path: bool) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
@@ -1333,8 +1333,11 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     monkeypatch.setattr(mount, "client_rss_headroom", lambda _: 0)
     mountpoint = tmp_path / "mnt"
     mountpoint.mkdir()
-    old_name = str(old.snapshot_id).encode()
-    latest_name = str(latest.snapshot_id).encode()
+    old_name, latest_name = b"2026-01-01-000000", b"2026-01-01-000001"
+    old_mtime_ns = 1_767_225_600_000_000_000
+
+    def visible(path: Path) -> tuple[bytes, ...]:
+        return tuple(map(os.fsencode, path.relative_to("/" if absolute_path else tmp_path).parts))
 
     async def browse(operations: Any, path: tuple[bytes, ...], start: int = 1) -> int:
         for component in path:
@@ -1349,12 +1352,17 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         snapshots: list[bytes] = []
         await operations.readdir(1, 0, snapshots)
         assert set(snapshots) == {old_name, latest_name}
+        assert (await operations.getattr(1, None)).st_mtime_ns == old_mtime_ns + 10**9
         old_inode, latest_inode = await browse(operations, (old_name,)), await browse(operations, (latest_name,))
-        new_file = await browse(operations, tuple(map(os.fsencode, report.parts[1:])), latest_inode)
+        assert (await operations.getattr(old_inode, None)).st_mtime_ns == old_mtime_ns
+        if absolute_path:
+            prefix = await browse(operations, visible(docs)[:1], old_inode)
+            assert (await operations.getattr(prefix, None)).st_mtime_ns == old_mtime_ns
+        new_file = await browse(operations, visible(report), latest_inode)
         assert await operations.read(new_file, 0, 3) == b"new"
-        note_inode = await browse(operations, tuple(map(os.fsencode, note.parts[1:])), old_inode)
+        note_inode = await browse(operations, visible(note), old_inode)
         assert await operations.read(note_inode, 0, 30) == b"second root"
-        folder = await browse(operations, tuple(map(os.fsencode, docs.parts[1:])), old_inode)
+        folder = await browse(operations, visible(docs), old_inode)
         files: list[bytes] = []
         await operations.readdir(folder, 0, files)
         assert set(files) == {b"report", b"hardlink", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
@@ -1390,10 +1398,17 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             assert [call.args[0] for call in reads.call_args_list] == expected_reads
         link = await browse(operations, (b"symlink",), folder)
         assert await operations.readlink(link, None) == b"report"
-        from_root = b"../" * len(docs.parts[1:])
-        for name, target in ((b"absolute", os.fsencode(report.relative_to("/"))), (b"traverse", os.fsencode(note.relative_to("/"))), (b"escape", b"etc")):
+        from_root = b"../" * len(visible(docs))
+        for name, target in ((b"absolute", report), (b"traverse", note)):
             link = await browse(operations, (name,), folder)
-            assert await operations.readlink(link, None) == from_root + target
+            assert await operations.readlink(link, None) == from_root + b"/".join(visible(target))
+        escape = await browse(operations, (b"escape",), folder)
+        if absolute_path:
+            assert await operations.readlink(escape, None) == from_root + b"etc"
+        else:
+            with pytest.raises(FuseError) as outside:
+                await operations.readlink(escape, None)
+            assert outside.value.errno == errno.ENOENT
         old_file = await browse(operations, (b"report",), folder)
         assert await browse(operations, (b"hardlink",), folder) == old_file
         attributes = await operations.getattr(old_file, None)
@@ -1443,7 +1458,11 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             command = [connector, str(state.client_id)]
             with pytest.raises(ValueError, match="Mounting is not authorized"):
                 await ClientConnection.exchange(Action.MOUNT, 0, command=[connector])
-            listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
+            legacy = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
+            assert {row[1]: set(row[2]) for row in json.loads(legacy)} == {"first": {str(old.snapshot_id), str(latest.snapshot_id)}, "empty": set()}
+            with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=b"\x02", sub_action=header.MountSubAction.LIST, command=command)
+            listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=header.MOUNT_LIST_WITH_TIMESTAMPS, sub_action=header.MountSubAction.LIST, command=command)
             scope = set_id.bytes + old.snapshot_id.bytes
             with pytest.raises(ValueError, match="Invalid mount request header"):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope, sub_action=header.MountSubAction.OBJECT, command=command)
@@ -1459,11 +1478,41 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
                 mount._mount_tree(listing, name="missing", snapshot_id=None)
             with pytest.raises(ValueError, match="Snapshot is not published in the selected backup sets"):
                 mount._mount_tree(listing, name="empty", snapshot_id=old.snapshot_id)
-            await mount.mount_snapshots(mountpoint, server=None, name="first", snapshot_id=None)
+            await mount.mount_snapshots(mountpoint, server=None, name="first", snapshot_id=None, absolute_path=absolute_path)
             fuse.close.assert_called_once_with(unmount=True)
 
     try:
         asyncio.run(check())
+    finally:
+        sys.modules.pop(mount.__name__, None)
+
+
+def test_mount_snapshot_names_extend_colliding_uuid_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    fuse_asyncio = SimpleNamespace()
+    fuse = SimpleNamespace(Operations=object, EntryAttributes=SimpleNamespace, asyncio=fuse_asyncio)
+    monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse_asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    set_id = uuid4()
+    first = UUID("6c698da1-0b64-4421-89ee-34e9276791ec")
+    second = UUID("6c698da1-1b64-4421-89ee-34e9276791ec")
+    third = uuid4()
+    listing = json.dumps([[str(set_id), "docs", [[str(first), "2026-12-14T03:13:03.100000+00:00"], [str(second), "2026-12-14T03:13:03.200000+00:00"], [str(third), "2026-12-14T03:13:04+00:00"]]]]).encode()
+
+    try:
+        tree = mount._mount_tree(listing, name=None, snapshot_id=None)
+        group = tree.children[b"docs"]
+        assert {name: entry.snapshot for name, entry in group.children.items()} == {
+            b"2026-12-14-031303_6c698da10": (set_id, first),
+            b"2026-12-14-031303_6c698da11": (set_id, second),
+            b"2026-12-14-031304": (set_id, third),
+        }
+        assert mount._attributes(1, group).st_mtime_ns == mount._attributes(2, group.children[b"2026-12-14-031304"]).st_mtime_ns
+        selected = mount._mount_tree(listing, name="docs", snapshot_id=second)
+        assert selected.snapshot == (set_id, second)
+        assert selected.mtime_ns - group.children[b"2026-12-14-031303_6c698da10"].mtime_ns == 100_000_000
+        with pytest.raises(ValueError, match="Invalid snapshot timestamp"):
+            mount._mount_tree(listing.replace(b"+00:00", b"+01:00"), name="docs", snapshot_id=None)
     finally:
         sys.modules.pop(mount.__name__, None)
 
@@ -1520,7 +1569,7 @@ def close(*, unmount):
     mountpoint, denied = tmp_path / "mnt", tmp_path / "denied"
     mountpoint.mkdir()
     denied.mkdir()
-    options = ["--foreground"] if foreground else []
+    options = ["--foreground"] if foreground else ["--absolute-path"]
 
     async def wait_for_file(path: Path) -> None:
         async with asyncio.timeout(8):
@@ -2344,7 +2393,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
             published = {entry.backup_set_id: entry.snapshots[0].snapshot_id for entry in facade.list(state.client_id).backup_sets if entry.snapshots}
             async with ClientConnection.open(command) as connection:
-                listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST)
+                listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, payload=header.MOUNT_LIST_WITH_TIMESTAMPS, sub_action=header.MountSubAction.LIST)
                 tree = mount._mount_tree(listing, name=None, snapshot_id=None)
                 operations = mount._MountOperations(tree, connection, state, command, 0)
                 for name in ("first", "independent", "first"):

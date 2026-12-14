@@ -84,6 +84,7 @@ case "$state" in
                         completion_options+=(
                             '--snapshot=[Select a snapshot]:snapshot UUID:'
                             '--foreground[Run in the foreground]'
+                            '--absolute-path[Show full archived source paths]'
                             '1:mountpoint:_files -/'
                         )
                         ;;

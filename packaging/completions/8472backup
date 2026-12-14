@@ -42,7 +42,7 @@ _8472backup()
             [[ $command == recover ]] && options+=' --strip-components'
             ;;
         mount)
-            options+=' --server --set --snapshot --foreground'
+            options+=' --server --set --snapshot --absolute-path --foreground'
             ;;
         version|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
             options+=' --server'

@@ -36,6 +36,16 @@ Mount into an existing directory you can use as a mount point.
 
    $ 8472backup mount /mnt/backup
 
+Snapshot directory names use their UTC commit time, for example
+``2026-12-14-031303``. Snapshots committed in the same second within a set
+get a short UUID suffix, for example ``2026-12-14-031303_6c698da1``.
+Virtual directories show the snapshot's commit time. A backup set directory
+shows the commit time of its newest published snapshot.
+
+Each snapshot shows paths relative to the common parent of its archived source
+roots. Use ``--absolute-path`` to show the full archived source paths below
+the snapshot directory.
+
 Unmount when finished.
 
 .. code-block:: console
