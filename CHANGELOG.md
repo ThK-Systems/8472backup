@@ -3,6 +3,7 @@
 - Document client and backup-set configuration options and defaults on a dedicated Read the Docs page.
 - Fix the sample client configuration by placing the memory target under `[common]`.
 - Document the server's systemd unit, hardening, and TOML configuration on Read the Docs.
+- Document how to recover files on a replacement client after losing the original client.
 
 ### [1.0.0-alpha.2]
 - Limit `--show-set-config` to settings supplied by the backup-set and client configuration files.

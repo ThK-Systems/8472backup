@@ -1,6 +1,9 @@
 Recovery
 ========
 
+If the original client is unavailable, see :doc:`disaster-recovery` to prepare
+a replacement client and reuse the existing registration.
+
 Select a snapshot
 -----------------
 

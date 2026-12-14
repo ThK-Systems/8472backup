@@ -125,6 +125,7 @@ and feedback are welcome.
    recovery
    usage
    server-config
+   disaster-recovery
 
 .. only:: not latex
 
