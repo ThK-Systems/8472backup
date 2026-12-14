@@ -17,7 +17,8 @@ address.
 
    $ 8472backup init backup-server.example.net --path "$HOME/Documents"
 
-The client creates the ``Documents`` backup set in the active configuration
+Confirm the local account when prompted. The client then creates the
+``Documents`` backup set in the active configuration
 directory, or in ``$HOME/.config/8472backup`` by default on a fresh setup.
 If prompted, compare the SSH host key fingerprint with the fingerprint on the
 server console and confirm the match. The client pins the host key in

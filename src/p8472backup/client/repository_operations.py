@@ -3,9 +3,10 @@
 import asyncio
 from dataclasses import replace
 from json import dumps
-from os import getenv, link
+from os import getenv, geteuid, link
 from os.path import abspath, basename, expanduser
 from pathlib import Path
+from pwd import getpwuid
 from secrets import token_bytes
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
@@ -28,6 +29,19 @@ class RepositoryOperations:
 
     def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
         """Create client state and publish it after repository registration."""
+        if not unattended:
+            uid = geteuid()
+            try:
+                user = getpwuid(uid).pw_name
+            except KeyError:
+                user = f"UID {uid}"
+            try:
+                confirmed = input(f"You are initializing 8472backup as local user '{user}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ") in ("Y", "y")
+            except EOFError:
+                confirmed = False
+            if not confirmed:
+                raise ValueError("Client user was not confirmed")
+
         directory = find_config_dir()
         new_set = None
         if path is None:

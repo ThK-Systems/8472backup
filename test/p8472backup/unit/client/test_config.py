@@ -217,6 +217,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
 
     state = SimpleNamespace(fqdn="backup.example.net", ip="192.0.2.42")
     with (
+        patch("builtins.input", return_value="Y") as confirm_user,
         patch.object(RepositoryOperations, "_choose_ssh_config", return_value=None) as choose_ssh,
         patch.object(RepositoryOperations, "_confirm_state_backup") as confirm_backup,
         patch.object(Log, "configure"),
@@ -232,7 +233,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
 
     prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=None, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=False)
     initialize.assert_awaited_once_with("backup.example.net", state, ssh_config=None, unattended=unattended)
-    assert choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
+    assert confirm_user.call_count == choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
     error.assert_not_called()
 

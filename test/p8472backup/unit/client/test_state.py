@@ -1,6 +1,8 @@
 import tomllib
 from json import loads
+from os import geteuid
 from pathlib import Path
+from pwd import getpwuid
 from socket import AF_INET, SOCK_STREAM
 from stat import S_IMODE
 from unittest.mock import patch
@@ -9,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client import main, state
+from p8472backup.client import main, repository_operations, state
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.common.log import Log
@@ -45,6 +47,25 @@ def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
+@pytest.mark.parametrize("answer", ("n", "yes", "", "Y ", EOFError()), ids=("no", "word", "empty", "space", "eof"))
+def test_init_declines_unconfirmed_local_user_before_setup(client_home: Path, monkeypatch: pytest.MonkeyPatch, answer: str | EOFError) -> None:
+    monkeypatch.setenv("USER", "other-user")
+    monkeypatch.setenv("LOGNAME", "other-user")
+    with (
+        patch.object(Log, "configure"),
+        patch.object(Log, "error") as error,
+        patch("builtins.input", side_effect=[answer]) as prompt,
+        patch.object(repository_operations, "find_config_dir", side_effect=AssertionError("Init proceeded without confirming the client user")),
+        pytest.raises(SystemExit) as failure,
+    ):
+        main.main(["init", "backup.example.net", "--path", str(client_home / "documents")])
+
+    assert failure.value.code == 1
+    prompt.assert_called_once_with(f"You are initializing 8472backup as local user '{getpwuid(geteuid()).pw_name}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ")
+    error.assert_called_once_with("%s failed: %s", "Init", "Client user was not confirmed")
+    assert not list(client_home.iterdir())
+
+
 @pytest.mark.parametrize("id_hash", (None, ObjectIdHash.SHA256))
 def test_init_creates_state_and_refuses_to_register_again(client_home: Path, monkeypatch: pytest.MonkeyPatch, id_hash: ObjectIdHash | None) -> None:
     config_directory = client_home / "config"
@@ -59,7 +80,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
     path = client_home / "8472backup" / "state" / "backup.example.net.toml"
 
     with (
-        patch("builtins.input", side_effect=["M", "Y"]) as prompt,
+        patch("builtins.input", side_effect=["Y", "M", "Y", "y"]) as prompt,
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
@@ -72,7 +93,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
         assert failure.value.code == 1
         assert path.read_bytes() == original
         register.assert_awaited_once()
-        assert prompt.call_count == 2
+        assert prompt.call_count == 4
         info.assert_not_called()
         error.assert_called_once_with("%s failed: %s", "Init", f"Client state already exists: {path}")
 

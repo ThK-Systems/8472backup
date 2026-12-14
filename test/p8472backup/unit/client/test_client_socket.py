@@ -2096,7 +2096,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {c
     return init_environment | {"P8472BACKUP_CLIENT_ID": client_id}
 
 
-async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: Path | None = None, path: Path | None = None) -> tuple[int, bytes, bytes]:
+async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: Path | None = None, path: Path | str | None = None, cwd: Path | None = None) -> tuple[int, bytes, bytes]:
     args = ["init", "127.0.0.1"]
     if path is not None:
         args.extend(("--path", str(path)))
@@ -2109,7 +2109,10 @@ async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: 
         input_data = b"YES\ny\n"
     else:
         input_data = b"m\nYES\ny\n"
-    return await _run_client(env, *args, input_data=input_data)
+    status, stdout, stderr = await _run_client(env, *args, input_data=b"Y\n" + input_data, cwd=cwd)
+    user_notice, prompt, stdout = stdout.partition(b"Continue? [y/N] ")
+    assert user_notice.startswith(b"You are initializing 8472backup as local user ") and prompt
+    return status, stdout, stderr
 
 
 async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"", cwd: Path | None = None) -> tuple[int, bytes, bytes]:
@@ -2667,8 +2670,8 @@ def test_init_path_rejects_empty_paths_and_conflicting_configs(tmp_path: Path, i
     original = existing.read_bytes()
 
     async def check() -> None:
-        assert await _run_client(init_environment, "init", "127.0.0.1", "--path", "") == (1, b"", b"ERROR Init failed: --path must not be empty\n")
-        assert await _run_client(init_environment, "init", "127.0.0.1", "--path", source.name, cwd=tmp_path) == (
+        assert await _run_init(init_environment, path="") == (1, b"", b"ERROR Init failed: --path must not be empty\n")
+        assert await _run_init(init_environment, path=source.name, cwd=tmp_path) == (
             1,
             b"",
             f"ERROR Init failed: Backup set configuration already exists: {existing}\n".encode(),
