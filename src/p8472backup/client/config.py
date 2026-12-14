@@ -204,8 +204,8 @@ def select_backup_sets(directory: Path, selections: list[str] | None = None) -> 
     return tuple(valid_sets)
 
 
-def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | None = None, client_config: dict[str, dict[str, object]] | None = None) -> dict[str, object]:
-    """Validate all sections and return the effective settings for the requested server."""
+def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | None = None, client_config: dict[str, dict[str, object]] | None = None, include_builtin_defaults: bool = True) -> dict[str, object]:
+    """Validate and merge the backup-set settings for the requested server."""
     with path.open("rb") as stream:
         config = tomllib.load(stream)
     common = config.get("common", {})
@@ -240,8 +240,9 @@ def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | N
             set_commands = set_scripts.get(phase, [])
             scripts[phase] = commands + set_commands if phase == "before-backup" else set_commands + commands
         settings["scripts"] = scripts
-    compression = cast("dict[str, object]", settings.setdefault("compression", {}))
-    compression.setdefault("algorithm", _DEFAULT_COMPRESSION)
+    if include_builtin_defaults:
+        compression = cast("dict[str, object]", settings.setdefault("compression", {}))
+        compression.setdefault("algorithm", _DEFAULT_COMPRESSION)
     return settings
 
 

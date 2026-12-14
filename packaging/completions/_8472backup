@@ -28,7 +28,7 @@ subcommands=(
 _arguments -C -S -A '-*' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '--version[Print the client version]' \
-    '--show-set-config=[Print the effective backup set configuration]:backup set:' \
+    '--show-set-config=[Print the merged backup set configuration]:backup set:' \
     '--server=[Apply server overrides to --show-set-config]:server:' \
     '1:command:->commands' \
     '*::argument:->arguments'

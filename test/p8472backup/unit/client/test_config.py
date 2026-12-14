@@ -96,7 +96,7 @@ def test_select_backup_sets_includes_symlinks_and_ignores_client_config(config_d
 
 
 @pytest.mark.parametrize("server", (None, "backup.example.net"))
-def test_show_set_config_previews_defaults_and_unregistered_servers(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], server: str | None) -> None:
+def test_show_set_config_merges_client_defaults_for_unregistered_servers(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], server: str | None) -> None:
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
     state_directory = config_dir / "missing-state"
     monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
@@ -115,7 +115,6 @@ def test_show_set_config_previews_defaults_and_unregistered_servers(config_dir: 
         "common": {"paths": ["/source"], "one_file_system": True},
         "retention": {"days": 7} if server is None else {"months": 3},
         "scripts": {"before-backup": ["client-before", "set-before"]},
-        "compression": {"algorithm": "zstd"},
     }
     assert not state_directory.exists()
 
@@ -142,6 +141,7 @@ def test_show_set_config_matches_fqdn_and_ip_for_a_pending_set(config_dir: Path,
     path = directory / "backup.example.net.toml"
     path.write_text(state.to_toml())
     path.chmod(0o600)
+    (config_dir / "client.toml").write_text('[compression]\npadding = true\n[compression.server."192.0.2.42"]\nalgorithm = "lz4"\n')
     (config_dir / "preview.toml").write_text(
         _SET_CONFIG
         + """
@@ -164,10 +164,13 @@ days = 5
     settings = loads(output.out)
     assert settings["retention"] == {"weeks": 3}
     assert settings["cleanup"] == {"auto-cleanup": True}
+    assert settings["compression"] == {"algorithm": "lz4"}
 
     with patch.object(Log, "configure"):
         main.main(["--show-set-config", "preview", "--server", "unregistered.example.net"])
-    assert loads(capsys.readouterr().out)["retention"] == {"days": 5}
+    settings = loads(capsys.readouterr().out)
+    assert settings["retention"] == {"days": 5}
+    assert settings["compression"] == {"padding": True}
     assert path.read_text() == state.to_toml()
 
 

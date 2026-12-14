@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = _MainParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--show-set-config", metavar="SET", help="Print the effective backup set configuration as TOML")
+    parser.add_argument("--show-set-config", metavar="SET", help="Print the merged backup set configuration as TOML")
     parser.add_argument("--server", dest="config_server", metavar="SERVER", help="Apply server overrides to --show-set-config")
     commands = parser.add_subparsers(dest="command", parser_class=argparse.ArgumentParser)
     server_options = argparse.ArgumentParser(add_help=False)

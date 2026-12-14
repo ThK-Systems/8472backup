@@ -149,7 +149,7 @@ class RepositoryOperations:
         print(report)
 
     def show_set_config(self, name: str, *, server: str | None) -> None:
-        """Print the effective set configuration using only local files."""
+        """Print the merged set configuration using only local files."""
         directory = find_config_dir()
         if directory is None:
             raise ValueError("No client configuration directory found")
@@ -157,7 +157,7 @@ class RepositoryOperations:
         if set_config is None:
             raise ValueError(f"Unknown backup set: {name}")
         fqdn, ip = config_server_names(server)
-        print(format_backup_set(load_backup_set(set_config, server=fqdn, server_ip=ip)))
+        print(format_backup_set(load_backup_set(set_config, server=fqdn, server_ip=ip, include_builtin_defaults=False)))
 
     def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None, key_id: UUID | None = None, new_key_domain: bool = False) -> None:
         """Register a configured backup set and record its confirmed UUID."""
