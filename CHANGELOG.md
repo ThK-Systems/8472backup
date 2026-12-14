@@ -1,4 +1,4 @@
-### [Unreleased]
+### [1.0.0-alpha.2]
 - Limit `--show-set-config` to settings supplied by the backup-set and client configuration files.
 - Accept paths from the default mount view in `recover`, with paths inside the source directory as a shorthand for single-directory snapshots.
 - Align the columns in `list-state` output for backup sets of different name lengths.
@@ -21,5 +21,5 @@
 - Add Read the Docs guides for installation, the first backup, and recovery, and document snapshot protection and pruning previews.
 - Add an Ownership page explaining AI assistance, human code review, and project responsibility.
 
-### [0.0.1-alpha.1]
+### [1.0.0-alpha.1]
 - Initial release
