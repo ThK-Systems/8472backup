@@ -25,14 +25,14 @@
   cursor: pointer;
 }
 
-.sidebar-toc .toctree-l3 > details > summary {
+.sidebar-toc .toctree-l2 > details > summary {
   padding-block: 5px;
-  padding-inline: 75px 25px;
+  padding-inline: 50px 25px;
   color: #444;
 }
 
-.sidebar-toc ul li.toctree-l4 > a {
-  padding-inline: 100px 25px;
+.sidebar-toc .toctree-l2 > details .toctree-l3 > a {
+  padding-inline: 75px 25px;
 }
 
 .sidebar-overview > ul {
