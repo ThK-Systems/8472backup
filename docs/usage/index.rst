@@ -35,10 +35,6 @@ Use ``--show-set-config`` without a command. After a command that accepts
 address. It can be omitted when exactly one server is registered. ``init``
 takes the server address as a positional argument.
 
-.. contents:: Commands
-   :local:
-   :depth: 1
-
 .. _client-command-version:
 
 version
