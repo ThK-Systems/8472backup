@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Align the columns in `list-state` output for backup sets of different name lengths.
 - Name mounted snapshots by UTC commit time, show relative source paths by default, and add `mount --absolute-path` for full source paths.
 - Show snapshot commit times on virtual mount directories.
 - Verify the SSH host key before writing client state or creating a backup set during `init`.

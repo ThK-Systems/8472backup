@@ -9,6 +9,7 @@ from pathlib import Path
 from pwd import getpwuid
 from secrets import token_bytes
 from tempfile import NamedTemporaryFile
+from unicodedata import category, east_asian_width
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
@@ -118,11 +119,21 @@ class RepositoryOperations:
             print(f"Server: {state.fqdn or state.ip}")
             print(f"Client UUID: {state.client_id}")
             print(f"Default key domain: {state.default_key_id}")
-            print("SET\tSET UUID\tKEY DOMAIN UUID\tSTATUS")
+            set_rows = []
+            name_width = len("SET")
             for name, set_id in sorted(state.backup_sets.items()):
+                label = dumps(name, ensure_ascii=False)
+                label_width = sum(2 if east_asian_width(char) in ("W", "F") else 1 for char in label if category(char) not in ("Mn", "Me", "Cf"))
+                name_width = max(name_width, label_width)
                 domain = state.backup_set_keys.get(name, state.default_key_id)
                 status = "deleted" if name in state.deleted_backup_sets else "active"
-                print(f"{dumps(name, ensure_ascii=False)}\t{set_id}\t{domain}\t{status}")
+                set_rows.append((label, label_width, set_id, domain, status))
+
+            uuid_width = len(str(state.client_id))
+            print(f"{'SET':<{name_width}}  {'SET UUID':<{uuid_width}}  {'KEY DOMAIN UUID':<{uuid_width}}  STATUS")
+            for label, label_width, set_id, domain, status in set_rows:
+                padding = " " * (name_width - label_width)
+                print(f"{label}{padding}  {set_id}  {domain}  {status}")
 
     def repo_info(self, *, server: str | None, name: str | None) -> None:
         """Print the repository or backup-set summary reported by the server."""

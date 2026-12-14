@@ -2405,7 +2405,8 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             0,
             (
                 f"Server: {state.fqdn or state.ip}\nClient UUID: {state.client_id}\nDefault key domain: {state.default_key_id}\n"
-                "SET\tSET UUID\tKEY DOMAIN UUID\tSTATUS\n" + "".join(f'"{name}"\t{set_id}\t{state.key_id_for_set(set_id)}\tactive\n' for name, set_id in sorted(state.backup_sets.items()))
+                "SET            SET UUID                              KEY DOMAIN UUID                       STATUS\n"
+                + "".join(f"{json.dumps(name):<13}  {set_id}  {state.key_id_for_set(set_id)}  active\n" for name, set_id in sorted(state.backup_sets.items()))
             ).encode(),
             b"",
         )
