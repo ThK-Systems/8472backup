@@ -25,16 +25,6 @@
   cursor: pointer;
 }
 
-.sidebar-toc .toctree-l2 > details > summary {
-  padding-block: 5px;
-  padding-inline: 50px 25px;
-  color: #444;
-}
-
-.sidebar-toc .toctree-l2 > details .toctree-l3 > a {
-  padding-inline: 75px 25px;
-}
-
 .sidebar-overview > ul {
   padding-inline-start: 1.25em;
 }

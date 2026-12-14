@@ -123,7 +123,7 @@ and feedback are welcome.
    installation
    quick-start
    recovery
-   usage/index
+   usage
 
 .. only:: not latex
 

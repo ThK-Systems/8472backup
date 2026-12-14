@@ -1,5 +1,6 @@
 ### [Unreleased]
 - Add a Read the Docs client reference with syntax, arguments, options, and examples for every command.
+- Document client and backup-set configuration options and defaults on a dedicated Read the Docs page.
 
 ### [1.0.0-alpha.2]
 - Limit `--show-set-config` to settings supplied by the backup-set and client configuration files.

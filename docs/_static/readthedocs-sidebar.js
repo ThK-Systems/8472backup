@@ -3,16 +3,6 @@ const documentationVersions = document.getElementById("documentation-versions");
 const documentationDownloads = document.getElementById("documentation-downloads");
 const documentationDownloadLinks = document.getElementById("documentation-download-links");
 
-const commandArguments = document.querySelector('.sidebar-toc a[href="#command-line-arguments"]');
-const commandArgumentLinks = commandArguments?.nextElementSibling;
-if (commandArgumentLinks?.localName === "ul") {
-  const disclosure = document.createElement("details");
-  const label = document.createElement("summary");
-  label.textContent = commandArguments.textContent;
-  commandArguments.replaceWith(disclosure);
-  disclosure.append(label, commandArgumentLinks);
-}
-
 function updateDocumentationSidebar(data) {
   const current = data.versions.current;
   const versions = data.versions.active.filter((version) => version.built);

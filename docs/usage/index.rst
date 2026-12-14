@@ -1,11 +1,5 @@
-Usage (Client)
-==============
-
-Use ``8472backup`` on the client to register backup sets, run backups, and
-work with snapshots. See :doc:`/quick-start` for a first backup.
-
 Command Line Arguments
-~~~~~~~~~~~~~~~~~~~~~~
+======================
 
 Run the client with a command or one of the standalone options below.
 Square brackets mark optional arguments. A vertical bar separates alternatives.
@@ -24,7 +18,8 @@ Square brackets mark optional arguments. A vertical bar separates alternatives.
 * ``--show-set-config SET`` prints the settings defined in ``client.toml`` and
   ``SET.toml`` for the named backup set. The TOML output includes only explicitly
   configured values. Add ``--server SERVER`` to preview the settings for that
-  server. Both previews read local files only.
+  server. Both previews read local files only. See :doc:`config-files` for
+  supported settings and defaults.
 
 .. code-block:: console
 

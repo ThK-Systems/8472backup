@@ -1,0 +1,195 @@
+Config Files
+============
+
+The optional ``client.toml`` holds client-wide settings and defaults for all
+backup sets. Each ``<set>.toml`` defines one backup set and its source paths.
+For example, ``Documents.toml`` defines the set named ``Documents``.
+
+8472backup uses the first directory that contains ``client.toml`` or a backup
+set file. It checks the following locations in order.
+
+1. The directory set by ``P8472BACKUP_CONFIG_DIR`` or, if that is unset,
+   ``8472BACKUP_CONFIG_DIR``.
+2. ``~/.config/8472backup``.
+3. ``~/.8472backup``.
+4. ``/etc/8472backup``.
+
+Keep both file types in the selected directory. Relative source paths, SSH
+configuration paths, rule-file paths, and hook paths start in that directory.
+These paths also support ``~`` for the local user's home directory.
+
+.. rubric:: Server overrides and inheritance
+
+In both files, ``exclusions``, ``cleanup``, ``retention``, ``compression``, and
+``scripts`` support a ``[table.server."hostname-or-IP"]`` override. The ``ssh``
+table in ``client.toml`` also supports it. Within each file, the matching server
+table replaces the entire base table. A hostname match takes precedence over an
+IP address match.
+
+The client resolves server overrides first. The backup set then overrides
+``common.one_file_system``, ``cleanup``, and ``compression`` per key. A set's
+``exclusions`` or ``retention`` table replaces the corresponding client table
+in full, including when the set table is empty. For ``before-backup`` hooks,
+client hooks run first. For ``after-backup`` and ``on-error``, set hooks run
+first. Each list runs in its configured order.
+
+Use the configuration preview in :doc:`index` to inspect the settings from
+both files for a set and an optional server.
+
+``client.toml``
+---------------
+
+Use this file for SSH, resource limits, and shared backup settings. The values
+below apply when a setting is omitted.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 52 16
+
+   * - Option
+     - Meaning and accepted values
+     - Default
+   * - ``common.max_rss``
+     - Soft client memory target in MiB. A positive integer used to size
+       buffers and read-ahead. Individual operations can exceed it.
+     - ``128``
+   * - ``common.one_file_system``
+     - Boolean. Skip nested mounts during source traversal. An explicitly
+       selected mount can still be backed up as a separate source.
+     - ``false``
+   * - ``ssh.config``
+     - Path to an existing SSH configuration file passed to ``ssh -F``.
+       An empty server override table selects managed SSH for that server.
+     - Managed SSH
+   * - ``backup.max_in_flight_batches``
+     - Positive integer limiting outstanding object ID announcements. A value
+       of ``1`` waits for each reply before announcing another batch.
+     - ``2``
+   * - ``backup.retry_timeout``
+     - Delay before retrying backup admission after the server asks it to wait.
+       A positive integer followed by ``s``, ``m``, ``h``, or ``d`` as a string.
+     - ``"1m"``
+   * - ``exclusions.exclusions``
+     - List of glob rules that select which paths to skip or include.
+     - ``[]``
+   * - ``exclusions.exclusions_files``
+     - List of UTF-8 files containing additional glob rules, one per line.
+     - ``[]``
+   * - ``exclusions.exclude_if_present``
+     - List of marker filenames. A directory containing a regular marker file
+       is skipped with its contents.
+     - ``[]``
+   * - ``cleanup.auto-cleanup``
+     - Boolean. Ask the server to clean up interrupted runs for the set at
+       backup start.
+     - ``false``
+   * - ``retention.hours``, ``days``, ``weeks``, ``months``, ``quarters``, ``years``
+     - Nonnegative counts of occupied UTC calendar periods to keep. The newest
+       snapshot in each selected period is kept.
+     - ``0`` per unit
+   * - ``compression.algorithm``
+     - Preferred compression algorithm for new backup objects. Use ``"zstd"``,
+       ``"lz4"``, or ``"none"``.
+     - ``"zstd"``
+   * - ``compression.padding``
+     - Boolean. Pad encoded objects into size classes before encryption.
+       Works with any compression setting.
+     - ``false``
+   * - ``scripts.before-backup``
+     - Executable paths to run on the client before reading the sources.
+     - ``[]``
+   * - ``scripts.after-backup``
+     - Executable paths to run after the backup attempt, including a failure.
+     - ``[]``
+   * - ``scripts.on-error``
+     - Executable paths to run after cleanup if the backup or cleanup failed.
+     - ``[]``
+
+.. code-block:: toml
+
+   [common]
+   max_rss = 128
+
+   [exclusions]
+   exclude_if_present = [".nobackup"]
+
+``<set>.toml``
+--------------
+
+Use a file such as ``Documents.toml`` to select sources for one backup set.
+This table lists the built-in defaults that apply when the effective setting
+is absent after resolving server overrides and inheritance.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 32 52 16
+
+   * - Option
+     - Meaning and accepted values
+     - Default
+   * - ``common.paths``
+     - A non-empty list of existing source files or directories to back up.
+     - Required
+   * - ``common.one_file_system``
+     - Boolean. Skip nested mounts during source traversal. Select a mount
+       explicitly in ``paths`` to back it up separately.
+     - ``false``
+   * - ``exclusions.exclusions``
+     - List of glob rules that select which paths to skip or include.
+     - ``[]``
+   * - ``exclusions.exclusions_files``
+     - List of UTF-8 files containing additional glob rules, one per line.
+     - ``[]``
+   * - ``exclusions.exclude_if_present``
+     - List of marker filenames. A directory containing a regular marker file
+       is skipped with its contents.
+     - ``[]``
+   * - ``cleanup.auto-cleanup``
+     - Boolean. Ask the server to clean up interrupted runs for this set at
+       backup start.
+     - ``false``
+   * - ``retention.hours``, ``days``, ``weeks``, ``months``, ``quarters``, ``years``
+     - Nonnegative counts of occupied UTC calendar periods to keep. The newest
+       snapshot in each selected period is kept.
+     - ``0`` per unit
+   * - ``compression.algorithm``
+     - Preferred compression algorithm for new backup objects. Use ``"zstd"``,
+       ``"lz4"``, or ``"none"``.
+     - ``"zstd"``
+   * - ``compression.padding``
+     - Boolean. Pad encoded objects into size classes before encryption.
+       Works with any compression setting.
+     - ``false``
+   * - ``scripts.before-backup``
+     - Executable paths to run on the client before reading the sources.
+     - ``[]``
+   * - ``scripts.after-backup``
+     - Executable paths to run after the backup attempt, including a failure.
+     - ``[]``
+   * - ``scripts.on-error``
+     - Executable paths to run after cleanup if the backup or cleanup failed.
+     - ``[]``
+
+In either file, relative glob patterns start at each source root. Bare patterns
+match basenames at any depth. A trailing slash matches directories. Use
+``+`` followed by a space to include a match. Unsigned rules and rules beginning
+with ``-`` and a space exclude matches. The first matching rule wins. The
+client checks inline rules before reading rule files in order, skipping blank
+lines and lines beginning with ``#``.
+
+Pruning keeps every published snapshot when all retention counts are zero or
+omitted. With a retention rule, pruning can remove unselected snapshots after
+the server's minimum protection period. Use ``8472backup prune --dry-run``
+to preview the server's saved rule.
+
+.. code-block:: toml
+
+   [common]
+   paths = ["~/Documents"]
+
+   [retention]
+   days = 7
+   weeks = 4
+
+   [retention.server."backup-dr.example.net"]
+   months = 6
