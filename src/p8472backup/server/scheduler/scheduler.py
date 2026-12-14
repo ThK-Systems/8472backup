@@ -77,9 +77,8 @@ class Scheduler:
                     compact_due = compact_day
 
             compact_is_due = compact_due is not None and (last_compact is None or compact_due > last_compact)
-            if compact_is_due and has_capacity("maintenance"):
+            if compact_is_due and has_capacity("maintenance") and await self._compact():
                 last_compact = compact_due
-                await self._compact()
 
             await asyncio.sleep(_CHECK_INTERVAL_SECONDS)
 
@@ -179,11 +178,11 @@ class Scheduler:
         else:
             Log.info("Pull completed client_id=%s", client_id)
 
-    async def _compact(self) -> None:
-        """Process due maintenance one repository at a time while idle."""
+    async def _compact(self) -> bool:
+        """Process due maintenance and return False when capacity requires a retry."""
         storage_root = self._storage_root
         if storage_root is None:
-            return
+            return True
 
         Log.info("Dispatching scheduled repository maintenance")
         repositories = RepositoryService()
@@ -192,20 +191,19 @@ class Scheduler:
             client_ids = await asyncio.to_thread(repositories.list_client_ids, storage_root)
         except OSError as error:
             Log.warning("Repository maintenance could not list repositories reason=%s", type(error).__name__)
-            return
+            return True
 
         for client_id in deleting:
-            if not has_capacity("maintenance"):
-                return
-            await asyncio.to_thread(repositories.finish_deletion, storage_root, client_id)
+            if not has_capacity("maintenance") or not await asyncio.to_thread(repositories.finish_deletion, storage_root, client_id):
+                return False
         for client_id in client_ids:
-            if not has_capacity("maintenance"):
-                break
-            await asyncio.to_thread(
+            if not has_capacity("maintenance") or not await asyncio.to_thread(
                 repositories.maintain_repository,
                 storage_root,
                 client_id,
                 protection_duration=self._protection_duration,
                 compact_threshold_percent=self._compact_threshold_percent,
                 target_pack_size_bytes=self._target_pack_size_bytes,
-            )
+            ):
+                return False
+        return True

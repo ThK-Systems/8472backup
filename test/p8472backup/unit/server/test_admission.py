@@ -18,6 +18,7 @@ from p8472backup.server.admission import reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_service import SnapshotService
 from p8472backup.server.trusted_time import TrustedTime
 
 
@@ -110,6 +111,24 @@ def test_failed_backup_releases_both_slots_after_repository_lock_contention(faca
         assert not isinstance(error.value, ServerBusyError)
 
         assert facade.backup(client_id, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="").root_id == _ROOT.object_id
+
+
+def test_compaction_blocks_backups_in_other_repositories_and_releases_capacity(tmp_path: Path, facade: ServerFacade, monkeypatch: pytest.MonkeyPatch) -> None:
+    compact_client, backup_client = UUID(int=1), UUID(int=2)
+    facade.init_repository(compact_client, {_SET_ID: _KEY_ID})
+    other = ServerFacade(tmp_path, server_fqdn=_FQDN)
+    other.init_repository(backup_client, {_SET_ID: _KEY_ID})
+
+    def interrupt_compaction(*_args: object, **_kwargs: object) -> None:
+        with pytest.raises(ServerBusyError, match="capacity"):
+            other.backup(backup_client, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="")
+        raise OSError("Compaction interrupted")
+
+    monkeypatch.setattr(SnapshotService, "compact", interrupt_compaction)
+    with pytest.raises(OSError, match="Compaction interrupted"):
+        facade.compact(compact_client)
+
+    assert other.backup(backup_client, _SET_ID, iter(((_ROOT, BytesIO(b"r")),)), prune="").root_id == _ROOT.object_id
 
 
 @pytest.mark.parametrize(("kind", "count"), (("backup", 1), ("repository", 10)))

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from p8472backup.common.error import InconsistentStateError, MemoryLimitError
+from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.protocol.protected_key import ProtectedKey
@@ -339,8 +339,8 @@ class RepositoryService:
 
         SnapshotService().remove_unprotected_snapshots(repository, repository.backup_sets.values(), lock, protection_duration=protection_duration)
 
-    def maintain_repository(self, storage_root: Path, client_id: UUID, *, protection_duration: timedelta, compact_threshold_percent: int, target_pack_size_bytes: int = DEFAULT_TARGET_SIZE) -> None:
-        """Finish due deletions and compact the remaining repository under its lock."""
+    def maintain_repository(self, storage_root: Path, client_id: UUID, *, protection_duration: timedelta, compact_threshold_percent: int, target_pack_size_bytes: int = DEFAULT_TARGET_SIZE) -> bool:
+        """Maintain the repository under its lock and return False on server capacity contention."""
         detached = False
         try:
             with self.locked_repository(storage_root, client_id, operation="maintenance", kind="maintenance") as (repository, lock):
@@ -354,11 +354,12 @@ class RepositoryService:
                     snapshots = SnapshotService()
                     if snapshots.compaction_pending(repository, lock):
                         snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent, target_size=target_pack_size_bytes)
-        except OSError, ValueError, InconsistentStateError, MemoryLimitError:
+        except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             # The repository context logs the failure once.
-            return
+            return not isinstance(error, ServerBusyError)
         if detached:
-            self.finish_deletion(storage_root, client_id)
+            return self.finish_deletion(storage_root, client_id)
+        return True
 
     def delete_backup_set(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, protection_duration: timedelta) -> Repository:
         """Finish deleting a retired set once all its snapshot records are gone."""
@@ -413,8 +414,8 @@ class RepositoryService:
         sync_directory(detached.parent)
         return True
 
-    def finish_deletion(self, storage_root: Path, client_id: UUID) -> None:
-        """Remove a detached repository or log a recoverable failure for retry."""
+    def finish_deletion(self, storage_root: Path, client_id: UUID) -> bool:
+        """Remove a detached repository and return False on server capacity contention."""
         try:
             with reserve_operation("maintenance"):
                 directory = storage_root.resolve(strict=True) / f"{_DELETION_PREFIX}{client_id}"
@@ -431,8 +432,9 @@ class RepositoryService:
                     sync_directory(directory.parent)
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             Log.warning("Final repository deletion failed client_id=%s reason=%s", client_id, type(error).__name__)
-        else:
-            Log.info("Repository deleted client_id=%s", client_id)
+            return not isinstance(error, ServerBusyError)
+        Log.info("Repository deleted client_id=%s", client_id)
+        return True
 
     @staticmethod
     def _raise_missing_repository_metadata(error: FileNotFoundError) -> NoReturn:

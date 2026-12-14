@@ -171,8 +171,9 @@ def test_scheduler_runs_each_job_once_at_its_local_start(start: time, stamps: tu
     async def record_pull() -> None:
         pulls.append(clock.now())
 
-    async def record_compaction() -> None:
+    async def record_compaction() -> bool:
         compactions.append(clock.now())
+        return True
 
     async def advance(_delay: float) -> None:
         following = next(remaining, None)
@@ -494,6 +495,37 @@ def test_scheduled_compaction_stops_admitting_repositories_when_a_backup_arrives
         backup.result(timeout=5)
 
     assert caplog.messages == ["Dispatching daily pull batch", "Dispatching scheduled repository maintenance"]
+
+
+@pytest.mark.usefixtures("maintenance_tick")
+def test_scheduled_compaction_retries_if_backup_takes_capacity_during_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client_id, set_id, key_id = UUID(int=1), UUID(int=2), UUID(int=3)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id})
+    facade.remove_backup_set(client_id, set_id)
+    maintain_repository = RepositoryService.maintain_repository
+    attempts = 0
+    ticks = iter(range(2))
+
+    def maintain(service: RepositoryService, storage_root: Path, client_id: UUID, *, protection_duration: timedelta, compact_threshold_percent: int, target_pack_size_bytes: int) -> bool:
+        nonlocal attempts
+        attempts += 1
+        with ExitStack() as operations:
+            if attempts == 1:
+                operations.enter_context(reserve_operation("backup"))
+            return maintain_repository(service, storage_root, client_id, protection_duration=protection_duration, compact_threshold_percent=compact_threshold_percent, target_pack_size_bytes=target_pack_size_bytes)
+
+    async def stop_after_three_ticks(_delay: float) -> None:
+        if next(ticks, None) is None:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(RepositoryService, "maintain_repository", maintain)
+    monkeypatch.setattr(asyncio, "sleep", stop_after_three_ticks)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(Scheduler(storage_root=tmp_path, compact_start=time(2, 30)).run())
+
+    assert attempts == 2
+    assert not RepositoryService.find_by_client_id(tmp_path, client_id).backup_sets
 
 
 @pytest.mark.usefixtures("maintenance_tick")

@@ -46,7 +46,7 @@ from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
-from p8472backup.server.admission import operation_limits_override, reserve_operation
+from p8472backup.server.admission import OperationKind, operation_limits_override, reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
@@ -139,8 +139,14 @@ def test_backup_rejects_an_invalid_batch_after_start(tmp_path: Path, connector_e
     asyncio.run(check())
 
 
-@pytest.mark.parametrize(("setting", "delay"), ((None, 60), ("2m", 120)), ids=("default", "configured"))
-def test_backup_retries_admission_silently_until_a_slot_is_available(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], setting: str | None, delay: int) -> None:
+@pytest.mark.parametrize(
+    ("setting", "delay", "active_kind"),
+    ((None, 60, "backup"), ("2m", 120, "backup"), (None, 60, "maintenance")),
+    ids=("default", "configured", "maintenance"),
+)
+def test_backup_retries_admission_silently_until_a_slot_is_available(
+    tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], setting: str | None, delay: int, active_kind: OperationKind
+) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
@@ -159,8 +165,8 @@ def test_backup_retries_admission_silently_until_a_slot_is_available(tmp_path: P
     delays: list[float] = []
 
     async def check() -> UUID:
-        with ExitStack() as active_backup:
-            active_backup.enter_context(reserve_operation("backup"))
+        with ExitStack() as active_operation:
+            active_operation.enter_context(reserve_operation(active_kind))
 
             async def sleep(seconds: float) -> None:
                 if seconds == 0:
@@ -169,7 +175,7 @@ def test_backup_retries_admission_silently_until_a_slot_is_available(tmp_path: P
                 delays.append(seconds)
                 assert not tuple((repository.snapshots_root / str(set_id)).iterdir())
                 if len(delays) == 2:
-                    active_backup.close()
+                    active_operation.close()
 
             monkeypatch.setattr(asyncio, "sleep", sleep)
             async with open_unix_socket(tmp_path / "server.sock", facade=facade), asyncio.timeout(10):

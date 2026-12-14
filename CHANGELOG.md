@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Prevent backups and repository maintenance from overlapping across the server. Keep scheduled maintenance due when capacity is busy.
 - Show the destination server and SSH login account in the SSH authorization prompt.
 - Confirm and save new remote SSH host keys during `init`. Replace `init --skip-confirmation` with `--unattended` for scripts using verified host trust.
 - Ship Bash and Zsh tab completion for the Debian and Fedora client packages.

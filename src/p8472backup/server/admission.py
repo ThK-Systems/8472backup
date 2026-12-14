@@ -19,6 +19,7 @@ operation_limits_override: ContextVar[tuple[int, int] | None] = ContextVar("oper
 _counter_lock = Lock()
 _active_operations = 0
 _active_backups = 0
+_active_maintenance = 0
 
 
 def _has_capacity(kind: OperationKind) -> bool:
@@ -26,7 +27,7 @@ def _has_capacity(kind: OperationKind) -> bool:
     if _active_operations >= operation_limit:
         return False
     if kind == "backup":
-        return _active_backups < backup_limit
+        return _active_maintenance == 0 and _active_backups < backup_limit
     return kind != "maintenance" or _active_backups == 0
 
 
@@ -38,15 +39,17 @@ def has_capacity(kind: OperationKind) -> bool:
 
 @contextmanager
 def reserve_operation(kind: OperationKind = "repository") -> Generator[None]:
-    """Reserve one operation and, for a backup, one backup slot until completion."""
-    global _active_operations, _active_backups
+    """Reserve operation capacity until completion, excluding overlap between backup and maintenance."""
+    global _active_operations, _active_backups, _active_maintenance
 
     backup_slots = int(kind == "backup")
+    maintenance_slots = int(kind == "maintenance")
     with _counter_lock:
         if not _has_capacity(kind):
             raise ServerBusyError("Server operation capacity is currently unavailable")
         _active_operations += 1
         _active_backups += backup_slots
+        _active_maintenance += maintenance_slots
     try:
         with operation_memory():
             yield
@@ -54,3 +57,4 @@ def reserve_operation(kind: OperationKind = "repository") -> Generator[None]:
         with _counter_lock:
             _active_operations -= 1
             _active_backups -= backup_slots
+            _active_maintenance -= maintenance_slots
