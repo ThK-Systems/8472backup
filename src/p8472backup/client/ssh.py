@@ -29,19 +29,19 @@ def local_host_public_key() -> bytes:
     return normalize_public_key(data)
 
 
-async def prepare_ssh_connection(
-    server: str,
-    state: ClientState,
-    *,
-    ssh_config: Path | None = None,
-) -> list[str]:
-    """Verify the SSH host and prepare the client identity for registration."""
+async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path | None = None) -> tuple[str, list[str], bytes]:
+    """Verify the host before preparing the client identity for registration."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
-    pin_alias = f"8472backup-server-{state.client_id}"
+    pin_alias = None if state.ssh_preconfigured else f"8472backup-server-{state.client_id}"
     command, diagnostic = await _verify_host_key(server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, ssh_config=ssh_config)
+    return server, command, diagnostic
+
+
+async def prepare_ssh_connection(server: str, state: ClientState, command: list[str], diagnostic: bytes, *, ssh_config: Path | None = None) -> list[str]:
+    """Prepare the client identity and request its authorization on the verified host."""
     if ssh_config is None:
         key_type = "ed25519"
-        if not (known_hosts.parent / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
+        if not (ssh_directory() / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
             signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
             pqc = f"ssh-{_PQC_TYPE}".encode()
             if signatures is not None and pqc in signatures[1].split(b","):
@@ -60,7 +60,7 @@ async def prepare_ssh_connection(
     if status != 0 or user is None:
         raise ValueError(f"Unable to determine the SSH login user for {state.fqdn or server}")
     print(
-        f"Add to the SERVER '{state.fqdn or server}' {user[1].decode()} account's authorized_keys:\n\nrestrict,command=\"8472backup-connector {state.client_id}\" {key}\n",
+        f"\nAdd to the SERVER '{state.fqdn or server}' {user[1].decode()} account's authorized_keys:\n\nrestrict,command=\"8472backup-connector {state.client_id}\" {key}\n",
         flush=True,
     )
     try:
@@ -111,14 +111,14 @@ async def _verify_host_key(
     ip: str,
     known_hosts: Path,
     *,
-    pin_alias: str,
+    pin_alias: str | None,
     ssh_config: Path | None = None,
 ) -> tuple[list[str], bytes]:
     fingerprint: str | None = None
     command = ssh_command(alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts if alias == pin_alias else None)
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
-    if alias != pin_alias:
+    if pin_alias is not None and alias != pin_alias:
         if b"SSH2_MSG_SERVICE_ACCEPT received" in diagnostic:
             offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
             if offered is None:
@@ -138,7 +138,7 @@ async def _verify_host_key(
                 raise ValueError("Unable to read the SSH host key fingerprint")
             algorithm, fingerprint = (field.decode("ascii") for field in offered.groups())
             try:
-                confirmed = input(f"Verify the {algorithm} host key fingerprint for {server} on the server console.\nTrust {fingerprint}? [y/N] ").strip().lower() in ("y", "yes")
+                confirmed = input(f"\nVerify the {algorithm} host key fingerprint for {server} on the server console.\nTrust {fingerprint}? [y/N] ").strip().lower() in ("y", "yes")
             except EOFError:
                 confirmed = False
             if not confirmed:

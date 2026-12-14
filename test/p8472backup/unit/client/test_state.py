@@ -11,7 +11,7 @@ from uuid import UUID
 import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client import main, repository_operations, state
+from p8472backup.client import main, repository_operations, ssh, state
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.common.log import Log
@@ -61,7 +61,7 @@ def test_init_declines_unconfirmed_local_user_before_setup(client_home: Path, mo
         main.main(["init", "backup.example.net", "--path", str(client_home / "documents")])
 
     assert failure.value.code == 1
-    prompt.assert_called_once_with(f"You are initializing 8472backup as local user '{getpwuid(geteuid()).pw_name}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ")
+    prompt.assert_called_once_with(f"\nYou are initializing 8472backup as local user '{getpwuid(geteuid()).pw_name}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ")
     error.assert_called_once_with("%s failed: %s", "Init", "Client user was not confirmed")
     assert not list(client_home.iterdir())
 
@@ -78,7 +78,32 @@ def test_init_prompts_with_uid_when_local_user_has_no_name() -> None:
 
     lookup.assert_called_once_with(uid)
     prompt.assert_called_once()
-    assert prompt.call_args.args[0].startswith(f"You are initializing 8472backup as local user 'UID {uid}'.\n")
+    assert prompt.call_args.args[0].startswith(f"\nYou are initializing 8472backup as local user 'UID {uid}'.\n")
+
+
+@pytest.mark.parametrize("prepared", (False, True), ids=("managed", "prepared"))
+def test_init_path_rejects_untrusted_host_before_writing_state_or_backup_set(client_home: Path, monkeypatch: pytest.MonkeyPatch, prepared: bool) -> None:
+    source = client_home / "documents"
+    source.mkdir()
+    config_directory = client_home / "config"
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
+    if prepared:
+        monkeypatch.setenv("P8472BACKUP_CLIENT_ID", str(UUID(int=1)))
+    diagnostic = b"debug1: Server host key: ssh-ed25519 SHA256:" + b"A" * 43 + b"\nNo ED25519 host key is known for backup.example.net and you have requested strict checking.\n"
+
+    with (
+        patch.object(repository_operations, "find_config_dir", return_value=None),
+        patch.object(ssh, "_command_output", return_value=(255, b"", diagnostic)),
+        patch("builtins.input", side_effect=["y"] if prepared else ["y", "n"]) as prompt,
+        pytest.raises(ValueError, match="SSH host verification failed" if prepared else "SSH host key fingerprint was not confirmed"),
+    ):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=prepared, unattended=False, path=str(source))
+
+    assert prompt.call_count == (1 if prepared else 2)
+    if not prepared:
+        assert prompt.call_args.args[0].startswith("\nVerify the ssh-ed25519 host key fingerprint")
+    assert not list((client_home / "8472backup" / "state").glob("*.toml*"))
+    assert not config_directory.exists()
 
 
 @pytest.mark.parametrize("id_hash", (None, ObjectIdHash.SHA256))
@@ -99,6 +124,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")),
         patch.object(RepositoryOperations, "_init_repository") as register,
     ):
         main.main(args)
@@ -142,12 +168,14 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     with (
         patch.object(Log, "configure"),
         patch.object(ClientConnection, "exchange") as exchange,
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")) as verify,
         patch.object(repository_operations, "prepare_ssh_connection", side_effect=AssertionError("Unexpected SSH setup")),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt") if unattended else ("Y", "Y")) as prompt,
     ):
         main.main(["init", "backup.example.net", *options])
 
     assert prompt.call_count == (0 if unattended else 2)
+    verify.assert_awaited_once()
     exchange.assert_awaited_once()
     request = exchange.await_args
     assert request is not None
@@ -186,25 +214,25 @@ def test_unattended_init_requires_prepared_client_id(client_home: Path, monkeypa
 
 
 def test_state_uses_ip_and_generates_passphrase(client_home: Path) -> None:
-    with state.prepare_client_state("192.0.2.42", ("firstset",)) as (path, _):
-        pass
+    with state.prepare_client_state("192.0.2.42", ("firstset",)) as (pending, saved_state, directory_fd):
+        state.write_client_state(pending, saved_state, directory_fd)
 
-    assert path == client_home / "8472backup" / "state" / "192.0.2.42.toml"
+    path = client_home / "8472backup" / "state" / "192.0.2.42.toml"
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
     assert saved["server"] == {"ip": "192.0.2.42", "mode": "push"}
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
 
 
 def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:
-    with state.prepare_client_state("first.example.net", ("firstset",)) as (first, first_state):
-        pass
+    with state.prepare_client_state("first.example.net", ("firstset",)) as (first, first_state, directory_fd):
+        state.write_client_state(first, first_state, directory_fd)
     with state.locked_client_state(first_state.ip) as (path, selected, _):
-        assert (path, selected) == (first, first_state)
+        assert (path, selected) == (first.with_suffix(""), first_state)
 
-    with state.prepare_client_state("second.example.net", ("firstset",)) as (second, second_state):
-        pass
+    with state.prepare_client_state("second.example.net", ("firstset",)) as (second, second_state, directory_fd):
+        state.write_client_state(second, second_state, directory_fd)
     with state.locked_client_state("SECOND.EXAMPLE.NET.") as (path, selected, _):
-        assert (path, selected) == (second, second_state)
+        assert (path, selected) == (second.with_suffix(""), second_state)
     with pytest.raises(ValueError, match="specify --server"), state.locked_client_state(None):
         pytest.fail("A server must be selected when multiple states exist")
     with pytest.raises(ValueError, match="specify the server FQDN"), state.locked_client_state(first_state.ip):
@@ -215,8 +243,9 @@ def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:
 
 @pytest.mark.parametrize(("initial", "retry"), [("backup.example.net", "192.0.2.42"), ("192.0.2.42", "backup.example.net")])
 def test_init_rejects_registered_server_by_saved_ip(client_home: Path, initial: str, retry: str) -> None:
-    with state.prepare_client_state(initial, ("firstset",)) as (path, _):
-        pass
+    with state.prepare_client_state(initial, ("firstset",)) as (pending, saved_state, directory_fd):
+        state.write_client_state(pending, saved_state, directory_fd)
+    path = pending.with_suffix("")
     with pytest.raises(FileExistsError, match=f"Client state already exists: {path}"), state.prepare_client_state(retry, ("firstset",)):
         pytest.fail("The server already has a state")
     assert tuple(path.parent.iterdir()) == (path,)
@@ -224,7 +253,11 @@ def test_init_rejects_registered_server_by_saved_ip(client_home: Path, initial: 
 
 @pytest.fixture
 def pending_state(client_home: Path) -> Path:
-    with pytest.raises(ConnectionError, match="Registration interrupted"), state.prepare_client_state("backup.example.net", ("firstset",), "original"):
+    with (
+        pytest.raises(ConnectionError, match="Registration interrupted"),
+        state.prepare_client_state("backup.example.net", ("firstset",), "original") as (pending, saved_state, directory_fd),
+    ):
+        state.write_client_state(pending, saved_state, directory_fd)
         raise ConnectionError("Registration interrupted")
     return client_home / "8472backup" / "state" / "backup.example.net.toml.pending"
 
@@ -249,8 +282,9 @@ def test_state_reports_conflicts_without_overwriting(pending_state: Path) -> Non
 
 @pytest.mark.parametrize("entry", ("", 'hash = "sha512"\n', "hash = 42\n"))
 def test_state_rejects_missing_or_invalid_object_id_hash(client_home: Path, entry: str) -> None:
-    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
-        pass
+    with state.prepare_client_state("backup.example.net", ("firstset",)) as (pending, saved_state, directory_fd):
+        state.write_client_state(pending, saved_state, directory_fd)
+    path = pending.with_suffix("")
     path.write_text(path.read_text(encoding="utf-8").replace('hash = "blake3"\n', entry), encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
         pytest.fail("A set without a supported object ID hash was accepted")

@@ -2088,6 +2088,9 @@ import sys
 
 assert "StrictHostKeyChecking=yes" in sys.argv
 assert sys.argv[-1] == "8472backup-connector"
+if "PreferredAuthentications=none" in sys.argv:
+    print("debug1: SSH2_MSG_SERVICE_ACCEPT received", file=sys.stderr)
+    sys.exit(255)
 os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {client_id!r}])
 """,
         encoding="utf-8",
@@ -2111,7 +2114,7 @@ async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: 
         input_data = b"m\nYES\ny\n"
     status, stdout, stderr = await _run_client(env, *args, input_data=b"Y\n" + input_data, cwd=cwd)
     user_notice, prompt, stdout = stdout.partition(b"Continue? [y/N] ")
-    assert user_notice.startswith(b"You are initializing 8472backup as local user ") and prompt
+    assert user_notice.startswith(b"\nYou are initializing 8472backup as local user ") and prompt
     return status, stdout, stderr
 
 
@@ -2648,7 +2651,7 @@ def test_ssh_init_reports_missing_server_storage(tmp_path: Path, connector_envir
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
             with pytest.raises(ValueError, match="storage.storage_root is not configured on the server"):
-                await RepositoryOperations()._init_repository("127.0.0.1", state)
+                await RepositoryOperations()._init_repository("127.0.0.1", state, ["ssh"], b"")
 
     with patch.object(repository_operations, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]):
         asyncio.run(check())
@@ -2777,7 +2780,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert stdout.startswith(b"Use a managed key pair [M] or your own SSH config [C]? [M] ")
             else:
                 set_file = tmp_path / "quick-config" / "documents.toml"
-                assert stdout.startswith(f"Backup set 'documents' created automatically at {set_file}\n".encode())
+                assert stdout.startswith(f"\nBackup set 'documents' created automatically at {set_file}\n\nAdd to the SERVER ".encode())
                 assert set_file.read_text(encoding="utf-8").splitlines() == ["[common]", f'paths = ["{source}"]']
                 assert tuple(set_file.parent.iterdir()) == (set_file,)
             assert re.search(rb"Add to the SERVER '[^'\n]+' backup account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ", stdout)

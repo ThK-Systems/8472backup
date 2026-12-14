@@ -226,7 +226,8 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
-        patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
+        patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state, -1))) as prepare_state,
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")),
         patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
         args = ["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"]
@@ -235,7 +236,7 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         main.main(args)
 
     prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=client_id, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=unattended)
-    initialize.assert_awaited_once_with("backup.example.net", state, ssh_config=None)
+    initialize.assert_awaited_once_with("backup.example.net", state, ["ssh"], b"", ssh_config=None)
     assert confirm_user.call_count == choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
     error.assert_not_called()

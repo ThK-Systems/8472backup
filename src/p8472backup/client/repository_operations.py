@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.config import backup_set_files, find_config_dir, format_backup_set, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.ssh import prepare_ssh_connection, registered_ssh_command
+from p8472backup.client.ssh import prepare_ssh_connection, verify_ssh_host
 from p8472backup.client.state import ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.config import config_directories
 from p8472backup.common.error import InconsistentStateError
@@ -36,7 +36,7 @@ class RepositoryOperations:
             except KeyError:
                 user = f"UID {uid}"
             try:
-                confirmed = input(f"You are initializing 8472backup as local user '{user}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ") in ("Y", "y")
+                confirmed = input(f"\nYou are initializing 8472backup as local user '{user}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ") in ("Y", "y")
             except EOFError:
                 confirmed = False
             if not confirmed:
@@ -65,14 +65,15 @@ class RepositoryOperations:
                 raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
             client_id = UUID(client_id_text)
 
-        with prepare_client_state(
-            server,
-            sets,
-            passphrase,
-            client_id=client_id,
-            id_hash=id_hash,
-            ssh_preconfigured=ssh_preconfigured,
-        ) as (state_path, state):
+        with prepare_client_state(server, sets, passphrase, client_id=client_id, id_hash=id_hash, ssh_preconfigured=ssh_preconfigured) as (state_path, state, directory_fd), asyncio.Runner() as runner:
+            if ssh_preconfigured or path is not None:
+                ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+            else:
+                ssh_config = self._choose_ssh_config()
+            ssh_server, command, diagnostic = runner.run(verify_ssh_host(server, state, ssh_config=ssh_config))
+
+            if not state_path.exists(follow_symlinks=False):
+                write_client_state(state_path, state, directory_fd)
             if new_set is not None:
                 set_file, contents = new_set
                 directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -80,14 +81,12 @@ class RepositoryOperations:
                     output.write(contents)
                     output.flush()
                     link(output.name, set_file)
+                if not unattended:
+                    print()
                 print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
-            if ssh_preconfigured or path is not None:
-                ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
-            else:
-                ssh_config = self._choose_ssh_config()
+            if not ssh_preconfigured and path is None:
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
-
-            asyncio.run(self._init_repository(server, state, ssh_config=ssh_config))
+            runner.run(self._init_repository(ssh_server, state, command, diagnostic, ssh_config=ssh_config))
 
         if unattended:
             return
@@ -244,8 +243,8 @@ class RepositoryOperations:
 
         return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
 
-    async def _init_repository(self, server: str, state: ClientState, *, ssh_config: Path | None = None) -> None:
-        """Register the client and its initial sets after any required SSH setup."""
+    async def _init_repository(self, server: str, state: ClientState, command: list[str], diagnostic: bytes, *, ssh_config: Path | None = None) -> None:
+        """Register the client and its initial sets on the verified SSH server."""
         domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
             "client_id": str(state.client_id),
@@ -257,9 +256,9 @@ class RepositoryOperations:
             raise ValueError("Init request exceeds the maximum size")
 
         if state.ssh_preconfigured:
-            command = registered_ssh_command(state, server=server, ssh_config=ssh_config)
+            command.extend(("--", server, "8472backup-connector"))
         else:
-            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
+            command = await prepare_ssh_connection(server, state, command, diagnostic, ssh_config=ssh_config)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
 
     @staticmethod

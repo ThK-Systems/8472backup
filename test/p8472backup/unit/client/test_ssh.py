@@ -171,13 +171,14 @@ def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: Cli
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command = asyncio.run(ssh.prepare_ssh_connection("backup", pinned_state))
+        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
+        command = asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic))
     assert "StrictHostKeyChecking=yes" in command
     assert command[:3] == ["ssh", "-l", "backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     assert run.await_count == 2
     prompt.assert_called_once()
-    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n")
+    assert capsys.readouterr().out.startswith("\nAdd to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n")
     assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
 
@@ -188,7 +189,9 @@ def test_ssh_requires_a_resolved_user_for_the_authorization_prompt(tmp_path: Pat
         patch("builtins.input") as prompt,
         pytest.raises(ValueError, match="Unable to determine the SSH login user for backup.example.net"),
     ):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state, ssh_config=tmp_path / "ssh_config"))
+        config = tmp_path / "ssh_config"
+        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic, ssh_config=config))
     prompt.assert_not_called()
 
 
@@ -198,7 +201,9 @@ def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, pinn
         patch("builtins.input", side_effect=EOFError) as prompt,
         pytest.raises(ValueError, match="SSH key installation was not confirmed"),
     ):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state, ssh_config=tmp_path / "ssh_config"))
+        config = tmp_path / "ssh_config"
+        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic, ssh_config=config))
 
     prompt.assert_called_once_with("Has the public key been installed? [y/N] ")
 
@@ -242,7 +247,8 @@ def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, 
     identity.chmod(mode)
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*8472backup-client$"):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state))
+        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic))
 
     run.assert_awaited_once()
     assert S_IMODE(identity.stat().st_mode) == mode

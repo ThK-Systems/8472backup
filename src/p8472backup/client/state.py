@@ -102,8 +102,8 @@ class ClientState:
 @contextmanager
 def prepare_client_state(
     server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, client_id: UUID | None = None, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, ssh_preconfigured: bool = False
-) -> Iterator[tuple[Path, ClientState]]:
-    """Keep the pending state under lock until the caller finishes registration."""
+) -> Iterator[tuple[Path, ClientState, int]]:
+    """Prepare state under lock and publish it after the caller writes and registers it."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
     fqdn, ip = _resolve_server(server)
@@ -147,7 +147,6 @@ def prepare_client_state(
                 backup_set_keys={name: uuid4() for name in backup_sets[1:]},
                 ssh_preconfigured=ssh_preconfigured,
             )
-            write_client_state(pending, state, directory_fd)
         else:
             if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
                 raise ValueError(f"Stored server identity does not match the requested server: {pending}")
@@ -162,7 +161,7 @@ def prepare_client_state(
             if state.ssh_preconfigured != ssh_preconfigured:
                 raise ValueError(f"Requested SSH setup does not match the pending state: {pending}")
 
-        yield path, state
+        yield pending, state, directory_fd
         pending.rename(path)
         os.fsync(directory_fd)
 
