@@ -1,10 +1,9 @@
 [common]
-# max_rss = 128 # MiB, soft target
+max_rss = 128 # MiB, soft target
 one_file_system = false
 
 [ssh]
 config = "ssh_config"
-max_rss = 128 # in MiB
 
 [backup]
 max_in_flight_batches = 2
