@@ -1,3 +1,6 @@
+### [Unreleased]
+- Add a Read the Docs client command reference with syntax, arguments, and options for every command.
+
 ### [1.0.0-alpha.2]
 - Limit `--show-set-config` to settings supplied by the backup-set and client configuration files.
 - Accept paths from the default mount view in `recover`, with paths inside the source directory as a shorthand for single-directory snapshots.
