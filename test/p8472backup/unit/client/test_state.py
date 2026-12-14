@@ -66,6 +66,21 @@ def test_init_declines_unconfirmed_local_user_before_setup(client_home: Path, mo
     assert not list(client_home.iterdir())
 
 
+def test_init_prompts_with_uid_when_local_user_has_no_name() -> None:
+    uid = geteuid()
+    with (
+        patch.object(repository_operations, "getpwuid", side_effect=KeyError(uid)) as lookup,
+        patch("builtins.input", return_value="Y") as prompt,
+        patch.object(repository_operations, "find_config_dir", return_value=None),
+        pytest.raises(ValueError, match="No client configuration directory found"),
+    ):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=False, unattended=False)
+
+    lookup.assert_called_once_with(uid)
+    prompt.assert_called_once()
+    assert prompt.call_args.args[0].startswith(f"You are initializing 8472backup as local user 'UID {uid}'.\n")
+
+
 @pytest.mark.parametrize("id_hash", (None, ObjectIdHash.SHA256))
 def test_init_creates_state_and_refuses_to_register_again(client_home: Path, monkeypatch: pytest.MonkeyPatch, id_hash: ObjectIdHash | None) -> None:
     config_directory = client_home / "config"
