@@ -40,7 +40,7 @@ _SNAPSHOT_IO_BLOCK_SIZE = 256 * 1024
 
 
 @asynccontextmanager
-async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, pull_key: bytes = b"") -> AsyncGenerator[None]:
+async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None) -> AsyncGenerator[None]:
     """Listen on a socket owned by the server user for the duration of the context."""
     connections: set[asyncio.StreamWriter] = set()
     closing = False
@@ -51,7 +51,7 @@ async def open_unix_socket(path: Path, *, facade: ServerFacade | None = None, pu
             writer.close()
             return None
         connections.add(writer)
-        return _handle_connection(reader, writer, connections, facade, pull_key, init_lock)
+        return _handle_connection(reader, writer, connections, facade, init_lock)
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
         directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -122,7 +122,6 @@ async def _handle_connection(
     writer: asyncio.StreamWriter,
     connections: set[asyncio.StreamWriter],
     facade: ServerFacade | None,
-    pull_key: bytes,
     init_lock: asyncio.Lock,
 ) -> None:
     try:
@@ -180,37 +179,8 @@ async def _handle_connection(
                             payload = await asyncio.to_thread(_init_repository, facade, data, authenticated_id)
                 if payload:
                     response_sub_action = header.InitSubAction.ERROR
-            case header.Action.INIT if request.sub_action == header.InitSubAction.PULL_KEY:
-                if request.payload_length != 0:
-                    raise ValueError("Invalid pull key request header")
-                denial: bytes | None = None
-                if authenticated_id is None:
-                    denial = b"SSH initialization is not authorized on this connection"
-                elif facade is None:
-                    denial = b"storage.storage_root is not configured on the server"
-                elif not pull_key:
-                    denial = b"Server pull public key is unavailable"
-                if denial is None:
-                    payload = pull_key
-                else:
-                    Log.warning("Pull key unavailable request_id=%d: %s", request.request_id, denial.decode("ascii"))
-                    payload = denial
-                    response_sub_action = header.InitSubAction.ERROR
             case header.Action.INIT:
                 raise ValueError("Invalid init sub-action")
-            case header.Action.SET_MODE:
-                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_MODE_BYTES:
-                    raise ValueError("Invalid set-mode request header")
-                if authenticated_id is None:
-                    Log.warning("Backup mode change denied request_id=%d", request.request_id)
-                    payload = b"Changing the backup mode is not authorized on this connection"
-                elif facade is None:
-                    payload = b"storage.storage_root is not configured on the server"
-                    Log.warning("Backup mode change requires storage.storage_root")
-                else:
-                    async with asyncio.timeout(10):
-                        data = await reader.readexactly(request.payload_length)
-                    payload = await asyncio.to_thread(_set_mode, facade, data, authenticated_id)
             case header.Action.ADD_SET | header.Action.REMOVE_SET:
                 removing = request.action == header.Action.REMOVE_SET
                 operation = "remove-set" if removing else "add-set"
@@ -792,26 +762,17 @@ async def _backup_error(writer: asyncio.StreamWriter, request: header.FrameHeade
 def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> bytes:
     """Validate the registration and store its opaque protected keys."""
     from p8472backup.server.json_file import is_json_object
-    from p8472backup.server.repository import Repository
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or set(request) - {"client_host_key"} != {"client_id", "mode", "backup_sets", "protected_keys"}:
+        if not is_json_object(request) or set(request) != {"client_id", "backup_sets", "protected_keys"}:
             raise ValueError("Invalid init request")
-        raw_client_id, mode, sets = request["client_id"], request["mode"], request["backup_sets"]
-        if not isinstance(raw_client_id, str) or not Repository.is_backup_mode(mode) or not is_json_object(sets):
+        raw_client_id, sets = request["client_id"], request["backup_sets"]
+        if not isinstance(raw_client_id, str) or not is_json_object(sets):
             raise ValueError("Invalid init request")
         client_id = UUID(raw_client_id)
         if authenticated_id != client_id:
             raise ValueError("Client UUID does not match the connector identity")
-        client_host_key = None
-        if mode == "pull":
-            key = request.get("client_host_key")
-            if not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
-                raise ValueError("A client SSH host key is required for pull registration")
-            client_host_key = key.encode("ascii")
-        elif "client_host_key" in request:
-            raise ValueError("Client SSH host keys require authenticated pull registration")
         backup_sets: dict[UUID, UUID] = {}
         names: dict[UUID, str] = {}
         for raw_set_id, details in sets.items():
@@ -836,39 +797,12 @@ def _init_repository(facade: ServerFacade, payload: bytes, authenticated_id: UUI
             if key_id in protected_keys:
                 raise ValueError("Duplicate protected key domain ID")
             protected_keys[key_id] = ProtectedKey.from_record(record)
-        facade.init_repository(client_id, backup_sets, mode=mode, backup_set_names=names, client_host_key=client_host_key, protected_keys=protected_keys, resume=True)
+        facade.init_repository(client_id, backup_sets, backup_set_names=names, protected_keys=protected_keys, resume=True)
     except FileExistsError:
         return b"Backup repository already exists."
     except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
         Log.warning("Init request failed reason=%s detail=%.256r", type(error).__name__, str(error))
         return b"Repository initialization failed"
-    return b""
-
-
-def _set_mode(facade: ServerFacade, payload: bytes, authenticated_id: UUID) -> bytes:
-    from p8472backup.server.json_file import is_json_object
-    from p8472backup.server.repository import Repository
-
-    try:
-        request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request):
-            raise ValueError("Invalid set-mode request")
-        mode = request.get("mode")
-        if not Repository.is_backup_mode(mode):
-            raise ValueError("Invalid backup mode")
-        client_host_key = None
-        if mode == "pull":
-            key = request.get("client_host_key")
-            if set(request) != {"mode", "client_host_key"} or not isinstance(key, str) or not 0 < len(key) <= header.MAX_PUBLIC_KEY_BYTES:
-                raise ValueError("A client SSH host key is required to switch to pull")
-            client_host_key = key.encode("ascii")
-        elif set(request) != {"mode"}:
-            raise ValueError("Invalid set-mode request")
-
-        facade.set_mode(authenticated_id, mode, client_host_key=client_host_key)
-    except (OSError, ValueError, RecursionError, InconsistentStateError, MemoryLimitError) as error:
-        Log.warning("Set-mode request failed reason=%s detail=%.256r", type(error).__name__, str(error))
-        return b"Backup mode change failed"
     return b""
 
 

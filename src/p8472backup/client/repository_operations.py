@@ -13,20 +13,20 @@ from uuid import UUID, uuid4
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.config import backup_set_files, find_config_dir, format_backup_set, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.ssh import install_pull_key, local_host_public_key, prepare_ssh_connection, registered_ssh_command
-from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.client.ssh import prepare_ssh_connection, registered_ssh_command
+from p8472backup.client.state import ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
 from p8472backup.common.config import config_directories
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
-from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_LIST_BYTES, MAX_PUBLIC_KEY_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
+from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 
 
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, mode: BackupMode, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
         """Create client state and publish it after repository registration."""
         directory = find_config_dir()
         new_set = None
@@ -54,9 +54,9 @@ class RepositoryOperations:
             server,
             sets,
             passphrase,
-            mode=mode,
             client_id=client_id,
             id_hash=id_hash,
+            ssh_preconfigured=skip_ssh,
         ) as (state_path, state):
             if new_set is not None:
                 set_file, contents = new_set
@@ -72,7 +72,7 @@ class RepositoryOperations:
                 ssh_config = self._choose_ssh_config()
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
 
-            asyncio.run(self._init_repository(server, state, skip_ssh=skip_ssh, ssh_config=ssh_config, unattended=unattended))
+            asyncio.run(self._init_repository(server, state, ssh_config=ssh_config, unattended=unattended))
 
         if unattended:
             return
@@ -97,16 +97,6 @@ class RepositoryOperations:
             name = "backupset"
         source.lstat()
         return directory / f"{name}.toml", format_backup_set({"common": {"paths": [str(source)]}}) + "\n"
-
-    def set_mode(self, mode: BackupMode, *, server: str | None) -> None:
-        """Update the local backup mode after the server accepts the change."""
-        with locked_client_state(server) as (state_path, state, directory_fd):
-            if state.mode == mode:
-                print(f"Backup mode for {state.fqdn or state.ip} is already {state.mode}.")
-                return
-            command = ClientConnection.ssh_command_for_state(state, server=server)
-            asyncio.run(self._set_server_mode(state, mode, command))
-            write_client_state(state_path, replace(state, mode=mode), directory_fd, replace_existing=True)
 
     def list_state(self, *, server: str | None) -> None:
         """Print the saved server, client, sets and their key domains."""
@@ -239,49 +229,23 @@ class RepositoryOperations:
 
         return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
 
-    async def _init_repository(self, server: str, state: ClientState, *, skip_ssh: bool = False, ssh_config: Path | None = None, unattended: bool = False) -> None:
+    async def _init_repository(self, server: str, state: ClientState, *, ssh_config: Path | None = None, unattended: bool = False) -> None:
         """Register the client and its initial sets after any required SSH setup."""
         domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
             "client_id": str(state.client_id),
-            "mode": state.mode,
             "backup_sets": {str(set_id): {"name": name, "key_id": str(domains[name])} for name, set_id in state.backup_sets.items()},
+            "protected_keys": {str(domain): self._protect_new_key(state, domain).to_record() for domain in dict.fromkeys(domains.values())},
         }
-        if state.mode == BackupMode.PULL:
-            registration["client_host_key"] = local_host_public_key().decode("ascii")
-        registration["protected_keys"] = {str(domain): self._protect_new_key(state, domain).to_record() for domain in dict.fromkeys(domains.values())}
         payload = dumps(registration).encode("utf-8")
         if len(payload) > MAX_INIT_BYTES:
             raise ValueError("Init request exceeds the maximum size")
 
-        if skip_ssh:
-            command = registered_ssh_command(state, server=server, ssh_config=ssh_config, preconfigured=True)
+        if state.ssh_preconfigured:
+            command = registered_ssh_command(state, server=server, ssh_config=ssh_config)
         else:
             command = await prepare_ssh_connection(server, state, ssh_config=ssh_config, unattended=unattended)
-            if state.mode == BackupMode.PULL:
-                await self._install_server_pull_key(state, command)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
-
-    @staticmethod
-    async def _install_server_pull_key(state: ClientState, command: list[str]) -> None:
-        """Fetch the server's pull key and authorize it on the client."""
-        key = await ClientConnection.exchange(Action.INIT, MAX_PUBLIC_KEY_BYTES, sub_action=InitSubAction.PULL_KEY, command=command)
-        if not key:
-            raise ValueError("Server pull public key is unavailable")
-        install_pull_key(state.fqdn or state.ip, key)
-
-    async def _set_server_mode(self, state: ClientState, mode: BackupMode, command: list[str]) -> None:
-        """Request a server-side mode change and prepare pull SSH if needed."""
-        request: dict[str, str] = {"mode": mode}
-        if mode == BackupMode.PULL:
-            request["client_host_key"] = local_host_public_key().decode("ascii")
-            await self._install_server_pull_key(state, command)
-        response = await ClientConnection.exchange(Action.SET_MODE, MAX_ERROR_BYTES, payload=dumps(request).encode("utf-8"), command=command)
-        if response:
-            error = response.decode("utf-8")
-            if not error.isprintable():
-                raise ValueError("Invalid set-mode error response")
-            raise ValueError(error)
 
     @staticmethod
     async def _exchange_set(action: Action, request: dict[str, object], command: list[str]) -> UUID:

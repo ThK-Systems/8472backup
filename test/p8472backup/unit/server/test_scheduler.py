@@ -3,14 +3,12 @@ import errno
 import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from datetime import UTC, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 from socket import getfqdn
-from stat import S_IMODE
 from threading import Event
-from typing import Literal
 from unittest.mock import Mock, patch
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -27,7 +25,7 @@ from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import reserve_workspace
 from p8472backup.server.metadata_recovery import server_state_directory
 from p8472backup.server.repository_service import RepositoryService
-from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_PAUSE_SECONDS, Scheduler
+from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_START, Scheduler
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
 
@@ -52,25 +50,14 @@ def test_server_starts_with_scheduler_defaults(tmp_path: Path, monkeypatch: pyte
 
     assert scheduler.call_count == 2
     scheduler.assert_called_with(
-        pull_storage_root=tmp_path if storage_configured else None,
-        pull_start=time(2),
-        pull_pause_seconds=300,
         storage_root=tmp_path if storage_configured else None,
-        compact_start=0,
-        compact_pause_seconds=1800,
+        compact_start=DEFAULT_COMPACT_START,
         compact_threshold_percent=25,
         protection_duration=timedelta(days=7),
         target_pack_size_bytes=50_000_000,
     )
     assert scheduler.return_value.run.await_count == 2
-    identity = tmp_path / ".ssh" / "8472backup-server"
-    assert S_IMODE(identity.stat().st_mode) == 0o600
-    public_key = identity.with_suffix(".pub")
-    public = public_key.read_bytes().split()
-    assert public[0] == b"ssh-ed25519"
-    comment = f"8472backup-server@{getfqdn()}"
-    assert public[2] == comment.encode()
-    assert [message for message in caplog.messages if message.startswith("Server SSH key pair created")] == [f"Server SSH key pair created private_key={identity} public_key={public_key} comment={comment}"]
+    assert not (tmp_path / ".ssh").exists()
 
 
 def test_server_applies_config_at_startup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,12 +76,9 @@ minimum_protection = "2h"
 memory_budget_mib = 4
 max_repository_operations = 2
 max_backup_jobs = 1
-[pull]
-start_time = "04:30:00 Europe/Berlin"
-pause_between_clients = "8m"
 [maintenance]
+start_time = "04:30:00 Europe/Berlin"
 compact_threshold_percent = 31
-after_pull_delay = "11m"
 [trusted_time]
 refresh_interval = "2h"
 sources = ["time.example.org", "time.example.net"]
@@ -123,7 +107,6 @@ sources = ["time.example.org", "time.example.net"]
     clock.run.side_effect = keep_clock_running
     with (
         patch.object(main, "TrustedTime", return_value=clock) as trusted_clock,
-        patch.object(main, "ensure_ssh_key_pair", return_value=(None, b"public key")),
         patch.object(main, "ServerFacade", wraps=ServerFacade) as facade,
         patch.object(main, "Scheduler", autospec=True) as scheduler,
     ):
@@ -133,12 +116,8 @@ sources = ["time.example.org", "time.example.net"]
     trusted_clock.assert_called_once_with(("time.example.org", "time.example.net"), refresh_interval=7200)
     facade.assert_called_once_with(tmp_path, server_fqdn=getfqdn(), protection_duration=timedelta(hours=2), compact_threshold_percent=31, target_pack_size_bytes=1234)
     scheduler.assert_called_once_with(
-        pull_storage_root=tmp_path,
-        pull_start=time(4, 30, tzinfo=ZoneInfo("Europe/Berlin")),
-        pull_pause_seconds=480,
         storage_root=tmp_path,
-        compact_start=0,
-        compact_pause_seconds=660,
+        compact_start=time(4, 30, tzinfo=ZoneInfo("Europe/Berlin")),
         compact_threshold_percent=31,
         protection_duration=timedelta(hours=2),
         target_pack_size_bytes=1234,
@@ -157,19 +136,15 @@ sources = ["time.example.org", "time.example.net"]
         pytest.param(time(1), ("2026-07-14T22:59:59Z", "2026-07-14T23:00:00Z", "2026-07-15T00:00:00Z"), id="local-day-before-utc-midnight"),
     ),
 )
-def test_scheduler_runs_each_job_once_at_its_local_start(start: time, stamps: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scheduler_runs_maintenance_once_at_its_local_start(start: time, stamps: tuple[str, ...], monkeypatch: pytest.MonkeyPatch) -> None:
     instants = tuple(datetime.fromisoformat(stamp) for stamp in stamps)
     remaining = iter(instants[1:])
     clock = Mock(spec=TrustedTime)
     clock.now.return_value = instants[0]
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     local_start = start.replace(tzinfo=ZoneInfo("Europe/Berlin"))
-    scheduler = Scheduler(pull_start=local_start, compact_start=local_start)
-    pulls: list[datetime] = []
+    scheduler = Scheduler(compact_start=local_start)
     compactions: list[datetime] = []
-
-    async def record_pull() -> None:
-        pulls.append(clock.now())
 
     async def record_compaction() -> bool:
         compactions.append(clock.now())
@@ -181,13 +156,12 @@ def test_scheduler_runs_each_job_once_at_its_local_start(start: time, stamps: tu
             raise asyncio.CancelledError
         clock.now.return_value = following
 
-    monkeypatch.setattr(scheduler, "_run_pull_batch", record_pull)
     monkeypatch.setattr(scheduler, "_compact", record_compaction)
     monkeypatch.setattr(asyncio, "sleep", advance)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(scheduler.run())
 
-    assert pulls == compactions == [instants[1]]
+    assert compactions == [instants[1]]
 
 
 @pytest.mark.parametrize("value", (-1, 101))
@@ -196,183 +170,21 @@ def test_scheduler_rejects_an_invalid_explicit_threshold(value: int) -> None:
         Scheduler(compact_threshold_percent=value)
 
 
-@pytest.mark.parametrize(("kind", "limit"), (("backup", 3), ("repository", 10)))
-def test_queued_pull_uses_one_slot_when_capacity_returns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: Literal["backup", "repository"], limit: int) -> None:
-    clock = Mock(spec=TrustedTime)
-    clock.now.return_value = datetime(2026, 1, 1, 2, tzinfo=UTC)
-    clock.bounds.side_effect = lambda: (clock.now(),) * 2
-    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
-    client_id, backup_set_id, key_id = UUID(int=1), UUID(int=2), UUID(int=3)
-    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
-    facade.init_repository(client_id, {backup_set_id: key_id})
-    root = Object(TYPE_SNAPSHOT, b"r" * OBJECT_ID_SIZE, 1)
-
-    async def check() -> None:
-        waiting = asyncio.Event()
-        retry = asyncio.Event()
-        pulled = asyncio.Event()
-
-        async def wait_for_retry(_delay: float) -> None:
-            waiting.set()
-            await retry.wait()
-            retry.clear()
-
-        async def pull(client: UUID) -> None:
-            assert client == client_id
-            facade.backup(client, backup_set_id, iter(((root, BytesIO(b"r")),)), prune="")
-            pulled.set()
-
-        scheduler = Scheduler()
-        monkeypatch.setattr(scheduler, "_pull_jobs", lambda: (client_id,))
-        monkeypatch.setattr(scheduler, "_pull", pull)
-        monkeypatch.setattr(asyncio, "sleep", wait_for_retry)
-        with ExitStack() as operations, ExitStack() as last_operation:
-            for _ in range(limit - 1):
-                operations.enter_context(reserve_operation(kind))
-            last_operation.enter_context(reserve_operation(kind))
-            task = asyncio.create_task(scheduler.run())
-            try:
-                async with asyncio.timeout(2):
-                    await waiting.wait()
-                    assert not pulled.is_set()
-                    last_operation.close()
-                    retry.set()
-                    await pulled.wait()
-            finally:
-                task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
-
-    asyncio.run(check())
-    assert len(facade.list(client_id).backup_sets[0].snapshots) == 1
-
-
-def test_pull_retries_when_capacity_changes_during_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = Mock(spec=TrustedTime)
-    clock.now.return_value = datetime(2026, 1, 1, 2, tzinfo=UTC)
-    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
-    scheduler = Scheduler()
-    calls = 0
-
-    async def pull(_client: UUID) -> None:
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise ServerBusyError("Capacity was taken during dispatch")
-
-    async def retry_once(_delay: float) -> None:
-        if calls == 2:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: (UUID(int=1),))
-    monkeypatch.setattr(scheduler, "_pull", pull)
-    monkeypatch.setattr(asyncio, "sleep", retry_once)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(scheduler.run())
-    assert calls == 2
-
-
-def test_pull_continues_with_the_next_job_after_an_oversized_backup(monkeypatch: pytest.MonkeyPatch) -> None:
-    clock = Mock(spec=TrustedTime)
-    clock.now.return_value = datetime(2026, 1, 1, 2, tzinfo=UTC)
-    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
-    scheduler = Scheduler()
-    clients = (UUID(int=1), UUID(int=2))
-    started: list[UUID] = []
-
-    async def pull(client: UUID) -> None:
-        started.append(client)
-        if client == clients[0]:
-            raise MemoryLimitError("Operation exceeds the server memory budget")
-
-    async def stop_after_batch(_delay: float) -> None:
-        if len(started) == 2:
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(scheduler, "_pull_jobs", lambda: clients)
-    monkeypatch.setattr(scheduler, "_pull", pull)
-    monkeypatch.setattr(asyncio, "sleep", stop_after_batch)
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(scheduler.run())
-    assert started == list(clients)
-
-
-@pytest.mark.parametrize("exit_status", (0, 1))
-def test_scheduler_triggers_a_pull_once_for_all_registered_sets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, exit_status: int) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    clock = Mock(spec=TrustedTime)
-    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
-    client_id, key_id = UUID(int=1), UUID(int=4)
-    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
-    facade.init_repository(client_id, {UUID(int=2): key_id, UUID(int=3): key_id})
-    facade.init_repository(UUID(int=5), {UUID(int=2): key_id}, mode="push")
-    ssh = tmp_path / ".ssh"
-    ssh.mkdir()
-    identity = ssh / "8472backup-server"
-    identity.touch(mode=0o600)
-    scheduler = Scheduler(pull_storage_root=tmp_path)
-    process = Mock(spec=asyncio.subprocess.Process)
-    process.wait.return_value = exit_status
-    process.returncode = exit_status
-    caplog.set_level(logging.INFO, logger="p8472backup")
-
-    with (
-        patch("p8472backup.server.scheduler.scheduler.known_host_entries", return_value=[b"pinned"]) as pins,
-        patch.object(asyncio, "create_subprocess_exec", return_value=process) as run,
-    ):
-        asyncio.run(scheduler._run_pull_batch())
-        pins.assert_called_once_with(ssh / "known_hosts", str(client_id))
-        run.assert_awaited_once()
-        command = run.call_args.args
-        assert command[-3:] == ("--", str(client_id), "pull")
-        assert f"HostKeyAlias={client_id}" in command
-        assert "StrictHostKeyChecking=yes" in command
-        assert str(identity) in command
-        process.wait.assert_awaited_once()
-        facade.set_mode(client_id, "push")
-        asyncio.run(scheduler._pull(client_id))
-        assert run.await_count == 1
-
-    expected = f"Pull failed client_id={client_id} ssh_exit_status=1" if exit_status else f"Pull completed client_id={client_id}"
-    assert expected in caplog.messages
-
-
-def test_scheduled_pull_requires_the_clients_pinned_host_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(trusted_time, "server_clock", Mock(spec=TrustedTime), raising=False)
-    client_id = UUID(int=1)
-    ServerFacade(tmp_path, server_fqdn="backup.example.net").init_repository(client_id, {UUID(int=2): UUID(int=3)})
-    caplog.clear()
-
-    with patch.object(asyncio, "create_subprocess_exec") as run:
-        asyncio.run(Scheduler(pull_storage_root=tmp_path)._run_pull_batch())
-    run.assert_not_called()
-    assert caplog.messages == [f"Pull failed client_id={client_id} reason=ValueError detail='No pinned SSH host key for {client_id}'"]
-
-
-def test_scheduled_pull_warns_if_the_storage_root_is_unavailable(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    asyncio.run(Scheduler(pull_storage_root=tmp_path / "missing")._run_pull_batch())
-
-    assert caplog.messages == ["Pull could not list repositories reason=FileNotFoundError"]
-
-
 @pytest.fixture
 def maintenance_tick(monkeypatch: pytest.MonkeyPatch) -> Mock:
     clock = Mock(spec=TrustedTime)
-    clock.now.return_value = datetime(2026, 1, 1, 3, tzinfo=UTC)
+    clock.now.return_value = datetime(2026, 1, 1, 4, tzinfo=UTC)
     clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
 
-    async def stop_after_tick(delay: float) -> None:
-        if delay != DEFAULT_COMPACT_PAUSE_SECONDS:
-            raise asyncio.CancelledError
+    async def stop_after_tick(_delay: float) -> None:
+        raise asyncio.CancelledError
 
     monkeypatch.setattr("p8472backup.server.scheduler.scheduler.asyncio.sleep", stop_after_tick)
     return clock
 
 
-@pytest.mark.parametrize("compact_start", (time(2, 30), 0), ids=("fixed-time", "after-pull"))
-def test_scheduled_compaction_reclaims_a_pruned_pack(tmp_path: Path, caplog: pytest.LogCaptureFixture, maintenance_tick: Mock, compact_start: time | Literal[0]) -> None:
+def test_scheduled_compaction_reclaims_a_pruned_pack(tmp_path: Path, caplog: pytest.LogCaptureFixture, maintenance_tick: Mock) -> None:
     client_id, set_id, key_id = UUID(int=1), UUID(int=2), UUID(int=3)
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
     repo = facade.init_repository(client_id, {set_id: key_id})
@@ -384,12 +196,11 @@ def test_scheduled_compaction_reclaims_a_pruned_pack(tmp_path: Path, caplog: pyt
     caplog.set_level(logging.INFO, logger="p8472backup")
     caplog.clear()
 
-    scheduler = Scheduler(storage_root=tmp_path, compact_start=compact_start)
+    scheduler = Scheduler(storage_root=tmp_path)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(scheduler.run())
 
     assert caplog.messages == [
-        "Dispatching daily pull batch",
         "Dispatching scheduled repository maintenance",
         f"Compaction completed client_id={client_id} packs_reclaimed=1 threshold_percent=25",
     ]
@@ -430,7 +241,6 @@ def test_scheduled_compaction_continues_after_busy_and_damaged_repositories(tmp_
         asyncio.run(Scheduler(storage_root=tmp_path, compact_start=time(2, 30)).run())
 
     assert caplog.record_tuples == [
-        ("p8472backup", logging.INFO, "Dispatching daily pull batch"),
         ("p8472backup", logging.INFO, "Dispatching scheduled repository maintenance"),
         ("p8472backup", logging.WARNING, f"Repository discovery failed client_id={inaccessible.client_id} reason=PermissionError"),
         ("p8472backup", logging.WARNING, f"Operation maintenance failed client_id={locked.client_id} reason=BlockingIOError detail={os.strerror(errno.EAGAIN)!r}"),
@@ -455,7 +265,7 @@ def test_scheduled_compaction_has_no_work_without_a_storage_root(caplog: pytest.
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(Scheduler(compact_start=time(2, 30)).run())
 
-    assert caplog.messages == ["Dispatching daily pull batch"]
+    assert caplog.messages == []
 
 
 @pytest.mark.usefixtures("maintenance_tick")
@@ -494,7 +304,7 @@ def test_scheduled_compaction_stops_admitting_repositories_when_a_backup_arrives
             start_backup.set()
         backup.result(timeout=5)
 
-    assert caplog.messages == ["Dispatching daily pull batch", "Dispatching scheduled repository maintenance"]
+    assert caplog.messages == ["Dispatching scheduled repository maintenance"]
 
 
 @pytest.mark.usefixtures("maintenance_tick")

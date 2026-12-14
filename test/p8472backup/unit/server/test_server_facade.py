@@ -55,17 +55,15 @@ def test_repo_info_formats_pack_size(tmp_path: Path, byte_count: int, size: str)
 def test_init_repository_registers_sets_and_prepares_each_key_domain(tmp_path: Path) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
     backup_sets = {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID, _THIRD_SET: _OTHER_KEY_ID}
-    repository = service.init_repository(_CLIENT_ID, backup_sets, mode="push")
+    repository = service.init_repository(_CLIENT_ID, backup_sets)
     path = tmp_path / str(_CLIENT_ID)
 
-    assert repository.mode == "push"
     assert RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID) == repository
     assert repository.backup_sets.keys() == backup_sets.keys()
     assert not repository.snapshots
     assert json.loads((path / "repository.json").read_text()) == {
-        "version": 1,
+        "version": 2,
         "client_id": str(_CLIENT_ID),
-        "mode": "push",
         "deleted": False,
         "backup_sets": {str(set_id): {"key_id": str(key_id), "deleted": False} for set_id, key_id in backup_sets.items()},
     }
@@ -94,14 +92,13 @@ def test_init_repository_keeps_existing_repositories_and_scopes_paths_by_client(
     original_metadata = metadata_path.read_bytes()
 
     with pytest.raises(FileExistsError, match=r"^Backup repository already exists\.$"):
-        service.init_repository(_CLIENT_ID, {_SECOND_SET: _OTHER_KEY_ID}, mode="push")
+        service.init_repository(_CLIENT_ID, {_SECOND_SET: _OTHER_KEY_ID})
 
     other_client = UUID(int=7)
     service.init_repository(other_client, {_FIRST_SET: _OTHER_KEY_ID})
     second = RepositoryService.find_by_client_id(tmp_path, other_client)
     assert second.path == tmp_path / str(other_client)
     assert second.get_backup_set(_FIRST_SET).key_id == _OTHER_KEY_ID
-    assert first.mode == "pull"
     assert metadata_path.read_bytes() == original_metadata
 
 
@@ -141,7 +138,7 @@ def test_init_repository_does_not_publish_metadata_on_index_failure(tmp_path: Pa
 
 def test_add_backup_set_with_shared_and_new_key_domains(tmp_path: Path) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
-    service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID}, mode="push")
+    service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID})
     path = tmp_path / str(_CLIENT_ID)
     repository = RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)
     index_file = repository.index_directory / str(_KEY_ID)
@@ -165,7 +162,6 @@ def test_add_backup_set_with_shared_and_new_key_domains(tmp_path: Path) -> None:
     assert marker.read_bytes() == b"existing"
     assert (reopened.snapshots_root / str(_THIRD_SET)).is_dir()
     assert (reopened.packs_root / str(_OTHER_KEY_ID)).is_dir()
-    assert reopened.mode == "push"
     with RepositoryLock(path) as lock:
         assert LocationIndex.load_from(reopened.index_directory / str(_OTHER_KEY_ID), lock).get(bytes(32)) is None
     assert (path / "snapshot-registry.json").read_bytes() == registry
@@ -365,14 +361,14 @@ def test_invalid_trusted_time_blocks_snapshot_publication_and_deletion(tmp_path:
 @pytest.mark.parametrize(
     ("version", "backup_set", "error"),
     (
-        (2, {"key_id": str(_KEY_ID), "deleted": False}, "Unsupported repository metadata format"),
-        (1, str(_KEY_ID), "Invalid repository backup set metadata"),
+        (1, {"key_id": str(_KEY_ID), "deleted": False}, "Unsupported repository metadata format"),
+        (2, str(_KEY_ID), "Invalid repository backup set metadata"),
     ),
 )
 def test_repository_lookup_rejects_obsolete_metadata(tmp_path: Path, version: int, backup_set: str | dict[str, str | bool], error: str) -> None:
     path = tmp_path / str(_CLIENT_ID)
     path.mkdir()
-    metadata: dict[str, object] = {"version": version, "client_id": str(_CLIENT_ID), "mode": "pull", "deleted": False, "backup_sets": {str(_FIRST_SET): backup_set}}
+    metadata: dict[str, object] = {"version": version, "client_id": str(_CLIENT_ID), "deleted": False, "backup_sets": {str(_FIRST_SET): backup_set}}
     (path / "repository.json").write_text(json.dumps(metadata), encoding="utf-8")
 
     with pytest.raises(ValueError, match=error):
@@ -417,44 +413,8 @@ def test_remove_repository_retires_all_sets_before_snapshot_cleanup_and_can_retr
 
         with pytest.raises(ValueError, match="Repository is deleted"):
             service.add_backup_set(_CLIENT_ID, _THIRD_SET, _OTHER_KEY_ID)
-        with pytest.raises(ValueError, match="Repository is deleted"):
-            service.set_mode(_CLIENT_ID, "push")
         with admin.locked_repository(tmp_path, _CLIENT_ID) as (current, lock), pytest.raises(ValueError, match="Repository is deleted"):
             snapshots.create_snapshot(current, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
-
-
-def test_set_mode_persists_client_mode_under_repository_lock(tmp_path: Path) -> None:
-    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
-    repository = service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID})
-
-    service.set_mode(_CLIENT_ID, "push")
-    reopened = RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)
-    assert reopened.mode == "push"
-    assert reopened.backup_sets == repository.backup_sets
-
-    with patch.object(RepositoryService, "_write_metadata") as write_metadata:
-        service.set_mode(_CLIENT_ID, "push")
-    write_metadata.assert_not_called()
-
-    with RepositoryLock(repository.path), pytest.raises(BlockingIOError):
-        service.set_mode(_CLIENT_ID, "pull")
-    assert RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID).mode == "push"
-
-    service.set_mode(_CLIENT_ID, "pull")
-    assert RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID).mode == "pull"
-
-
-def test_set_mode_retries_sync_for_a_visible_replacement(tmp_path: Path) -> None:
-    service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
-    repository = service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID})
-    with patch("p8472backup.server.json_file.sync_directory", side_effect=OSError("Metadata directory sync failed")):
-        with pytest.raises(OSError, match="Metadata directory sync failed"):
-            service.set_mode(_CLIENT_ID, "push")
-
-    assert RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID).mode == "push"
-    with patch("p8472backup.server.repository_service.sync_directory") as sync:
-        service.set_mode(_CLIENT_ID, "push")
-    sync.assert_called_once_with(repository.path)
 
 
 def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) -> None:

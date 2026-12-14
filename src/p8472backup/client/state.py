@@ -7,7 +7,6 @@ import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from enum import StrEnum
 from fcntl import LOCK_EX, flock
 from ipaddress import ip_address
 from json import dumps, loads
@@ -24,13 +23,6 @@ from p8472backup.protocol.protected_key import ProtectedKey
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
 _STATE_DIRECTORY = Path("/var/lib/8472backup/state")
-
-
-class BackupMode(StrEnum):
-    """Define the supported client backup modes."""
-
-    PULL = "pull"
-    PUSH = "push"
 
 
 @dataclass(frozen=True)
@@ -53,12 +45,12 @@ class ClientState:
     default_key_id: UUID
     passphrase: str = field(repr=False)
     backup_sets: dict[str, UUID]
-    mode: BackupMode
     deleted_backup_sets: frozenset[str] = frozenset()
     repository_deleted: bool = False
     backup_set_hashes: dict[str, ObjectIdHash] = field(kw_only=True)
     backup_set_keys: dict[str, UUID] = field(default_factory=dict[str, UUID], kw_only=True)
     pending_backup_sets: dict[str, PendingBackupSet] = field(default_factory=dict[str, PendingBackupSet], kw_only=True)
+    ssh_preconfigured: bool = field(default=False, kw_only=True)
 
     def key_id_for_set(self, set_id: UUID) -> UUID:
         """Find the key domain of an archived set, including retired sets."""
@@ -73,10 +65,11 @@ class ClientState:
         lines = ["[server]"]
         if self.fqdn is not None:
             lines.append(f"fqdn = {_quote(self.fqdn)}")
+        lines.extend((f"ip = {_quote(self.ip)}", 'mode = "push"'))
+        if self.ssh_preconfigured:
+            lines.append("ssh_preconfigured = true")
         lines.extend(
             (
-                f"ip = {_quote(self.ip)}",
-                f'mode = "{self.mode}"',
                 "",
                 "[client]",
                 f'client_id = "{self.client_id}"',
@@ -108,7 +101,7 @@ class ClientState:
 
 @contextmanager
 def prepare_client_state(
-    server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, mode: BackupMode = BackupMode.PULL, client_id: UUID | None = None, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3
+    server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, client_id: UUID | None = None, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, ssh_preconfigured: bool = False
 ) -> Iterator[tuple[Path, ClientState]]:
     """Keep the pending state under lock until the caller finishes registration."""
     if passphrase == "":
@@ -150,9 +143,9 @@ def prepare_client_state(
                 uuid4(),
                 passphrase if passphrase is not None else token_urlsafe(48),
                 {name: uuid4() for name in backup_sets},
-                mode,
                 backup_set_hashes=dict.fromkeys(backup_sets, id_hash),
                 backup_set_keys={name: uuid4() for name in backup_sets[1:]},
+                ssh_preconfigured=ssh_preconfigured,
             )
             write_client_state(pending, state, directory_fd)
         else:
@@ -166,8 +159,8 @@ def prepare_client_state(
                 raise ValueError(f"Requested object ID hash {id_hash} does not match the pending state: {pending}")
             if passphrase is not None and passphrase != state.passphrase:
                 raise ValueError(f"Passphrase does not match the pending state: {pending}")
-            if state.mode != mode:
-                raise ValueError(f"Requested backup mode {mode} does not match the pending state ({state.mode}): {pending}")
+            if state.ssh_preconfigured != ssh_preconfigured:
+                raise ValueError(f"Requested SSH setup does not match the pending state: {pending}")
 
         yield path, state
         pending.rename(path)
@@ -312,10 +305,9 @@ def _read_state(path: Path) -> ClientState:
             repository_deleted = client.get("repository_deleted", False)
             if not isinstance(repository_deleted, bool):
                 raise ValueError
-            raw_mode = server.get("mode", client.get("mode"))
-            if not isinstance(raw_mode, str):
+            ssh_preconfigured = server.get("ssh_preconfigured", False)
+            if server["mode"] != "push" or not isinstance(ssh_preconfigured, bool):
                 raise ValueError
-            mode = BackupMode(raw_mode)
             key = client["default_key_id"]
             passphrase = data["key_domains"][key]["passphrase"]
             if not isinstance(passphrase, str) or not passphrase:
@@ -366,12 +358,12 @@ def _read_state(path: Path) -> ClientState:
                 default_key_id,
                 passphrase,
                 backup_sets,
-                mode,
                 frozenset(deleted_backup_sets),
                 repository_deleted,
                 backup_set_hashes=backup_set_hashes,
                 backup_set_keys=backup_set_keys,
                 pending_backup_sets=pending_backup_sets,
+                ssh_preconfigured=ssh_preconfigured,
             )
         except AttributeError, KeyError, RecursionError, TypeError, ValueError:
             raise ValueError(f"Invalid client state: {path}") from None

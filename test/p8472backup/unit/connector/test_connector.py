@@ -91,7 +91,7 @@ def test_connector_logs_ssh_peer_with_request(tmp_path: Path, caplog: pytest.Log
 
     asyncio.run(check())
     suffix = f" client_ip={logged_ip}" if logged_ip is not None else ""
-    assert caplog.messages == [f"Unix socket request protocol_version=1 action=VERSION request_id=42{suffix}"]
+    assert caplog.messages == [f"Unix socket request protocol_version={PROTOCOL_VERSION} action=VERSION request_id=42{suffix}"]
 
 
 def test_connector_rejects_malformed_ssh_connection(tmp_path: Path) -> None:

@@ -63,7 +63,6 @@ Requires:       python3dist(lz4)
 Requires:       openssh-clients
 Recommends:     fuse3
 Recommends:     python3dist(pyfuse3)
-Suggests:       openssh-server
 
 %description client
 Back up files to an 8472backup server using content-defined chunking,

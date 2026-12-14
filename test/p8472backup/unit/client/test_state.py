@@ -9,20 +9,31 @@ from uuid import UUID
 import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client import main, repository_operations, state
+from p8472backup.client import main, state
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import Action, InitSubAction
 
 
-@pytest.mark.parametrize("args", [("init", "backup.example.net"), ("set-mode", "pull"), ("add-set", "documents")])
+@pytest.mark.parametrize("args", [("init", "backup.example.net"), ("add-set", "documents")])
 def test_client_rejects_removed_dev_option(args: tuple[str, ...], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as failure:
         main.main([*args, "--dev"])
 
     assert failure.value.code == 2
     assert "unrecognized arguments: --dev" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    ((["init", "backup.example.net", "--push"], "unrecognized arguments: --push"), (["pull", "backup.example.net"], "invalid choice: 'pull'"), (["set-mode", "pull"], "invalid choice: 'set-mode'")),
+)
+def test_client_only_exposes_push_registration(args: list[str], error: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as failure:
+        main.main(args)
+    assert failure.value.code == 2
+    assert error in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -66,8 +77,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
         error.assert_called_once_with("%s failed: %s", "Init", f"Client state already exists: {path}")
 
     saved = tomllib.loads(original.decode())
-    assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42", "mode": "pull"}
-    assert "mode" not in saved["client"]
+    assert saved["server"] == {"fqdn": "backup.example.net", "ip": "192.0.2.42", "mode": "push"}
     assert S_IMODE(path.parent.stat().st_mode) == 0o700
     assert S_IMODE(path.stat().st_mode) == 0o600
     key = saved["client"]["default_key_id"]
@@ -94,7 +104,6 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     with (
         patch.object(Log, "configure"),
         patch.object(ClientConnection, "exchange") as exchange,
-        patch.object(repository_operations, "local_host_public_key", return_value=b"ssh-ed25519 key"),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
     ):
         main.main(["init", "backup.example.net", "--skip-ssh", "--unattended"])
@@ -110,6 +119,7 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     assert not (config_directory / "client.toml").exists()
     saved = tomllib.loads((state_directory / "backup.example.net.toml").read_text(encoding="utf-8"))
     assert saved["client"]["client_id"] == client_id
+    assert saved["server"]["ssh_preconfigured"] is True
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
     assert capsys.readouterr().out == ""
 
@@ -120,21 +130,8 @@ def test_state_uses_ip_and_generates_passphrase(client_home: Path) -> None:
 
     assert path == client_home / "8472backup" / "state" / "192.0.2.42.toml"
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
-    assert saved["server"] == {"ip": "192.0.2.42", "mode": "pull"}
+    assert saved["server"] == {"ip": "192.0.2.42", "mode": "push"}
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
-
-
-def test_set_mode_reports_matching_mode_without_a_request(client_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
-        pass
-    original = path.read_bytes()
-
-    with patch.object(Log, "configure"), patch.object(RepositoryOperations, "_set_server_mode") as request:
-        main.main(["set-mode", "pull"])
-
-    request.assert_not_called()
-    assert capsys.readouterr().out == "Backup mode for backup.example.net is already pull.\n"
-    assert path.read_bytes() == original
 
 
 def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:
@@ -153,14 +150,6 @@ def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:
         pytest.fail("A shared IP must not select a server")
     with pytest.raises(ValueError, match="No client state for server"), state.locked_client_state("absent.example.net"):
         pytest.fail("An unregistered server must not select a state")
-
-
-def test_set_mode_requires_a_stored_mode(client_home: Path) -> None:
-    with state.prepare_client_state("backup.example.net", ("firstset",)) as (path, _):
-        pass
-    path.write_text(path.read_text(encoding="utf-8").replace('mode = "pull"\n', ""), encoding="utf-8")
-    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
-        pytest.fail("A mode change requires a known starting mode")
 
 
 @pytest.mark.parametrize(("initial", "retry"), [("backup.example.net", "192.0.2.42"), ("192.0.2.42", "backup.example.net")])
@@ -189,7 +178,7 @@ def test_state_reports_conflicts_without_overwriting(pending_state: Path) -> Non
         pytest.fail("Invalid state was accepted")
     with pytest.raises(ValueError, match="Configured client ID does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "original", client_id=UUID(int=1)):
         pytest.fail("A different client ID was accepted")
-    with pytest.raises(ValueError, match="Requested backup mode push does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), mode=state.BackupMode.PUSH):
+    with pytest.raises(ValueError, match="Requested SSH setup does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), ssh_preconfigured=True):
         pytest.fail("Invalid state was accepted")
     with pytest.raises(ValueError, match="Requested object ID hash sha256 does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), id_hash=ObjectIdHash.SHA256):
         pytest.fail("A different hash was accepted")
@@ -239,10 +228,10 @@ def test_production_state_rejects_wrong_root_permissions(client_home: Path, monk
     assert not directory.exists()
 
 
-@pytest.mark.parametrize("invalid", ['"backup"', "true"])
-def test_state_does_not_replace_invalid_mode(pending_state: Path, invalid: str) -> None:
+@pytest.mark.parametrize("invalid", ['"prepared"', "1"])
+def test_state_does_not_replace_invalid_ssh_preconfigured(pending_state: Path, invalid: str) -> None:
     path = pending_state
-    original = path.read_text(encoding="utf-8").replace('mode = "pull"', f"mode = {invalid}")
+    original = path.read_text(encoding="utf-8").replace("[server]", f"[server]\nssh_preconfigured = {invalid}")
     path.write_text(original, encoding="utf-8")
 
     with pytest.raises(ValueError, match="Invalid client state"), state.prepare_client_state("backup.example.net", ("firstset",)):

@@ -25,7 +25,7 @@ from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
-from p8472backup.client.state import BackupMode, ClientState, locked_client_state
+from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.error import InconsistentStateError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
@@ -271,22 +271,10 @@ class BackupOperations:
         with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
-            if state.mode != BackupMode.PUSH:
-                raise ValueError("The repository is not in push mode")
         if name is not None:
             return await BackupOperations._backup_set(name, state, server=server)
         await BackupOperations._backup_sets(state, server=server)
         return None
-
-    @staticmethod
-    async def pull(server: str) -> None:
-        """Run the active sets of one pull registration, returning failure if any set fails."""
-        with locked_client_state(server) as (_, state, _):
-            if state.repository_deleted:
-                raise ValueError("The repository is marked as deleted")
-            if state.mode != BackupMode.PULL:
-                raise ValueError("The repository is not in pull mode")
-        await BackupOperations._backup_sets(state, server=server)
 
     @staticmethod
     async def _backup_sets(state: ClientState, *, server: str | None) -> None:
@@ -299,7 +287,7 @@ class BackupOperations:
             try:
                 await BackupOperations._backup_set(name, state, server=server)
             except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError, SystemExit) as error:
-                Log.error("%s backup failed server=%s set=%s reason=%s", state.mode.value.capitalize(), server or state.fqdn or state.ip, name, str(error) or type(error).__name__)
+                Log.error("Push backup failed server=%s set=%s reason=%s", server or state.fqdn or state.ip, name, str(error) or type(error).__name__)
                 failed = True
         if failed:
             raise SystemExit(1)

@@ -7,7 +7,7 @@ _8472backup()
     local command="${words[1]-}" options='-h --help' start=2
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
-            version init set-mode add-set list-state repo-info
+            version init add-set list-state repo-info
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -20,7 +20,7 @@ _8472backup()
             start=1
             ;;
         init)
-            options+=' --sets --path --hash --push --passphrase --skip-ssh --unattended'
+            options+=' --sets --path --hash --passphrase --skip-ssh --unattended'
             ;;
         add-set)
             options+=' --server --hash --key-domain --new-key-domain'
@@ -44,7 +44,7 @@ _8472backup()
         mount)
             options+=' --server --set --snapshot --foreground'
             ;;
-        version|set-mode|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
+        version|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
             options+=' --server'
             ;;
         *) return ;;
@@ -77,7 +77,6 @@ _8472backup()
                 mapfile -t COMPREPLY < <(compgen -W "$options" -- "$cur")
             elif ((positional == 0)); then
                 case "$command" in
-                    set-mode) mapfile -t COMPREPLY < <(compgen -W 'push pull' -- "$cur") ;;
                     mount) _filedir -d ;;
                 esac
             fi

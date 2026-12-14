@@ -2,8 +2,6 @@
 
 import argparse
 import asyncio
-import sys
-from os import getenv
 from pathlib import Path
 from typing import cast
 from uuid import UUID
@@ -16,7 +14,7 @@ from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import list_snapshot_paths, recover, restore
 from p8472backup.client.snapshot_diff import snapshot_diff
-from p8472backup.client.state import BackupMode, locked_client_state
+from p8472backup.client.state import locked_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_VERSION_BYTES, Action
@@ -46,12 +44,9 @@ def main(argv: list[str] | None = None) -> None:
     init_sets.add_argument("--sets", action="append", metavar="NAMES", help="Select backup sets by name, separated by commas")
     init_sets.add_argument("--path", metavar="PATH", help="Create and register one backup set for this path")
     init.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), default=ObjectIdHash.BLAKE3, help="Object ID hash for the new sets (default: blake3)")
-    init.add_argument("--push", dest="mode", action="store_const", const=BackupMode.PUSH, default=BackupMode.PULL, help="Register in push mode (default: pull)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
     init.add_argument("--unattended", action="store_true", help="Initialize without interactive prompts")
-    set_mode = commands.add_parser("set-mode", parents=[server_options], help="Change the backup mode for a registered server")
-    set_mode.add_argument("mode", type=BackupMode, choices=tuple(BackupMode))
     add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
     add_set.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), help="Object ID hash for the new set (default: blake3)")
@@ -100,21 +95,15 @@ def main(argv: list[str] | None = None) -> None:
     mount.add_argument("--set", dest="set_name", metavar="NAME", help="Show the snapshots of this backup set at the mountpoint")
     mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
     mount.add_argument("--foreground", action="store_true", help="Keep the mount process attached to the terminal")
-    arguments = sys.argv[1:] if argv is None else argv
-    if arguments[:1] == ["pull"]:
-        pull = argparse.ArgumentParser(prog="8472backup pull", add_help=False)
-        pull.add_argument("server")
-        args = pull.parse_args(arguments[1:], namespace=argparse.Namespace(command="pull"))
-    else:
-        args = parser.parse_args(arguments)
-        if args.show_set_config is not None:
-            if args.command is not None:
-                parser.error("--show-set-config cannot be combined with a command")
-            args.command = "show-set-config"
-        elif args.config_server is not None:
-            parser.error("--server before a command requires --show-set-config")
-        elif args.command is None:
-            parser.error("the following arguments are required: command")
+    args = parser.parse_args(argv)
+    if args.show_set_config is not None:
+        if args.command is not None:
+            parser.error("--show-set-config cannot be combined with a command")
+        args.command = "show-set-config"
+    elif args.config_server is not None:
+        parser.error("--server before a command requires --show-set-config")
+    elif args.command is None:
+        parser.error("the following arguments are required: command")
 
     try:
         Log.configure(stdout_reserved=True)
@@ -128,13 +117,10 @@ def main(argv: list[str] | None = None) -> None:
                     selected_sets=args.sets,
                     path=args.path,
                     passphrase=args.passphrase,
-                    mode=args.mode,
                     skip_ssh=args.skip_ssh,
                     unattended=args.unattended,
                     id_hash=args.hash,
                 )
-            case "set-mode":
-                operations.set_mode(args.mode, server=args.server)
             case "add-set":
                 operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
             case "list-state":
@@ -149,10 +135,6 @@ def main(argv: list[str] | None = None) -> None:
                 operations.remove_snapshot(args.snapshot, server=args.server)
             case "backup":
                 asyncio.run(BackupOperations.push(args.name, server=args.server))
-            case "pull":
-                if getenv("SSH_ORIGINAL_COMMAND") != "pull" or len((getenv("SSH_CONNECTION") or "").split()) != 4:
-                    raise ValueError("Pull requires the restricted SSH command")
-                asyncio.run(BackupOperations.pull(args.server))
             case "list":
                 BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
             case "list-paths":

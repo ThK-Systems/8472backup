@@ -6,7 +6,6 @@ from socket import getfqdn
 
 from p8472backup import __version__
 from p8472backup.common.log import Log
-from p8472backup.common.ssh_keys import SERVER_SSH_IDENTITY, ensure_ssh_key_pair
 from p8472backup.server import admission, memory, metadata_recovery, trusted_time
 from p8472backup.server.config import ServerConfig
 from p8472backup.server.scheduler.scheduler import Scheduler
@@ -62,7 +61,6 @@ async def _run_server() -> None:
         try:
             server_fqdn = getfqdn()
             storage_root = config.storage_root
-            _, pull_key = await asyncio.to_thread(ensure_ssh_key_pair, SERVER_SSH_IDENTITY, comment=f"{SERVER_SSH_IDENTITY}@{server_fqdn}")
             facade = None
             if storage_root is not None:
                 facade = ServerFacade(
@@ -73,15 +71,11 @@ async def _run_server() -> None:
                     target_pack_size_bytes=config.target_pack_size_bytes,
                 )
 
-            async with open_unix_socket(socket_path, facade=facade, pull_key=pull_key):
+            async with open_unix_socket(socket_path, facade=facade):
                 Log.info("Server started version=%s socket=%s", VERSION, socket_path)
                 scheduler = Scheduler(
-                    pull_storage_root=storage_root,
-                    pull_start=config.pull_start,
-                    pull_pause_seconds=config.pull_pause_seconds,
                     storage_root=storage_root,
-                    compact_start=config.compact_start or 0,
-                    compact_pause_seconds=config.compact_pause_seconds,
+                    compact_start=config.compact_start,
                     compact_threshold_percent=config.compact_threshold_percent,
                     protection_duration=config.minimum_protection,
                     target_pack_size_bytes=config.target_pack_size_bytes,

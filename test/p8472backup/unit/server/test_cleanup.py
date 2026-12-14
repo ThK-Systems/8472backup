@@ -15,7 +15,7 @@ from p8472backup.common.error import InconsistentStateError
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.json_file import sync_directory
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.server.repository import BackupMode, Repository
+from p8472backup.server.repository import Repository
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotService
@@ -76,10 +76,9 @@ def _interrupt_backup(repository: Repository, operation: str, destination: Path,
         process.close()
 
 
-@pytest.mark.parametrize("mode", ("pull", "push"))
-def test_cleanup_on_a_new_repository_is_a_noop(tmp_path: Path, mode: BackupMode) -> None:
+def test_cleanup_on_a_new_repository_is_a_noop(tmp_path: Path) -> None:
     facade = ServerFacade(tmp_path, server_fqdn=_FQDN)
-    facade.init_repository(_CLIENT_ID, {_SET_ID: _KEY_ID}, mode=mode)
+    facade.init_repository(_CLIENT_ID, {_SET_ID: _KEY_ID})
 
     assert facade.cleanup(_CLIENT_ID, _SET_ID) == 0
 

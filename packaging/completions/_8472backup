@@ -6,7 +6,6 @@ local -a subcommands completion_options
 subcommands=(
     'version:Show the server version'
     'init:Initialize a backup repository'
-    'set-mode:Change the backup mode'
     'add-set:Register a backup set'
     'list-state:Show local registration state'
     'repo-info:Show repository information'
@@ -49,15 +48,11 @@ case "$state" in
                     '(--path)*--sets=[Select backup sets by name]:backup sets:'
                     '(--sets)--path=[Create a backup set for this path]:source path:_files'
                     '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
-                    '--push[Register in push mode]'
                     '--passphrase=[Set the shared backup passphrase]:passphrase:'
                     '--skip-ssh[Use prepared SSH settings]'
                     '--unattended[Initialize without interactive prompts]'
                     '1:server:_nothing'
                 )
-                ;;
-            set-mode)
-                completion_options+=('1:backup mode:(push pull)')
                 ;;
             add-set)
                 completion_options+=(

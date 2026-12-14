@@ -12,20 +12,18 @@ from subprocess import DEVNULL, CompletedProcess, TimeoutExpired, run
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from p8472backup.common.error import InconsistentStateError
-from p8472backup.common.log import Log
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
 CLIENT_SSH_IDENTITY = "8472backup-client"
-SERVER_SSH_IDENTITY = "8472backup-server"
 
 
-def ssh_command(host_alias: str, ip: str | None = None, *, ssh_config: Path | None = None) -> list[str]:
+def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None) -> list[str]:
     """Build the common OpenSSH options for a restricted connection."""
     if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
         raise ValueError("Invalid SSH host key alias")
-    command = ["ssh"]
+    command = ["ssh", "-l", "backup"]
     if ssh_config is not None:
         command.extend(("-F", str(ssh_config)))
     command.extend(
@@ -47,9 +45,22 @@ def ssh_command(host_alias: str, ip: str | None = None, *, ssh_config: Path | No
             "ConnectTimeout=10",
         )
     )
-    if ip is not None:
-        command.extend(("-o", f"HostName={ip}"))
-    command.extend(("-o", f"HostKeyAlias={host_alias}"))
+    command.extend(("-o", f"HostName={ip}", "-o", f"HostKeyAlias={host_alias}"))
+    if pinned_hosts is not None:
+        command.extend(
+            (
+                "-o",
+                f'UserKnownHostsFile="{pinned_hosts}"',
+                "-o",
+                "GlobalKnownHostsFile=none",
+                "-o",
+                "KnownHostsCommand=none",
+                "-o",
+                "VerifyHostKeyDNS=no",
+                "-o",
+                "CheckHostIP=no",
+            )
+        )
     return command
 
 
@@ -132,8 +143,6 @@ def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = "ed25519") -
                 raise InconsistentStateError(f"SSH public key does not match the private key: {public}")
         if saved != entry + b"\n":
             write_ssh_file(public, entry + b"\n", directory_fd, mode=mode, replace_existing=saved is not None)
-        if created and name == SERVER_SSH_IDENTITY:
-            Log.info("Server SSH key pair created private_key=%s public_key=%s comment=%s", private, public, comment)
         return private, entry
     finally:
         os.close(directory_fd)

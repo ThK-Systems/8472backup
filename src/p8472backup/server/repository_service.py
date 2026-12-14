@@ -12,21 +12,20 @@ from uuid import UUID
 
 from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
-from p8472backup.common.ssh_keys import known_host_entries, normalize_public_key, pin_known_host, ssh_directory
 from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.metadata_recovery import MetadataRecovery
-from p8472backup.server.repository import BackupMode, BackupSet, Repository
+from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SNAPSHOT_REGISTRY_VERSION, SnapshotService
 from p8472backup.storage.file.index import LocationIndex
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
 _METADATA_NAME = "repository.json"
-_METADATA_VERSION = 1
+_METADATA_VERSION = 2
 _INTERRUPTED_BACKUP_SET_REGISTRATION = "A previous registration may have been interrupted."
 _DELETION_PREFIX = ".deleting-"
 
@@ -54,19 +53,6 @@ class RepositoryService:
                 except OSError as error:
                     Log.warning("Repository discovery failed client_id=%s reason=%s", client_id, type(error).__name__)
         return tuple(sorted(client_ids))
-
-    def list_pull_jobs(self, storage_root: Path) -> tuple[tuple[UUID, UUID], ...]:
-        """List client and backup-set IDs eligible for scheduled pull."""
-        jobs: list[tuple[UUID, UUID]] = []
-        for client_id in self.list_client_ids(storage_root):
-            try:
-                with self.locked_repository(storage_root, client_id, operation="pull_discovery") as (repository, _):
-                    if repository.mode == "pull" and not repository.deleted:
-                        jobs.extend((client_id, backup_set.backup_set_id) for backup_set in repository.backup_sets.values() if not backup_set.deleted)
-            except OSError, ValueError, InconsistentStateError, MemoryLimitError:
-                # The repository context logs the failure once.
-                continue
-        return tuple(jobs)
 
     @classmethod
     def find_by_client_id(cls, storage_root: Path, client_id: UUID) -> Repository:
@@ -119,17 +105,11 @@ class RepositoryService:
         client_id: UUID,
         backup_sets: Iterable[tuple[object, object]],
         *,
-        mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
-        client_host_key: bytes | None = None,
         protected_keys: Mapping[UUID, ProtectedKey] | None = None,
         resume: bool = False,
     ) -> Repository:
         """Create the repository, or confirm an identical registration on retry."""
-        if client_host_key is not None:
-            if mode != "pull":
-                raise ValueError("A client SSH host key requires pull mode")
-            client_host_key = normalize_public_key(client_host_key)
         names = backup_set_names or {}
         sets: dict[UUID, BackupSet] = {}
         for set_id, key_id in backup_sets:
@@ -145,7 +125,7 @@ class RepositoryService:
         if protected_keys is not None and set(protected_keys) != {backup_set.key_id for backup_set in sets.values()}:
             raise ValueError("Protected keys must match the registered key domains")
         keys = protected_keys or {}
-        repository = Repository(path, client_id, sets, mode=mode)
+        repository = Repository(path, client_id, sets)
         detached = path.with_name(f"{_DELETION_PREFIX}{client_id}")
         with reserve_operation():
             if os.path.lexists(detached):
@@ -160,15 +140,13 @@ class RepositoryService:
                 except FileNotFoundError as missing_metadata:
                     self._raise_missing_repository_metadata(missing_metadata)
                 if resume:
-                    return self._confirm_registration(repository, client_host_key, keys.keys())
+                    return self._confirm_registration(repository, keys.keys())
                 raise FileExistsError("Backup repository already exists.") from error
             # Maintenance may have detached the previous repository just before mkdir.
             if os.path.lexists(detached):
                 path.rmdir()
                 raise FileExistsError("Backup repository is awaiting final deletion.")
             with RepositoryLock(repository.path) as lock:
-                if client_host_key is not None:
-                    self._pin_client_host_key(repository, lock, client_host_key)
                 directories = (repository.data_directory, repository.index_directory, repository.packs_root, repository.snapshots_root)
                 for directory in directories:
                     lock.require_held_for(directory).mkdir(mode=0o700)
@@ -186,19 +164,15 @@ class RepositoryService:
                 protected_key_files = (repository.protected_key_file(key_id) for key_id in keys)
                 MetadataRecovery.initialize(repository.path, client_id, lock, register, protected_key_files=protected_key_files)
                 self._write_metadata(repository, lock)
-        Log.info("Repository initialized client_id=%s mode=%s backup_sets=%d protected_keys=%d", client_id, mode, len(sets), len(keys))
+        Log.info("Repository initialized client_id=%s backup_sets=%d protected_keys=%d", client_id, len(sets), len(keys))
         return repository
 
-    def _confirm_registration(self, expected: Repository, client_host_key: bytes | None, key_ids: Collection[UUID]) -> Repository:
+    def _confirm_registration(self, expected: Repository, key_ids: Collection[UUID]) -> Repository:
         """Confirm a registration without replacing any published keys."""
         with RepositoryLock(expected.path) as lock:
             current = self._read_metadata(expected.path, lock, client_id=expected.client_id)
-            if current.deleted or current.mode != expected.mode or current.backup_sets != expected.backup_sets:
+            if current.deleted or current.backup_sets != expected.backup_sets:
                 raise FileExistsError("Backup repository already exists.")
-            if client_host_key is not None:
-                entries = known_host_entries(ssh_directory() / "known_hosts", str(current.client_id))
-                if not entries or any(entry.lstrip().startswith(b"@") or b" ".join(entry.split()[1:3]) != client_host_key for entry in entries):
-                    raise InconsistentStateError(f"SSH host key for {current.client_id} differs from the pinned key")
             for key_id in key_ids:
                 self.read_protected_key(current, key_id, lock)
             # Metadata may already be visible after an interrupted directory sync.
@@ -217,13 +191,6 @@ class RepositoryService:
             raise FileNotFoundError(f"Protected key for key domain {key_id} is missing") from None
         except ValueError, RecursionError:
             raise InconsistentStateError(f"Invalid protected key for key domain {key_id}") from None
-
-    @staticmethod
-    def _pin_client_host_key(repository: Repository, lock: RepositoryLock, key: bytes) -> None:
-        lock.require_held_for(repository.path / _METADATA_NAME)
-        alias = str(repository.client_id)
-        pin_known_host(ssh_directory() / "known_hosts", (alias,), key)
-        Log.info("Client SSH host key pinned client_id=%s", repository.client_id)
 
     def add_backup_set(self, repository: Repository, backup_set_id: object, key_id: object, lock: RepositoryLock, *, name: str | None = None, resume: bool = False, protected_key: ProtectedKey | None = None) -> UUID:
         """Register a set or confirm a matching named registration under the held lock."""
@@ -468,24 +435,6 @@ class RepositoryService:
                 with LocationIndex() as index:
                     index.save_to(path, lock)
 
-    def set_mode(self, repository: Repository, mode: BackupMode, lock: RepositoryLock, *, client_host_key: bytes | None = None) -> None:
-        """Persist the mode using the repository and lock from locked_repository()."""
-        metadata_path = lock.require_held_for(repository.path / _METADATA_NAME)
-        if repository.deleted:
-            raise ValueError(f"Repository is deleted: {repository.client_id}")
-        if not Repository.is_backup_mode(mode):
-            raise ValueError(f"Unsupported backup mode: {mode!r}")
-        if client_host_key is not None:
-            if mode != "pull":
-                raise ValueError("A client SSH host key requires pull mode")
-            self._pin_client_host_key(repository, lock, normalize_public_key(client_host_key))
-        if repository.mode == mode:
-            # A prior replacement can be visible after a failed directory sync.
-            sync_directory(metadata_path.parent)
-        else:
-            self._write_metadata(replace(repository, mode=mode), lock)
-            Log.info("Backup mode changed client_id=%s mode=%s", repository.client_id, mode)
-
     def _read_metadata(self, path: Path, lock: RepositoryLock, *, client_id: UUID) -> Repository:
         """Load the verified repository metadata under its lock."""
         try:
@@ -499,14 +448,11 @@ class RepositoryService:
             raise ValueError("Unsupported repository metadata format")
 
         stored_id = metadata.get("client_id")
-        mode = metadata.get("mode")
         backup_sets = metadata.get("backup_sets")
         if not isinstance(stored_id, str) or not is_json_object(backup_sets):
             raise ValueError("Invalid repository metadata")
         if UUID(stored_id) != client_id:
             raise ValueError("Repository client ID does not match")
-        if not Repository.is_backup_mode(mode):
-            raise ValueError(f"Unsupported backup mode: {mode!r}")
 
         repository_deleted = metadata.get("deleted")
         if not isinstance(repository_deleted, bool):
@@ -526,7 +472,7 @@ class RepositoryService:
             sets[backup_set_id] = BackupSet(backup_set_id, UUID(key_id), deleted=deleted, name=name)
         if repository_deleted and any(not backup_set.deleted for backup_set in sets.values()):
             raise InconsistentStateError("Deleted repository contains active backup sets.")
-        return Repository(path, client_id, sets, mode=mode, deleted=repository_deleted)
+        return Repository(path, client_id, sets, deleted=repository_deleted)
 
     def _write_metadata(self, repository: Repository, lock: RepositoryLock) -> None:
         sets: dict[str, dict[str, str | bool]] = {}
@@ -535,4 +481,4 @@ class RepositoryService:
             if backup_set.name is not None:
                 entry["name"] = backup_set.name
             sets[str(backup_set.backup_set_id)] = entry
-        write_json(repository.path / _METADATA_NAME, lock, {"version": _METADATA_VERSION, "client_id": str(repository.client_id), "mode": repository.mode, "deleted": repository.deleted, "backup_sets": sets})
+        write_json(repository.path / _METADATA_NAME, lock, {"version": _METADATA_VERSION, "client_id": str(repository.client_id), "deleted": repository.deleted, "backup_sets": sets})

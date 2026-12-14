@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from p8472backup.common.config import config_directories
 from p8472backup.server.admission import DEFAULT_MAX_BACKUP_JOBS, DEFAULT_MAX_REPOSITORY_OPERATIONS
 from p8472backup.server.memory import DEFAULT_MEMORY_BUDGET
-from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_PAUSE_SECONDS, DEFAULT_PULL_PAUSE_SECONDS, DEFAULT_PULL_START
+from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_START
 from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, DEFAULT_PROTECTION_DURATION
 from p8472backup.server.trusted_time import DEFAULT_REFRESH_INTERVAL, DEFAULT_SOURCES
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
@@ -22,8 +22,7 @@ _OPTIONS = {
     "socket": {"socket_path"},
     "protection": {"minimum_protection"},
     "limits": {"memory_budget_mib", "max_repository_operations", "max_backup_jobs"},
-    "pull": {"start_time", "pause_between_clients"},
-    "maintenance": {"start_time", "after_pull_delay", "compact_threshold_percent"},
+    "maintenance": {"start_time", "compact_threshold_percent"},
     "trusted_time": {"sources", "refresh_interval"},
 }
 _SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -42,10 +41,7 @@ class ServerConfig:
     memory_budget_mib: int = DEFAULT_MEMORY_BUDGET // _MIB
     max_repository_operations: int = DEFAULT_MAX_REPOSITORY_OPERATIONS
     max_backup_jobs: int = DEFAULT_MAX_BACKUP_JOBS
-    pull_start: time = DEFAULT_PULL_START
-    pull_pause_seconds: float = DEFAULT_PULL_PAUSE_SECONDS
-    compact_start: time | None = None
-    compact_pause_seconds: float = DEFAULT_COMPACT_PAUSE_SECONDS
+    compact_start: time = DEFAULT_COMPACT_START
     compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT
     time_sources: tuple[str, ...] = DEFAULT_SOURCES
     time_refresh_seconds: float = DEFAULT_REFRESH_INTERVAL
@@ -118,8 +114,6 @@ class ServerConfig:
             except (ValueError, ZoneInfoNotFoundError) as error:
                 raise ValueError(f"{key} has an unknown time zone: {zone}") from error
 
-        if "maintenance.start_time" in values and "maintenance.after_pull_delay" in values:
-            raise ValueError("Set either maintenance.start_time or maintenance.after_pull_delay")
         time_sources: tuple[str, ...] = DEFAULT_SOURCES
         if "trusted_time.sources" in values:
             sources = values["trusted_time.sources"]
@@ -139,10 +133,7 @@ class ServerConfig:
             memory_budget_mib=integer("limits.memory_budget_mib", DEFAULT_MEMORY_BUDGET // _MIB),
             max_repository_operations=integer("limits.max_repository_operations", DEFAULT_MAX_REPOSITORY_OPERATIONS),
             max_backup_jobs=integer("limits.max_backup_jobs", DEFAULT_MAX_BACKUP_JOBS),
-            pull_start=start_time("pull.start_time") or DEFAULT_PULL_START,
-            pull_pause_seconds=duration("pull.pause_between_clients", timedelta(seconds=DEFAULT_PULL_PAUSE_SECONDS)).total_seconds(),
-            compact_start=start_time("maintenance.start_time"),
-            compact_pause_seconds=duration("maintenance.after_pull_delay", timedelta(seconds=DEFAULT_COMPACT_PAUSE_SECONDS)).total_seconds(),
+            compact_start=start_time("maintenance.start_time") or DEFAULT_COMPACT_START,
             compact_threshold_percent=integer("maintenance.compact_threshold_percent", DEFAULT_COMPACT_THRESHOLD_PERCENT, minimum=0, maximum=100),
             time_sources=time_sources,
             time_refresh_seconds=refresh_seconds,

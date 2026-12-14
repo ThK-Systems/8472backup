@@ -25,7 +25,7 @@ from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.chunker import iter_chunks
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
-from p8472backup.client.state import BackupMode, ClientState
+from p8472backup.client.state import ClientState
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
@@ -52,7 +52,7 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
         )
 
     snapshot_id = uuid4()
-    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH, backup_set_hashes={"myset": ObjectIdHash.BLAKE3})
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, backup_set_hashes={"myset": ObjectIdHash.BLAKE3}, ssh_preconfigured=True)
 
     async def upload(*args: object, **kwargs: object) -> UUID:
         with trace.open("a", encoding="utf-8") as log:
@@ -93,18 +93,15 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
     ("invalid", "message"),
     (
         ("repo-deleted", "repository is marked as deleted"),
-        ("pull", "repository is not in push mode"),
         ("set-deleted", "Unknown active backup set"),
         ("no-config", "No client configuration directory"),
         ("no-set-file", "No configuration for backup set"),
     ),
 )
 def test_push_rejects_unavailable_configurations_before_opening_ssh(tmp_path: Path, invalid: str, message: str) -> None:
-    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, BackupMode.PUSH, backup_set_hashes={"myset": ObjectIdHash.BLAKE3})
+    state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, backup_set_hashes={"myset": ObjectIdHash.BLAKE3}, ssh_preconfigured=True)
     if invalid == "repo-deleted":
         state = replace(state, repository_deleted=True)
-    elif invalid == "pull":
-        state = replace(state, mode=BackupMode.PULL)
     elif invalid == "set-deleted":
         state = replace(state, deleted_backup_sets=frozenset({"myset"}))
     with (
@@ -186,7 +183,7 @@ def test_restores_encrypted_tree_from_packs_and_consumes_the_reused_root(tmp_pat
     storage.mkdir()
     facade = ServerFacade(storage, server_fqdn=server)
     protected = protect_key(encryption_key, passphrase, client_id=client_id, key_id=key_id)
-    facade.init_repository(client_id, {set_id: key_id}, protected_keys={key_id: protected}, mode="push")
+    facade.init_repository(client_id, {set_id: key_id}, protected_keys={key_id: protected})
 
     source = tmp_path / "source"
     nested = source / "nested"

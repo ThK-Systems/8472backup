@@ -575,16 +575,13 @@ def test_server_starts_refresh_task_after_synchronization(tmp_path: Path, monkey
         main.main()
     assert failure.value.code == 1
     message = f"Server started version={main.VERSION} socket={socket_path}"
-    identity = tmp_path / ".ssh" / "8472backup-server"
-    creation = f"Server SSH key pair created private_key={identity} public_key={identity.with_suffix('.pub')} comment=8472backup-server@{socket.getfqdn()}"
     assert caplog.record_tuples == [
         ("p8472backup", logging.INFO, "Starting server"),
-        ("p8472backup", logging.INFO, creation),
         ("p8472backup", logging.INFO, message),
         ("p8472backup", logging.ERROR, "Server stopped: Trusted time refresh failed"),
     ]
     clock.run.assert_awaited_once_with()
     clock.close.assert_called_once_with()
-    assert (tmp_path / ".ssh" / "8472backup-server.pub").is_file()
+    assert not (tmp_path / ".ssh").exists()
     assert not socket_path.exists()
     assert not hasattr(trusted_time, "server_clock")

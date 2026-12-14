@@ -20,11 +20,9 @@ ID identifies its backup history independently of its hostname or network
 address. You can register a client with more than one server, for example to
 keep one copy nearby and another off-site.
 
-In **pull mode**, the server starts a backup on the client according to its
-schedule. In **push mode**, the client starts the backup and connects to the
-server. Both modes use SSH. The server applies the same snapshot protection
-and retention rules in either mode.
-Pull is the default when registering a client with a server.
+In **push mode**, the client starts the backup and connects to the server over
+SSH. In **pull mode** (\*planned), the server would start the backup on the
+client according to its schedule.
 
 Backup sets and snapshots
 -------------------------

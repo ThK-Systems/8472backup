@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Register clients for push backups with `init` and use the server's `backup` SSH account with a pinned host key. Schedule repository maintenance daily at 04:00 Europe/Berlin by default.
 - Prevent backups and repository maintenance from overlapping across the server. Keep scheduled maintenance due when capacity is busy.
 - Show the destination server and SSH login account in the SSH authorization prompt.
 - Confirm and save new remote SSH host keys during `init`. Replace `init --skip-confirmation` with `--unattended` for scripts using verified host trust.

@@ -13,7 +13,7 @@ from p8472backup.client import config, main, repository_operations, state as cli
 from p8472backup.client.config import backup_batch_window, backup_retry_seconds, client_rss_headroom, format_backup_set, load_backup_set, read_client_config, save_server_ssh_config, select_backup_sets, ssh_config_for_server
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.state import BackupMode, ClientState, PendingBackupSet
+from p8472backup.client.state import ClientState, PendingBackupSet
 from p8472backup.common import config as common_config
 from p8472backup.common.log import Log
 
@@ -135,7 +135,6 @@ def test_show_set_config_matches_fqdn_and_ip_for_a_pending_set(config_dir: Path,
         uuid4(),
         "test state secret",
         {"firstset": uuid4(), "secondset": uuid4()},
-        BackupMode.PUSH,
         backup_set_hashes=dict.fromkeys(("firstset", "secondset"), ObjectIdHash.BLAKE3),
         backup_set_keys={"secondset": domain},
         pending_backup_sets={"preview": PendingBackupSet(ObjectIdHash.BLAKE3, domain)},
@@ -210,9 +209,8 @@ def test_show_set_config_cannot_be_combined_with_other_commands(arguments: list[
     assert message in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("mode_options", "mode"), [((), BackupMode.PULL), (("--push",), BackupMode.PUSH)])
 @pytest.mark.parametrize("unattended", (False, True))
-def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, mode_options: tuple[str, ...], mode: BackupMode, unattended: bool) -> None:
+def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
     for name in ("second", "third", "unused"):
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
@@ -227,13 +225,13 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state))) as prepare_state,
         patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
-        args = ["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third", *mode_options]
+        args = ["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"]
         if unattended:
             args.append("--unattended")
         main.main(args)
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, mode=mode, client_id=None, id_hash=ObjectIdHash.BLAKE3)
-    initialize.assert_awaited_once_with("backup.example.net", state, skip_ssh=False, ssh_config=None, unattended=unattended)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=None, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=False)
+    initialize.assert_awaited_once_with("backup.example.net", state, ssh_config=None, unattended=unattended)
     assert choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
     error.assert_not_called()

@@ -1,5 +1,5 @@
 import asyncio
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from pathlib import Path
 from socket import getfqdn
 from stat import S_IMODE
@@ -10,12 +10,11 @@ from uuid import UUID
 import pytest
 
 from p8472backup.client import ssh
-from p8472backup.client.state import BackupMode, ClientState
+from p8472backup.client.state import ClientState
 from p8472backup.common.error import InconsistentStateError
-from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, SERVER_SSH_IDENTITY, ensure_ssh_key_pair, known_host_entries, normalize_public_key
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, ensure_ssh_key_pair, known_host_entries, normalize_public_key
 
 
-_COMMAND = ["ssh", "-o", "StrictHostKeyChecking=yes"]
 _BLOB = b64encode(pack("!I", 11) + b"ssh-ed25519" + pack("!I", 32) + bytes(range(32)))
 _KEY = b"ssh-ed25519 " + _BLOB
 _FINGERPRINT = ssh._fingerprint(_BLOB)
@@ -23,6 +22,18 @@ _HOST_KEY = b"debug1: Server host key: ssh-ed25519 " + _FINGERPRINT.encode() + b
 _UNKNOWN = _HOST_KEY + b"No ED25519 host key is known for backup.example.net and you have requested strict checking.\nHost key verification failed.\n"
 _HOST_CHANGED = b"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.\n"
 _VERIFIED = _HOST_KEY + b"debug1: SSH2_MSG_SERVICE_ACCEPT received\n"
+
+
+@pytest.fixture
+def pinned_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ClientState:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, backup_set_hashes={})
+    directory = tmp_path / ".ssh"
+    directory.mkdir(mode=0o700)
+    known_hosts = directory / "known_hosts"
+    known_hosts.write_bytes(f"backup,8472backup-server-{state.client_id} ".encode() + _KEY + b"\n")
+    known_hosts.chmod(0o600)
+    return state
 
 
 def test_unknown_loopback_host_enrolls_only_the_verified_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -33,11 +44,11 @@ def test_unknown_loopback_host_enrolls_only_the_verified_key(tmp_path: Path, mon
     scan = b"untrusted.example.net ssh-ed25519 YWJj\nbackup.example.net " + _KEY + b"\n"
 
     with patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 2222\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]) as run:
-        command, _ = asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "127.0.0.1", store))
+        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "127.0.0.1", store, pin_alias="pin"))
 
-    assert store.read_bytes() == b"backup.example.net " + _KEY + b"\n"
+    assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
     assert S_IMODE(store.stat().st_mode) == 0o600
-    assert command == [*_COMMAND, "-o", f'UserKnownHostsFile="{store}"']
+    assert "HostKeyAlias=pin" in command and f'UserKnownHostsFile="{store}"' in command
     assert run.await_args_list[2].args == ("ssh-keyscan", "-T", "5", "-p", "2222", "--", "127.0.0.1")
 
 
@@ -48,7 +59,7 @@ def test_unknown_loopback_host_rejects_mismatching_key(tmp_path: Path, monkeypat
     store = tmp_path / "client.known_hosts"
     with patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 22\n", b""), (0, b"backup.example.net ssh-ed25519 YWJj\n", b"")]):
         with pytest.raises(ValueError, match="did not present a host key matching"):
-            asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "127.0.0.1", store))
+            asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "127.0.0.1", store, pin_alias="pin"))
     assert not store.exists()
 
 
@@ -61,7 +72,7 @@ def test_unknown_remote_host_enrolls_verified_key(tmp_path: Path, monkeypatch: p
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 22\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command, _ = asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=unattended))
+        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=unattended))
 
     if unattended:
         prompt.assert_not_called()
@@ -70,7 +81,7 @@ def test_unknown_remote_host_enrolls_verified_key(tmp_path: Path, monkeypatch: p
         assert "backup.example.net" in prompt.call_args.args[0]
         prompt.assert_called_once()
     assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
-    assert command == [*_COMMAND, "-o", f'UserKnownHostsFile="{store}"']
+    assert "HostKeyAlias=pin" in command and f'UserKnownHostsFile="{store}"' in command
     assert run.await_args_list[-1].args[: len(command)] == tuple(command)
 
 
@@ -82,7 +93,7 @@ def test_unknown_remote_host_rejects_unconfirmed_key(tmp_path: Path, answer: str
         patch("builtins.input", side_effect=[answer]),
         pytest.raises(ValueError, match="fingerprint was not confirmed"),
     ):
-        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store))
+        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
     run.assert_awaited_once()
     assert not store.exists()
@@ -95,7 +106,7 @@ def test_unknown_remote_host_rejects_missing_fingerprint(tmp_path: Path) -> None
         patch("builtins.input") as prompt,
         pytest.raises(ValueError, match="Unable to read the SSH host key fingerprint"),
     ):
-        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store))
+        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
     run.assert_awaited_once()
     prompt.assert_not_called()
@@ -122,7 +133,7 @@ def test_unattended_rejects_unverified_host(tmp_path: Path, monkeypatch: pytest.
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
         pytest.raises(ValueError, match=message),
     ):
-        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store, unattended=True))
+        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=True))
 
     assert not store.exists()
 
@@ -137,7 +148,7 @@ def test_changed_host_key_is_not_enrolled(tmp_path: Path, monkeypatch: pytest.Mo
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _HOST_CHANGED)) as run:
         with pytest.raises(ValueError, match="SSH host verification failed"):
-            asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", "192.0.2.42", store, unattended=unattended))
+            asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=unattended))
 
     run.assert_awaited_once()
     assert store.read_bytes() == original
@@ -168,60 +179,53 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
         system_key.write_bytes(_KEY + b"\n")
     monkeypatch.setattr(ssh, "_LOCAL_HOST_PUBLIC_KEY", system_key)
     with patch.object(ssh, "_command_output", side_effect=results), pytest.raises(ValueError, match=message):
-        asyncio.run(ssh._verify_host_key(_COMMAND, "backup.example.net", "backup.example.net", ip, store))
+        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", ip, store, pin_alias="pin"))
     assert not store.exists()
 
 
 @pytest.mark.parametrize("unattended", (False, True))
-def test_ssh_prepares_existing_identity_with_host_verification(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unattended: bool) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unattended: bool) -> None:
     monkeypatch.delenv("P8472BACKUP_SSH_HOST_FINGERPRINT", raising=False)
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
-    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{state.client_id}@{getfqdn()}")
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{pinned_state.client_id}@{getfqdn()}")
     with (
-        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user archive\n", b"")]) as run,
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command = asyncio.run(ssh.prepare_ssh_connection("backup", state, unattended=unattended))
+        command = asyncio.run(ssh.prepare_ssh_connection("backup", pinned_state, unattended=unattended))
     assert "StrictHostKeyChecking=yes" in command
+    assert command[:3] == ["ssh", "-l", "backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     assert run.await_count == (1 if unattended else 2)
     assert prompt.call_count == (0 if unattended else 1)
-    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' archive account's authorized_keys:\n\n") == (not unattended)
+    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n") == (not unattended)
     assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
-    with pytest.raises(ValueError, match="Invalid SSH host key alias"):
-        asyncio.run(ssh.prepare_ssh_connection("invalid name", state))
 
 
-def test_ssh_requires_a_resolved_user_for_the_authorization_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
+def test_ssh_requires_a_resolved_user_for_the_authorization_prompt(tmp_path: Path, pinned_state: ClientState) -> None:
     with (
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"", b"")]),
         patch("builtins.input") as prompt,
         pytest.raises(ValueError, match="Unable to determine the SSH login user for backup.example.net"),
     ):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state, ssh_config=tmp_path / "ssh_config"))
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state, ssh_config=tmp_path / "ssh_config"))
     prompt.assert_not_called()
 
 
-def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
+def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, pinned_state: ClientState) -> None:
     with (
-        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user archive\n", b"")]),
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]),
         patch("builtins.input", side_effect=EOFError) as prompt,
         pytest.raises(ValueError, match="SSH key installation was not confirmed"),
     ):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state, ssh_config=tmp_path / "ssh_config"))
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state, ssh_config=tmp_path / "ssh_config"))
 
     prompt.assert_called_once_with("Has the public key been installed? [y/N] ")
 
 
 def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PUSH, backup_set_hashes={})
+    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, backup_set_hashes={})
     identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
     identity.parent.mkdir(mode=0o700)
     identity.touch(mode=0o600)
@@ -237,25 +241,28 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     assert "HostName=192.0.2.42" in command
     assert "StrictHostKeyChecking=yes" in command
     assert f'UserKnownHostsFile="{shared}"' in command
+    assert {"GlobalKnownHostsFile=none", "KnownHostsCommand=none", "VerifyHostKeyDNS=no"} <= set(command)
     assert ssh.registered_ssh_command(state) == command
 
+    other_blob = b64encode(b64decode(_BLOB)[:-1] + b"\x00")
+    with shared.open("ab") as stream:
+        stream.write(b"8472backup-server-* ssh-ed25519 " + other_blob + b"\n")
+    with pytest.raises(ValueError, match="Conflicting SSH host keys"):
+        ssh.registered_ssh_command(state)
+
     shared.unlink()
-    command = ssh.registered_ssh_command(state, server=state.ip)
-    assert "HostKeyAlias=192.0.2.42" in command
-    assert command[-2:] == ["192.0.2.42", "8472backup-connector"]
+    with pytest.raises(ValueError, match="No pinned SSH host key"):
+        ssh.registered_ssh_command(state, server=state.ip)
 
 
 @pytest.mark.parametrize("mode", (0o400, 0o640))
-def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    state = ClientState("backup.example.net", "192.0.2.42", UUID(int=1), UUID(int=2), "", {}, BackupMode.PULL, backup_set_hashes={})
+def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, pinned_state: ClientState) -> None:
     identity = tmp_path / ".ssh" / CLIENT_SSH_IDENTITY
-    identity.parent.mkdir(mode=0o700)
     identity.touch()
     identity.chmod(mode)
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*8472backup-client$"):
-        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", state))
+        asyncio.run(ssh.prepare_ssh_connection("backup.example.net", pinned_state))
 
     run.assert_awaited_once()
     assert S_IMODE(identity.stat().st_mode) == mode
@@ -279,32 +286,12 @@ def test_key_pair_reuses_private_key_and_checks_public_key(tmp_path: Path, monke
     assert public.read_bytes() == updated + b"\n"
     assert identity.read_bytes() == saved_identity
 
-    _, server_key = ensure_ssh_key_pair(SERVER_SSH_IDENTITY, comment="8472backup-server@backup.example.net")
+    _, server_key = ensure_ssh_key_pair("other-test-identity", comment="another key")
     public.write_bytes(server_key + b"\n")
     with pytest.raises(InconsistentStateError, match="does not match the private key"):
         ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=comment)
     assert identity.read_bytes() == saved_identity
     assert public.read_bytes() == server_key + b"\n"
-
-
-def test_install_pull_key_updates_comment_in_existing_authorization(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path))
-    ssh.install_pull_key("backup.example.net", _KEY)
-    authorized = tmp_path / ".ssh" / "authorized_keys"
-    old = b"# Existing references\n" + authorized.read_bytes()
-    authorized.write_bytes(old)
-    authorized.chmod(0o640)
-
-    key_with_comment = _KEY + b" 8472backup-server@backup.example.net"
-    ssh.install_pull_key("backup.example.net", key_with_comment)
-    ssh.install_pull_key("backup.example.net", key_with_comment)
-    ssh.install_pull_key("backup.example.net", _KEY)
-
-    assert authorized.read_bytes() == old.replace(_KEY, key_with_comment)
-    assert S_IMODE(authorized.stat().st_mode) == 0o640
-    with pytest.raises(ValueError, match="different entry"):
-        ssh.install_pull_key("other.example.net", key_with_comment)
-    assert authorized.read_bytes() == old.replace(_KEY, key_with_comment)
 
 
 @pytest.mark.parametrize("data", (b"ssh-ed25519 $$$$", b"ssh-ed25519 YWJj", _KEY + b"\n" + _KEY))

@@ -40,26 +40,27 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
         storage_root=Path("/srv/8472backup"),
         state_directory=Path("/var/lib/8472backup-server"),
         socket_path=Path("/run/8472backup/8472backup.sock"),
-        pull_start=time(2, tzinfo=ZoneInfo("Europe/Berlin")),
+        compact_start=time(4, tzinfo=ZoneInfo("Europe/Berlin")),
         time_sources=DEFAULT_SOURCES,
     )
-    assert config.pull_start.tzinfo == ZoneInfo("Europe/Berlin")
+    assert config.compact_start.tzinfo == ZoneInfo("Europe/Berlin")
 
 
 @pytest.mark.parametrize(
     ("contents", "message"),
     (
         ('[retention]\nminimum_protection = "7d"\n', "Unsupported server config table: retention"),
+        ("[pull]\n", "Unsupported server config table: pull"),
         ("storage = true\n", "storage must be a table"),
         ('[socket]\nsocket_path = ""\n', "socket.socket_path must be a path string"),
         ("[storage]\ntarget_pack_size_bytes = true\n", "storage.target_pack_size_bytes must be an integer"),
         ('[protection]\nminimum_protection = "7x"\n', "protection.minimum_protection must be a duration"),
         ("[limits]\nmax_repository_operations = 0\n", "limits.max_repository_operations must be an integer"),
-        ("[pull]\nstart_time = 02:00:00\n", "pull.start_time must be a string in the form HH:MM:SS TZ"),
-        ('[pull]\nstart_time = "02:00:00"\n', "pull.start_time must be a string in the form HH:MM:SS TZ"),
-        ('[pull]\nstart_time = "24:00:00 UTC"\n', "pull.start_time has an invalid time of day: 24:00:00"),
-        ('[pull]\nstart_time = "02:00:00 Europe/Unknown"\n', "pull.start_time has an unknown time zone: Europe/Unknown"),
-        ('[maintenance]\nstart_time = "03:00:00 UTC"\nafter_pull_delay = "30m"\n', "Set either maintenance.start_time or maintenance.after_pull_delay"),
+        ("[maintenance]\nstart_time = 02:00:00\n", "maintenance.start_time must be a string in the form HH:MM:SS TZ"),
+        ('[maintenance]\nstart_time = "02:00:00"\n', "maintenance.start_time must be a string in the form HH:MM:SS TZ"),
+        ('[maintenance]\nstart_time = "24:00:00 UTC"\n', "maintenance.start_time has an invalid time of day: 24:00:00"),
+        ('[maintenance]\nstart_time = "02:00:00 Europe/Unknown"\n', "maintenance.start_time has an unknown time zone: Europe/Unknown"),
+        ('[maintenance]\nstart_time = "03:00:00 UTC"\nafter_pull_delay = "30m"\n', "Unsupported server config option: maintenance.after_pull_delay"),
         ("[trusted_time]\nsources = []\n", "trusted_time.sources must be a nonempty array"),
         ('[trusted_time]\nrefresh_interval = "0s"\n', "trusted_time.refresh_interval must be positive"),
     ),

@@ -1,7 +1,7 @@
 [project]
 name = "8472backup"
 dynamic = ["version"]
-description = "Backup system with client-side encryption, deduplication, push/pull and server-enforced retention to protect backup history from compromised clients."
+description = "SSH backup system with client-side encryption, deduplication and server-enforced retention to protect backup history from compromised clients."
 authors = [{ name = "Thomas Kuhlmann", email = "mail@thomas-kuhlmann.de" }]
 readme = "README.md"
 license = "AGPL-3.0"

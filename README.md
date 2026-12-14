@@ -17,8 +17,8 @@ by the backup server.
 
 ## 🧭 Essentials
 
-- **Backup over SSH.** The server starts scheduled pull backups by default.
-  Clients can also push backups and register with multiple servers.
+- **Backup over SSH.** Clients start push backups and can register with
+  multiple servers. (Pull mode planned).
 - **Complete snapshots.** Deduplication reuses unchanged data across snapshots
   within the same key domain. Compression is configurable per backup set.
 - **Built-in ransomware protection.** The server protects committed snapshots
@@ -57,7 +57,7 @@ Run these commands on the client after installing the backup server. Replace
 ### 1. Initialize the client
 
 ```bash
-8472backup init backup-server.example.net --push --path "$HOME/Documents"
+8472backup init backup-server.example.net --path "$HOME/Documents"
 ```
 
 On a fresh setup, the client creates `$HOME/.config/8472backup/Documents.toml`

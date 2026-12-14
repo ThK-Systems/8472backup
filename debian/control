@@ -54,7 +54,6 @@ Depends:
  python3-cryptography,
  python3-lz4,
 Recommends: fuse3, python3-pyfuse3
-Suggests: openssh-server
 Description: encrypted backup and recovery client
  Backs up files to an 8472backup server using content-defined chunking,
  deduplication and client-side encryption. Provides commands to inspect,

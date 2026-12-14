@@ -10,7 +10,7 @@ from p8472backup.common.error import InconsistentStateError, MemoryBusyError, Me
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
 from p8472backup.protocol.protected_key import ProtectedKey
-from p8472backup.server.repository import BackupMode, BackupSet, Repository
+from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_listing import SnapshotListing
@@ -45,9 +45,7 @@ class ServerFacade:
         client_id: UUID,
         backup_sets: Mapping[UUID, UUID],
         *,
-        mode: BackupMode = "pull",
         backup_set_names: Mapping[UUID, str] | None = None,
-        client_host_key: bytes | None = None,
         protected_keys: Mapping[UUID, ProtectedKey] | None = None,
         resume: bool = False,
     ) -> Repository:
@@ -57,9 +55,7 @@ class ServerFacade:
                 self._storage_root / str(client_id),
                 client_id,
                 backup_sets.items(),
-                mode=mode,
                 backup_set_names=backup_set_names,
-                client_host_key=client_host_key,
                 protected_keys=protected_keys,
                 resume=resume,
             )
@@ -97,12 +93,6 @@ class ServerFacade:
             SnapshotService().remove_snapshot(repository, snapshot_id, lock, protection_duration=self._protection_duration)
         Log.info("Remove-snapshot completed client_id=%s snapshot_id=%s", client_id, snapshot_id)
 
-    def set_mode(self, client_id: UUID, mode: BackupMode, *, client_host_key: bytes | None = None) -> None:
-        """Set the backup mode for all sets of the verified client."""
-        service = RepositoryService()
-        with service.locked_repository(self._storage_root, client_id, operation="set_mode") as (repository, lock):
-            service.set_mode(repository, mode, lock, client_host_key=client_host_key)
-
     def get_protected_key(self, client_id: UUID, backup_set_id: UUID) -> ProtectedKey:
         """Return the protected key of a set in the verified client's repository."""
         service = RepositoryService()
@@ -110,15 +100,13 @@ class ServerFacade:
             key_id = repository.get_backup_set(backup_set_id).key_id
             return service.read_protected_key(repository, key_id, lock)
 
-    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False, mode: BackupMode | None = None) -> Snapshot:
+    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
         """Commit records and prune, passing the open writer to a callable source."""
         repository_service = RepositoryService()
         snapshots = SnapshotService()
         snapshot_id: UUID | None = None
         try:
             with repository_service.locked_repository(self._storage_root, client_id, kind="backup") as (repository, lock):
-                if mode is not None and repository.mode != mode:
-                    raise ValueError(f"Repository is not in {mode} mode")
                 backup_set = repository.get_active_backup_set(backup_set_id)
                 snapshots.validate_comment(comment)
                 # Reject invalid rules before reserving a run marker.
@@ -230,7 +218,7 @@ class ServerFacade:
             backup_set = None if backup_set_name is None else repository.get_backup_set_by_name(backup_set_name)
             snapshot_count, pack_bytes = SnapshotService().repository_usage(repository, lock, backup_set=backup_set)
             pack_size = _format_pack_size(pack_bytes)
-            lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}", f"Mode: {repository.mode}"]
+            lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}"]
             if backup_set is None:
                 lines.extend((f"Backup sets: {len(repository.backup_sets)}", f"Published snapshots: {snapshot_count}", f"Pack size: {pack_size}"))
             else:
