@@ -1,5 +1,5 @@
 ### [Unreleased]
-- Add a Read the Docs client command reference with syntax, arguments, and options for every command.
+- Add a Read the Docs client reference with syntax, arguments, options, and examples for every command.
 
 ### [1.0.0-alpha.2]
 - Limit `--show-set-config` to settings supplied by the backup-set and client configuration files.

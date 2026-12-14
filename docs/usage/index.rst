@@ -21,16 +21,23 @@ Square brackets mark optional arguments. A vertical bar separates alternatives.
   ``8472backup COMMAND --help`` for the syntax of one command.
 * ``--version`` prints the local client version. Use :ref:`version <client-command-version>`
   to query the server version.
-* ``--show-set-config SET`` prints the merged local configuration for the
-  named backup set as TOML. It shows settings from the configuration files and
-  omits built-in defaults.
-* ``--server SERVER`` with ``--show-set-config`` applies overrides for that
-  server. Omit it to see the configuration without server-specific overrides.
+* ``--show-set-config SET`` prints the settings defined in ``client.toml`` and
+  ``SET.toml`` for the named backup set. The TOML output includes only explicitly
+  configured values. Add ``--server SERVER`` to preview the settings for that
+  server. Both previews read local files only.
+
+.. code-block:: console
+
+   $ 8472backup --show-set-config Documents
+   $ 8472backup --show-set-config Documents --server backup.example.net
 
 Use ``--show-set-config`` without a command. After a command that accepts
 ``--server``, that option selects a registered server by saved name or IP
 address. It can be omitted when exactly one server is registered. ``init``
 takes the server address as a positional argument.
+
+Use your own server address, backup-set names, and snapshot UUIDs in the
+examples below. To find snapshot UUIDs, use :ref:`list <client-command-list>`.
 
 .. _client-command-version:
 
@@ -45,6 +52,11 @@ Print the version of the selected backup server.
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup version
+   $ 8472backup version --server backup.example.net
 
 init
 ^^^^
@@ -72,6 +84,11 @@ See :doc:`/quick-start` for the setup steps.
 * ``--unattended`` skips interactive prompts and implies ``--skip-ssh``.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup init backup.example.net --path "$HOME/Documents"
+   $ 8472backup init backup.example.net --sets Documents,Photos
+
 add-set
 ^^^^^^^
 
@@ -91,6 +108,11 @@ Register an existing backup-set configuration on the selected server.
 * ``--new-key-domain`` creates a separate key domain for this set.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup add-set Photos
+   $ 8472backup add-set Photos --new-key-domain
+
 list-state
 ^^^^^^^^^^
 
@@ -103,6 +125,10 @@ along with each set's status.
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup list-state --server backup.example.net
 
 repo-info
 ^^^^^^^^^
@@ -118,6 +144,11 @@ Show repository details and pack storage usage.
   is the repository summary.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup repo-info
+   $ 8472backup repo-info --set Documents
+
 remove-set
 ^^^^^^^^^^
 
@@ -132,6 +163,10 @@ their existing protection deadlines.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup remove-set Photos --server backup.example.net
+
 remove-repo
 ^^^^^^^^^^^
 
@@ -144,6 +179,10 @@ snapshots remain subject to their existing protection deadlines.
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup remove-repo --server backup.example.net
 
 remove-snapshot
 ^^^^^^^^^^^^^^^
@@ -159,6 +198,11 @@ Remove one published snapshot after its protection expires.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup remove-snapshot 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 \
+       --server backup.example.net
+
 backup
 ^^^^^^
 
@@ -171,6 +215,11 @@ Run a push backup on the selected server.
 * ``NAME`` selects a registered backup set. Omit it to back up all active sets.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup backup
+   $ 8472backup backup Documents --server backup.example.net
 
 .. _client-command-list:
 
@@ -192,6 +241,11 @@ List published snapshots and their UUIDs.
   (quarters), and ``y`` (years). The default is the full available history.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup list
+   $ 8472backup list --set Documents --newest 7d
+
 list-paths
 ^^^^^^^^^^
 
@@ -205,6 +259,10 @@ List the archived paths in a published snapshot.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--set NAME`` restricts the snapshot lookup to one registered backup set.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup list-paths 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 --set Documents
 
 snapshot-diff
 ^^^^^^^^^^^^^
@@ -220,6 +278,11 @@ Compare two published snapshots of the same backup set.
 * ``NEW-SNAPSHOT-UUID`` identifies the snapshot to compare it with.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup snapshot-diff 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 \
+       aa9fdc44-084e-4d5f-aa27-5d06fbee6fbc
 
 prune
 ^^^^^
@@ -237,6 +300,10 @@ Apply the server's saved retention rules to snapshots eligible for removal.
   intact.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup prune --set Documents --dry-run
+
 cleanup
 ^^^^^^^
 
@@ -251,6 +318,10 @@ Clean up interrupted backup runs on the server.
   active sets in the repository.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup cleanup --set Documents
+
 compact
 ^^^^^^^
 
@@ -262,6 +333,10 @@ Reclaim unused pack space in the repository on the selected server.
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup compact --server backup.example.net
 
 check
 ^^^^^
@@ -278,6 +353,11 @@ file data.
 * ``--repository-only`` runs only the server-side repository check.
 * ``--verify-data`` also reads and authenticates all referenced file chunks.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup check
+   $ 8472backup check --verify-data
 
 recover
 ^^^^^^^
@@ -301,6 +381,12 @@ for examples of archive paths.
   destination path. Use a nonnegative integer. The default is ``0``.
 * ``-h``, ``--help`` shows command help.
 
+.. code-block:: console
+
+   $ 8472backup recover Documents/report.pdf --set Documents
+   $ 8472backup recover /home/alex/Documents/report.pdf --set Documents \
+       --strip-components 2
+
 restore
 ^^^^^^^
 
@@ -318,6 +404,10 @@ Restore all source roots from a snapshot under the current directory.
   newest snapshot in the selected set.
 * ``--force`` overwrites existing entries without prompting.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup restore --set Documents --snapshot aa9fdc44-084e-4d5f-aa27-5d06fbee6fbc
 
 mount
 ^^^^^
@@ -339,3 +429,8 @@ for dependencies and unmount instructions.
 * ``--absolute-path`` displays full archived source paths inside each snapshot.
   The default is paths relative to the common parent of the source roots.
 * ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup mount /mnt/backup --set Documents
+   $ 8472backup mount /mnt/backup --set Documents --absolute-path
