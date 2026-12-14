@@ -21,8 +21,18 @@
   margin-bottom: 0;
 }
 
-.sidebar-overview summary {
+.sidebar-toc summary {
   cursor: pointer;
+}
+
+.sidebar-toc .toctree-l3 > details > summary {
+  padding-block: 5px;
+  padding-inline: 75px 25px;
+  color: #444;
+}
+
+.sidebar-toc ul li.toctree-l4 > a {
+  padding-inline: 100px 25px;
 }
 
 .sidebar-overview > ul {
