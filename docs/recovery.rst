@@ -22,6 +22,17 @@ commands accept ``--set`` to select a backup set and ``--snapshot`` to choose a
 specific snapshot. Without ``--snapshot`` they use the newest snapshot in the
 selected set.
 
+Relative paths match the default mount view. If the snapshot contains
+``/opt/8472backup/debian`` as its only source, ``8472backup recover debian/control``
+writes ``./debian/control``. In that snapshot, ``8472backup recover control``
+also works and writes ``./control``.
+
+A leading slash selects a full archive path.
+``8472backup recover /opt/8472backup/debian/control`` writes
+``./opt/8472backup/debian/control``. A full archive path with the leading slash
+omitted is accepted when unambiguous. Use ``--strip-components`` to remove leading
+components from the local destination path.
+
 Mount snapshots read-only
 -------------------------
 

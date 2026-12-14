@@ -9,9 +9,10 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing, contextmanager, suppress
 from dataclasses import dataclass, field
 from errno import ENODATA, EOPNOTSUPP
-from itertools import batched, islice
+from itertools import batched, chain, islice
 from json import dumps
 from pathlib import Path, PurePosixPath
+from posixpath import commonpath
 from stat import S_IMODE, S_ISDIR, S_ISGID, S_ISUID
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, BinaryIO, cast
@@ -62,12 +63,12 @@ class _RestoredMetadata:
 
 async def recover(path: str, *, server: str | None, name: str | None, snapshot_id: UUID | None, force: bool = False, strip_components: int = 0) -> bool:
     """Recreate one path under the current directory and report its completeness."""
-    source = archive_path(path)
-    target = source
+    target = archive_path(path)
+    source = target if path.startswith("/") else target.relative_to("/")
     if strip_components < 0:
         raise ValueError("--strip-components must be non-negative")
     if strip_components:
-        components = source.parts[1 + strip_components :]
+        components = target.parts[1 + strip_components :]
         if not components:
             raise ValueError("--strip-components would remove the entire destination path")
         target = PurePosixPath("/", *components)
@@ -170,12 +171,12 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
             if entries is None:
                 root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
                 if list_paths:
-                    async for source, entry in _source_roots(root, read):
+                    async for source, _, entry in _source_roots(root, read):
                         await _print_snapshot_tree(source, entry, read_metadata)
                     await connection.finish(action)
                     return True
                 if path is None:
-                    entries = [item async for item in _source_roots(root, read)]
+                    entries = [(source, entry) async for source, _, entry in _source_roots(root, read)]
                     entries.sort(key=lambda item: len(item[0].parts))
                 else:
                     entries = [(destination or path, await _find_entry(root, path, read))]
@@ -276,11 +277,11 @@ def archive_path(path: str) -> PurePosixPath:
     return archive_path
 
 
-async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> AsyncIterator[tuple[PurePosixPath, MetaContent]]:
+async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> AsyncIterator[tuple[PurePosixPath, ObjectId, MetaContent]]:
     """Read the roots recorded after the snapshot's include and exclude rules were applied."""
     for metadata_id in root.metadata_ids:
         entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
-        yield archive_path(metadata_path(entry, "path_b64")), entry
+        yield archive_path(metadata_path(entry, "path_b64") or "/"), metadata_id, entry
 
 
 async def _print_snapshot_tree(path: PurePosixPath, entry: MetaContent, read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]]) -> None:
@@ -294,18 +295,49 @@ async def _print_snapshot_tree(path: PurePosixPath, entry: MetaContent, read_met
 
 
 async def _find_entry(root: SnapshotRootContent, path: PurePosixPath, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> MetaContent:
-    """Find the most specific source root and follow its directory references."""
+    """Resolve archive paths and paths relative to the default mount view."""
+    full_path = PurePosixPath("/", path)
+    relative = not path.is_absolute()
+    single_source = len(root.metadata_ids) == 1
+    sources: dict[PurePosixPath, tuple[ObjectId, MetaContent | None]] = {}
     match: tuple[PurePosixPath, MetaContent] | None = None
-    async for source, entry in _source_roots(root, read):
-        if path.is_relative_to(source) and (match is None or len(source.parts) > len(match[0].parts)):
+    async for source, metadata_id, entry in _source_roots(root, read):
+        if relative:
+            sources.setdefault(source, (metadata_id, entry if single_source else None))
+        if full_path.is_relative_to(source) and (match is None or len(source.parts) > len(match[0].parts)):
             match = source, entry
-    if match is None:
-        raise FileNotFoundError(f"Path is absent from the snapshot: {path}")
-    source, entry = match
-    for name in path.relative_to(source).parts:
+
+    full_entry = None
+    if match is not None:
+        source, entry = match
+        full_entry = await _entry_below(entry, full_path.relative_to(source), read)
+
+    if sources:
+        mounted_path = PurePosixPath(commonpath(source.parent for source in sources)) / path
+        mounted_source = next((ancestor for ancestor in chain((mounted_path,), mounted_path.parents) if ancestor in sources), None)
+        if mounted_source is None and full_entry is None and single_source and path.parts:
+            mounted_source = next(iter(sources))
+            mounted_path = mounted_source / path
+        if mounted_source is not None and mounted_path != full_path:
+            metadata_id, cached = sources[mounted_source]
+            entry = cached if cached is not None else cast("MetaContent", await read(metadata_id, TYPE_METADATA))
+            mounted_entry = await _entry_below(entry, mounted_path.relative_to(mounted_source), read)
+            if mounted_entry is not None:
+                if full_entry is not None:
+                    raise ValueError(f"Ambiguous path in the snapshot: {str(path)!r}. Use a full archive path beginning with '/'.")
+                return mounted_entry
+
+    if full_entry is not None:
+        return full_entry
+    raise FileNotFoundError(f"Path is absent from the snapshot: {path}")
+
+
+async def _entry_below(entry: MetaContent, path: PurePosixPath, read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> MetaContent | None:
+    """Follow a relative path from an authenticated source entry."""
+    for name in path.parts:
         child_id = entry.children.get(os.fsencode(name))
         if child_id is None:
-            raise FileNotFoundError(f"Path is absent from the snapshot: {path}")
+            return None
         entry = cast("MetaContent", await read(child_id, TYPE_METADATA))
     return entry
 

@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Accept paths from the default mount view in `recover`, with paths inside the source directory as a shorthand for single-directory snapshots.
 - Align the columns in `list-state` output for backup sets of different name lengths.
 - Name mounted snapshots by UTC commit time, show relative source paths by default, and add `mount --absolute-path` for full source paths.
 - Show snapshot commit times on virtual mount directories.

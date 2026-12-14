@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None) -> None:
     restore_options.add_argument("--snapshot", type=UUID, metavar="UUID", help="Select a snapshot by UUID (default: newest in the selected set)")
     restore_options.add_argument("--force", action="store_true", help="Overwrite existing entries without asking")
     recovery = commands.add_parser("recover", parents=[restore_options], help="Recover a file or directory from a published snapshot")
-    recovery.add_argument("path", help="File or directory path in the snapshot")
+    recovery.add_argument("path", help="Relative or full archive path of a file or directory")
     recovery.add_argument("--strip-components", type=int, default=0, metavar="N", help="Remove N leading components from the destination path")
     commands.add_parser("restore", parents=[restore_options], help="Restore all source roots from a published snapshot")
     mount = commands.add_parser("mount", parents=[server_options], help="Browse snapshots in a read-only filesystem")

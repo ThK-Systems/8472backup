@@ -16,7 +16,7 @@ from hashlib import sha256
 from hmac import digest
 from importlib import import_module
 from io import BytesIO
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from shutil import which
 from struct import pack
 from tempfile import TemporaryFile
@@ -38,7 +38,7 @@ from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.restore_operations import decode_metadata_batch, decode_object_batch
+from p8472backup.client.restore_operations import _find_entry, decode_metadata_batch, decode_object_batch
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
@@ -884,6 +884,17 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             assert recovered.stat().st_mode & 0o777 == 0o640
             assert recovered.stat().st_mtime_ns == 1234567890
 
+            relative_report = Path(source.name, report.name)
+            assert await _run_client(version_environment, "recover", str(relative_report), "--set", "first", cwd=folder_destination) == (0, b"", b"")
+            assert (folder_destination / relative_report).read_bytes() == b"latest report"
+            assert await _run_client(version_environment, "recover", report.name, "--snapshot", str(old.snapshot_id), cwd=folder_destination) == (0, b"", b"")
+            assert (folder_destination / report.name).read_bytes() == b"old report"
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(relative_report), "--strip-components", "1", "--set", "first", cwd=folder_destination, input_data=b"y\n")
+            assert status == 0 and b"Overwrite entries at report.txt?" in stdout and not stderr
+            assert (folder_destination / report.name).read_bytes() == b"latest report"
+            assert await _run_client(version_environment, "recover", str(report.relative_to("/")), "--set", "first", "--force", cwd=destination) == (0, b"", b"")
+            assert recovered.read_bytes() == b"latest report"
+
             strip = ("--strip-components", str(len(source.relative_to("/").parts) - 1))
             shortened = destination / source.name
             assert await _run_client(version_environment, "recover", str(source), *strip, "--set", "first", cwd=destination) == (0, b"", b"")
@@ -985,6 +996,28 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     asyncio.run(check())
 
 
+def test_recover_requires_a_leading_slash_for_an_ambiguous_path() -> None:
+    source, nested, direct_file, nested_file = (bytes([index]) * 32 for index in range(1, 5))
+    root = SnapshotRootContent({"backup_config": {}}, (source,))
+    entries = {
+        source: MetaContent({"type": "directory", "path_b64": b64encode(b"backup/backup").decode("ascii")}, children={b"control": direct_file, b"backup": nested}),
+        nested: MetaContent({"type": "directory"}, children={b"control": nested_file}),
+        direct_file: MetaContent({"type": "file"}),
+        nested_file: MetaContent({"type": "file"}),
+    }
+
+    async def read(object_id: ObjectId, object_type: int) -> MetaContent:
+        assert object_type == TYPE_METADATA
+        return entries[object_id]
+
+    async def check() -> None:
+        with pytest.raises(ValueError, match="Ambiguous path in the snapshot"):
+            await _find_entry(root, PurePosixPath("backup/backup/control"), read)
+        assert await _find_entry(root, PurePosixPath("/backup/backup/control"), read) is entries[direct_file]
+
+    asyncio.run(check())
+
+
 def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
@@ -1054,6 +1087,12 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert status == 2 and not stdout and b"required: SNAPSHOT-UUID" in stderr
             status, stdout, stderr = await _run_client(version_environment, "list", "--snapshot", str(snapshot.snapshot_id))
             assert status == 2 and not stdout and b"unrecognized arguments: --snapshot" in stderr
+
+            mount_path = report.relative_to(tmp_path)
+            assert await _run_client(version_environment, "recover", str(mount_path), cwd=recovered) == (0, b"", b"")
+            assert (recovered / mount_path).read_bytes() == b"archived report"
+            status, stdout, stderr = await _run_client(version_environment, "recover", str(report.relative_to(docs)), cwd=recovered)
+            assert status == 1 and not stdout and b"Path is absent from the snapshot" in stderr
 
             with (
                 patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")),
