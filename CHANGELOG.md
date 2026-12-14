@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Make `init --unattended` imply `--skip-ssh` and use the prepared SSH identity and client UUID.
 - Confirm the local client account before initializing a backup repository interactively.
 - Register clients for push backups with `init` and use the server's `backup` SSH account with a pinned host key. Schedule repository maintenance daily at 04:00 Europe/Berlin by default.
 - Prevent backups and repository maintenance from overlapping across the server. Keep scheduled maintenance due when capacity is busy.

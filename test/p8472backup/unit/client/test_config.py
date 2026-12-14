@@ -214,6 +214,9 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
     for name in ("second", "third", "unused"):
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
+    client_id = uuid4() if unattended else None
+    if client_id is not None:
+        monkeypatch.setenv("P8472BACKUP_CLIENT_ID", str(client_id))
 
     state = SimpleNamespace(fqdn="backup.example.net", ip="192.0.2.42")
     with (
@@ -231,8 +234,8 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
             args.append("--unattended")
         main.main(args)
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=None, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=False)
-    initialize.assert_awaited_once_with("backup.example.net", state, ssh_config=None, unattended=unattended)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=client_id, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=unattended)
+    initialize.assert_awaited_once_with("backup.example.net", state, ssh_config=None)
     assert confirm_user.call_count == choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
     error.assert_not_called()

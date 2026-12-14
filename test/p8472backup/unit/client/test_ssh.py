@@ -63,23 +63,18 @@ def test_unknown_loopback_host_rejects_mismatching_key(tmp_path: Path, monkeypat
     assert not store.exists()
 
 
-@pytest.mark.parametrize("unattended", (False, True))
-def test_unknown_remote_host_enrolls_verified_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
+def test_unknown_remote_host_enrolls_verified_key(tmp_path: Path) -> None:
     store = tmp_path / "known_hosts"
-    monkeypatch.setenv("P8472BACKUP_SSH_HOST_FINGERPRINT", _FINGERPRINT)
     scan = b"192.0.2.42 ssh-ed25519 YWJj\n192.0.2.42 " + _KEY + b"\n"
     with (
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 22\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=unattended))
+        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
-    if unattended:
-        prompt.assert_not_called()
-    else:
-        assert _FINGERPRINT in prompt.call_args.args[0]
-        assert "backup.example.net" in prompt.call_args.args[0]
-        prompt.assert_called_once()
+    prompt.assert_called_once()
+    assert _FINGERPRINT in prompt.call_args.args[0]
+    assert "backup.example.net" in prompt.call_args.args[0]
     assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
     assert "HostKeyAlias=pin" in command and f'UserKnownHostsFile="{store}"' in command
     assert run.await_args_list[-1].args[: len(command)] == tuple(command)
@@ -113,42 +108,29 @@ def test_unknown_remote_host_rejects_missing_fingerprint(tmp_path: Path) -> None
     assert not store.exists()
 
 
-@pytest.mark.parametrize(
-    ("fingerprint", "results", "message"),
-    [
-        (None, [(255, b"", _UNKNOWN)], "Set P8472BACKUP_SSH_HOST_FINGERPRINT"),
-        ("invalid", [], "must contain an OpenSSH SHA256 fingerprint"),
-        ("SHA256:" + "A" * 43, [(255, b"", _UNKNOWN), (0, b"port 22\n", b""), (0, b"192.0.2.42 " + _KEY + b"\n", b"")], "host key matching the trusted fingerprint"),
-        ("SHA256:" + "A" * 43, [(255, b"", _VERIFIED)], "host key does not match the trusted fingerprint"),
-    ],
-)
-def test_unattended_rejects_unverified_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fingerprint: str | None, results: list[tuple[int, bytes, bytes]], message: str) -> None:
-    if fingerprint is None:
-        monkeypatch.delenv("P8472BACKUP_SSH_HOST_FINGERPRINT", raising=False)
-    else:
-        monkeypatch.setenv("P8472BACKUP_SSH_HOST_FINGERPRINT", fingerprint)
+def test_ssh_enrollment_rejects_changed_fingerprint_on_final_probe(tmp_path: Path) -> None:
     store = tmp_path / "known_hosts"
+    scan = b"192.0.2.42 " + _KEY + b"\n"
+    changed = _VERIFIED.replace(_FINGERPRINT.encode("ascii"), b"SHA256:" + b"A" * 43)
     with (
-        patch.object(ssh, "_command_output", side_effect=results),
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"port 22\n", b""), (0, scan, b""), (255, b"", changed)]),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
-        pytest.raises(ValueError, match=message),
+        pytest.raises(ValueError, match="host key does not match the trusted fingerprint"),
     ):
-        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=True))
+        asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
-    assert not store.exists()
+    assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
 
 
-@pytest.mark.parametrize("unattended", (False, True))
-def test_changed_host_key_is_not_enrolled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
+def test_changed_host_key_is_not_enrolled(tmp_path: Path) -> None:
     store = tmp_path / "client.known_hosts"
     original = b"backup.example.net " + _KEY + b"\n"
     store.write_bytes(original)
     store.chmod(0o600)
-    monkeypatch.setenv("P8472BACKUP_SSH_HOST_FINGERPRINT", _FINGERPRINT)
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _HOST_CHANGED)) as run:
         with pytest.raises(ValueError, match="SSH host verification failed"):
-            asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin", unattended=unattended))
+            asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
     run.assert_awaited_once()
     assert store.read_bytes() == original
@@ -183,21 +165,19 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
     assert not store.exists()
 
 
-@pytest.mark.parametrize("unattended", (False, True))
-def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], unattended: bool) -> None:
-    monkeypatch.delenv("P8472BACKUP_SSH_HOST_FINGERPRINT", raising=False)
+def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, capsys: pytest.CaptureFixture[str]) -> None:
     identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{pinned_state.client_id}@{getfqdn()}")
     with (
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command = asyncio.run(ssh.prepare_ssh_connection("backup", pinned_state, unattended=unattended))
+        command = asyncio.run(ssh.prepare_ssh_connection("backup", pinned_state))
     assert "StrictHostKeyChecking=yes" in command
     assert command[:3] == ["ssh", "-l", "backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
-    assert run.await_count == (1 if unattended else 2)
-    assert prompt.call_count == (0 if unattended else 1)
-    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n") == (not unattended)
+    assert run.await_count == 2
+    prompt.assert_called_once()
+    assert capsys.readouterr().out.startswith("Add to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n")
     assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
 

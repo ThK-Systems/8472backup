@@ -43,10 +43,10 @@ try browsing or restoring a file with :doc:`recovery`.
 Initialize from a script
 ------------------------
 
-Use ``--unattended`` to run ``init`` without prompts. When ``init`` sets up SSH
-for an unknown remote host, provide its verified OpenSSH SHA256 fingerprint in
-``P8472BACKUP_SSH_HOST_FINGERPRINT``.
+Use ``--unattended`` to run ``init`` without prompts. It implies ``--skip-ssh``.
+Use ``--skip-ssh`` on its own for interactive registration with prepared SSH.
+Both options can be specified together.
 
-For ``--skip-ssh``, provision host trust and the client SSH identity first.
+Provision host trust and the client SSH identity before using these options.
 Authorize that identity on the server with the restricted connector command and
 set ``P8472BACKUP_CLIENT_ID`` to the UUID in that command.

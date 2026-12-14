@@ -57,8 +57,9 @@ class RepositoryOperations:
             elif not set_file.is_file() or set_file.read_text(encoding="utf-8") != contents:
                 raise FileExistsError(f"Backup set configuration already exists: {set_file}")
 
+        ssh_preconfigured = skip_ssh or unattended
         client_id = None
-        if skip_ssh:
+        if ssh_preconfigured:
             client_id_text = getenv("P8472BACKUP_CLIENT_ID")
             if not client_id_text:
                 raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
@@ -70,7 +71,7 @@ class RepositoryOperations:
             passphrase,
             client_id=client_id,
             id_hash=id_hash,
-            ssh_preconfigured=skip_ssh,
+            ssh_preconfigured=ssh_preconfigured,
         ) as (state_path, state):
             if new_set is not None:
                 set_file, contents = new_set
@@ -80,20 +81,20 @@ class RepositoryOperations:
                     output.flush()
                     link(output.name, set_file)
                 print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
-            if skip_ssh or unattended or path is not None:
+            if ssh_preconfigured or path is not None:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
             else:
                 ssh_config = self._choose_ssh_config()
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
 
-            asyncio.run(self._init_repository(server, state, ssh_config=ssh_config, unattended=unattended))
+            asyncio.run(self._init_repository(server, state, ssh_config=ssh_config))
 
         if unattended:
             return
         backup_directory = state_path.parent.parent
         print()
         print(f"Back up the contents of {backup_directory} regularly. It contains the client IDs and passphrases needed for recovery.")
-        if not skip_ssh and ssh_config is None:
+        if not ssh_preconfigured and ssh_config is None:
             print(f"Also back up the client SSH key at ~/.ssh/{CLIENT_SSH_IDENTITY}.")
         print()
         self._confirm_state_backup()
@@ -243,7 +244,7 @@ class RepositoryOperations:
 
         return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
 
-    async def _init_repository(self, server: str, state: ClientState, *, ssh_config: Path | None = None, unattended: bool = False) -> None:
+    async def _init_repository(self, server: str, state: ClientState, *, ssh_config: Path | None = None) -> None:
         """Register the client and its initial sets after any required SSH setup."""
         domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
@@ -258,7 +259,7 @@ class RepositoryOperations:
         if state.ssh_preconfigured:
             command = registered_ssh_command(state, server=server, ssh_config=ssh_config)
         else:
-            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config, unattended=unattended)
+            command = await prepare_ssh_connection(server, state, ssh_config=ssh_config)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
 
     @staticmethod

@@ -50,7 +50,7 @@ case "$state" in
                     '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
                     '--passphrase=[Set the shared backup passphrase]:passphrase:'
                     '--skip-ssh[Use prepared SSH settings]'
-                    '--unattended[Initialize without interactive prompts]'
+                    '--unattended[Initialize without prompts using prepared SSH]'
                     '1:server:_nothing'
                 )
                 ;;

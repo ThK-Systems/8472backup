@@ -127,7 +127,8 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
     assert len(ids) == 5 and all(UUID(value).version == 4 for value in ids)
 
 
-def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("options", (("--skip-ssh",), ("--unattended",), ("--unattended", "--skip-ssh")), ids=("interactive", "unattended", "both"))
+def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: tuple[str, ...]) -> None:
     config_directory = client_home / "config"
     config_directory.mkdir()
     (config_directory / "firstset.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
@@ -137,13 +138,16 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     monkeypatch.setenv("P8472BACKUP_CLIENT_ID", client_id)
     monkeypatch.setattr(state, "_STATE_DIRECTORY", state_directory)
 
+    unattended = "--unattended" in options
     with (
         patch.object(Log, "configure"),
         patch.object(ClientConnection, "exchange") as exchange,
-        patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
+        patch.object(repository_operations, "prepare_ssh_connection", side_effect=AssertionError("Unexpected SSH setup")),
+        patch("builtins.input", side_effect=AssertionError("Unexpected prompt") if unattended else ("Y", "Y")) as prompt,
     ):
-        main.main(["init", "backup.example.net", "--skip-ssh", "--unattended"])
+        main.main(["init", "backup.example.net", *options])
 
+    assert prompt.call_count == (0 if unattended else 2)
     exchange.assert_awaited_once()
     request = exchange.await_args
     assert request is not None
@@ -157,7 +161,28 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     assert saved["client"]["client_id"] == client_id
     assert saved["server"]["ssh_preconfigured"] is True
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
-    assert capsys.readouterr().out == ""
+    stdout = capsys.readouterr().out
+    if unattended:
+        assert stdout == ""
+    else:
+        assert "Back up the contents of" in stdout
+
+
+def test_unattended_init_requires_prepared_client_id(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("P8472BACKUP_CLIENT_ID", raising=False)
+    source = client_home / "documents"
+    source.mkdir()
+    config_directory = client_home / "config"
+    with (
+        patch.object(repository_operations, "find_config_dir", return_value=config_directory),
+        patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
+        pytest.raises(ValueError, match="Set P8472BACKUP_CLIENT_ID"),
+    ):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=False, unattended=True, path=str(source))
+
+    assert not config_directory.exists()
+    assert not (client_home / "8472backup").exists()
+    assert not (client_home / ".ssh").exists()
 
 
 def test_state_uses_ip_and_generates_passphrase(client_home: Path) -> None:
