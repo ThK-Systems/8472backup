@@ -7,7 +7,7 @@ _8472backup()
     local command="${words[1]-}" options='-h --help' start=2
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
-            version init add-set list-state repo-info
+            version show-set-config init add-set list-state repo-info
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -16,7 +16,7 @@ _8472backup()
 
     case "$command" in
         -*)
-            options+=' --version --show-set-config --server'
+            options+=' --version'
             start=1
             ;;
         init)
@@ -44,7 +44,7 @@ _8472backup()
         mount)
             options+=' --server --set --snapshot --absolute-path --foreground -o'
             ;;
-        version|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
+        version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
             options+=' --server'
             ;;
         *) return ;;
@@ -53,7 +53,7 @@ _8472backup()
         backup|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
-    local value_options='--server --show-set-config --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components -o'
+    local value_options='--server --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"

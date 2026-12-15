@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Replace the global `--show-set-config` option with the `show-set-config SET [--server SERVER]` command.
 - Add `--quiet` to `backup`, `check`, `prune`, `cleanup`, and `compact` for scheduled runs that should only produce output on failure.
 - Allow mounting snapshots via `/etc/fstab` using the generic `fuse` type.
 - Show the cleanup command for the affected backup set and server when an interrupted run blocks a backup.

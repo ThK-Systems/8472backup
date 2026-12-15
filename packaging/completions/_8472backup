@@ -5,6 +5,7 @@ local -A opt_args
 local -a subcommands completion_options
 subcommands=(
     'version:Show the server version'
+    'show-set-config:Print the merged backup set configuration'
     'init:Initialize a backup repository'
     'add-set:Register a backup set'
     'list-state:Show local registration state'
@@ -28,8 +29,6 @@ subcommands=(
 _arguments -C -S -A '-*' \
     '(-h --help)'{-h,--help}'[Show help]' \
     '--version[Print the client version]' \
-    '--show-set-config=[Print the merged backup set configuration]:backup set:' \
-    '--server=[Apply server overrides to --show-set-config]:server:' \
     '1:command:->commands' \
     '*::argument:->arguments'
 
@@ -39,9 +38,11 @@ case "$state" in
         ;;
     arguments)
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
-        if [[ $words[1] != init ]]; then
-            completion_options+=('--server=[Select a registered server]:server:')
-        fi
+        case "$words[1]" in
+            init) ;;
+            show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
+            *) completion_options+=('--server=[Select a registered server]:server:') ;;
+        esac
         case "$words[1]" in
             backup|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
         esac
@@ -105,7 +106,7 @@ case "$state" in
                     '(--repository-only)--verify-data[Verify all referenced file chunks]'
                 )
                 ;;
-            backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
+            show-set-config|backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
             remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
             version|list-state|remove-repo|compact) ;;

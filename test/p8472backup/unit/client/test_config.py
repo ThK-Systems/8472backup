@@ -102,7 +102,7 @@ def test_show_set_config_merges_client_defaults_for_unregistered_servers(config_
     monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
     (config_dir / "client.toml").write_text('[common]\none_file_system = true\n[scripts]\nbefore-backup = ["client-before"]\n')
     (config_dir / "firstset.toml").write_text(_SET_CONFIG + '[retention]\ndays = 7\n[retention.server."backup.example.net"]\nmonths = 3\n[scripts]\nbefore-backup = ["set-before"]\n')
-    arguments = ["--show-set-config", "firstset"]
+    arguments = ["show-set-config", "firstset"]
     if server is not None:
         arguments.extend(("--server", server))
 
@@ -157,7 +157,7 @@ days = 5
     )
 
     with patch.object(Log, "configure"):
-        main.main(["--server", "192.0.2.42", "--show-set-config", "preview"])
+        main.main(["show-set-config", "preview", "--server", "192.0.2.42"])
     output = capsys.readouterr()
     assert output.err == ""
     assert state.passphrase not in output.out
@@ -167,7 +167,7 @@ days = 5
     assert settings["compression"] == {"algorithm": "lz4"}
 
     with patch.object(Log, "configure"):
-        main.main(["--show-set-config", "preview", "--server", "unregistered.example.net"])
+        main.main(["show-set-config", "preview", "--server", "unregistered.example.net"])
     settings = loads(capsys.readouterr().out)
     assert settings["retention"] == {"days": 5}
     assert settings["compression"] == {"padding": True}
@@ -191,7 +191,7 @@ values = [{level = 1.5, starts = 07:00:00}, {limit = inf}]
 def test_show_set_config_reports_a_missing_set(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
     with patch.object(Log, "configure"), patch.object(Log, "error") as error, pytest.raises(SystemExit) as failure:
-        main.main(["--show-set-config", "missing"])
+        main.main(["show-set-config", "missing"])
     assert failure.value.code == 1
     error.assert_called_once_with("%s failed: %s", "Show-set-config", "Unknown backup set: missing")
     assert capsys.readouterr().out == ""
@@ -200,12 +200,13 @@ def test_show_set_config_reports_a_missing_set(config_dir: Path, monkeypatch: py
 @pytest.mark.parametrize(
     ("arguments", "message"),
     (
-        (["--show-set-config", "firstset", "backup", "firstset"], "--show-set-config cannot be combined with a command"),
-        (["--server", "backup.example.net", "version"], "--server before a command requires --show-set-config"),
+        (["--show-set-config=firstset"], "unrecognized arguments: --show-set-config"),
+        (["--server=backup.example.net", "show-set-config", "firstset"], "unrecognized arguments: --server"),
+        (["show-set-config"], "the following arguments are required: SET"),
         ([], "the following arguments are required: command"),
     ),
 )
-def test_show_set_config_cannot_be_combined_with_other_commands(arguments: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_client_rejects_invalid_command_arguments(arguments: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as failure:
         main.main(arguments)
     assert failure.value.code == 2

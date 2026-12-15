@@ -9,27 +9,15 @@ Square brackets mark optional arguments. A vertical bar separates alternatives.
    8472backup COMMAND [ARGUMENTS] [OPTIONS]
    8472backup -h | --help
    8472backup --version
-   8472backup --show-set-config SET [--server SERVER]
 
 * ``-h``, ``--help`` shows the available commands. Run
   ``8472backup COMMAND --help`` for the syntax of one command.
 * ``--version`` prints the local client version. Use :ref:`version <client-command-version>`
   to query the server version.
-* ``--show-set-config SET`` prints the settings defined in ``client.toml`` and
-  ``SET.toml`` for the named backup set. The TOML output includes only explicitly
-  configured values. Add ``--server SERVER`` to preview the settings for that
-  server. Both previews read local files only. See :doc:`config-files` for
-  supported settings and defaults.
 
-.. code-block:: console
-
-   $ 8472backup --show-set-config Documents
-   $ 8472backup --show-set-config Documents --server backup.example.net
-
-Use ``--show-set-config`` without a command. After a command that accepts
-``--server``, that option selects a registered server by saved name or IP
-address. It can be omitted when exactly one server is registered. ``init``
-takes the server address as a positional argument.
+Commands that connect to a registered server use ``--server`` to select it by
+saved name or IP address. Omit the option when exactly one server is
+registered. ``init`` takes the server address as a positional argument.
 
 For scheduled runs, use ``--quiet`` after ``backup``, ``check``, ``prune``,
 ``cleanup``, or ``compact``. A successful run leaves stdout and stderr empty.
@@ -57,6 +45,27 @@ Print the version of the selected backup server.
 
    $ 8472backup version
    $ 8472backup version --server backup.example.net
+
+show-set-config
+^^^^^^^^^^^^^^^
+
+Print the merged settings from the local ``client.toml`` and ``SET.toml`` as
+TOML. The preview includes only explicitly configured values. See
+:doc:`config-files` for supported settings and defaults.
+
+.. code-block:: text
+
+   8472backup show-set-config SET [--server SERVER] [--help]
+
+* ``SET`` is the backup-set configuration filename without ``.toml``.
+* ``--server SERVER`` applies local overrides for the given server name or IP
+  address. Omit it to preview the configuration without server overrides.
+* ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup show-set-config Documents
+   $ 8472backup show-set-config Documents --server backup.example.net
 
 init
 ^^^^

@@ -4,7 +4,6 @@ import argparse
 import asyncio
 from contextlib import nullcontext
 from pathlib import Path
-from typing import cast
 from uuid import UUID
 
 from p8472backup import __version__
@@ -33,13 +32,14 @@ def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = _MainParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("--show-set-config", metavar="SET", help="Print the merged backup set configuration as TOML")
-    parser.add_argument("--server", dest="config_server", metavar="SERVER", help="Apply server overrides to --show-set-config")
     commands = parser.add_subparsers(dest="command", parser_class=argparse.ArgumentParser)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     quiet_help = "Only report errors (for scheduled runs)"
     commands.add_parser("version", parents=[server_options], help="Show the server version")
+    show_set_config = commands.add_parser("show-set-config", help="Print the merged backup set configuration as TOML")
+    show_set_config.add_argument("name", metavar="SET", help="Backup-set config name (without .toml)")
+    show_set_config.add_argument("--server", metavar="SERVER", help="Apply local overrides for this server name or IP address")
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
     init_sets = init.add_mutually_exclusive_group()
@@ -106,13 +106,7 @@ def main(argv: list[str] | None = None) -> None:
     mount.add_argument("--absolute-path", action="store_true", help="Show full archived source paths inside each snapshot")
     mount.add_argument("-o", dest="fuse_options", action="append", default=[], metavar="OPTIONS", help="Accept read-only FUSE mount options (ro,nodev,nosuid,noexec)")
     args = parser.parse_args(argv)
-    if args.show_set_config is not None:
-        if args.command is not None:
-            parser.error("--show-set-config cannot be combined with a command")
-        args.command = "show-set-config"
-    elif args.config_server is not None:
-        parser.error("--server before a command requires --show-set-config")
-    elif args.command is None:
+    if args.command is None:
         parser.error("the following arguments are required: command")
     elif args.command == "mount":
         unsupported = {option for options in args.fuse_options for option in options.split(",")} - {"ro", "nodev", "nosuid", "noexec"}
@@ -125,7 +119,7 @@ def main(argv: list[str] | None = None) -> None:
         with Log.quiet() if getattr(args, "quiet", False) else nullcontext():
             match args.command:
                 case "show-set-config":
-                    operations.show_set_config(cast("str", args.show_set_config), server=args.config_server)
+                    operations.show_set_config(args.name, server=args.server)
                 case "init":
                     operations.init(
                         args.server,

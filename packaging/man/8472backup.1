@@ -11,16 +11,18 @@ Show client usage or, after a command, command-specific usage.
 .TP
 .B \-\-version
 Print the local client version.
-.TP
-\fB\-\-show\-set\-config\fR \fISET\fR [\fB\-\-server\fR \fISERVER\fR]
-Print the merged configuration of a backup set as TOML.
 .SH COMMANDS
-Except for \fBinit\fR, each command below accepts
+Except for \fBinit\fR and \fBshow\-set\-config\fR, each command below accepts
 \fB\-\-server\fR \fISERVER\fR to select a registered server by name or IP address.
 .PP
 \fBversion\fR
 .RS
 Print the version of the selected server.
+.RE
+.PP
+\fBshow\-set\-config\fR \fISET\fR [\fB\-\-server\fR \fISERVER\fR]
+.RS
+Print the merged local configuration of a backup set as TOML.
 .RE
 .PP
 \fBinit\fR \fISERVER\fR [[\fB\-\-sets\fR \fINAMES\fR]... | \fB\-\-path\fR \fIPATH\fR] [\fB\-\-hash\fR {\fBsha256\fR|\fBblake3\fR}]
