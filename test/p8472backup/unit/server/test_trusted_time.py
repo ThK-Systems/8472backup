@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from ipaddress import ip_address
 from pathlib import Path
 from textwrap import dedent
 from unittest.mock import AsyncMock, Mock
@@ -345,17 +346,22 @@ def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize(
-    ("host", "protocol", "cert_days", "refresh_days", "error"),
+    ("host", "protocol", "cert_days", "refresh_days", "trust", "error"),
     [
-        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "Complete TLS exchange"),
-        ("two.example", ssl.TLSVersion.TLSv1_3, 0, None, "VerificationError"),
-        ("one.example", ssl.TLSVersion.TLSv1_2, 0, None, "protocol version"),
-        ("one.example", ssl.TLSVersion.TLSv1_3, 10, 10, "Complete TLS exchange"),
-        ("one.example", ssl.TLSVersion.TLSv1_3, 0, 10, "certificate verify failed"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "bundle", "Complete TLS exchange"),
+        ("two.example", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "VerificationError"),
+        ("one.example", ssl.TLSVersion.TLSv1_2, 0, None, "bundle", "protocol version"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 10, 10, "directory", "Complete TLS exchange"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, 10, "directory", "certificate verify failed"),
+        ("127.0.0.1", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "Complete TLS exchange"),
+        ("127.0.0.2", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "VerificationError"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "untrusted", "certificate verify failed"),
     ],
 )
-def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, host: str, protocol: ssl.TLSVersion, cert_days: int, refresh_days: int | None, error: str) -> None:
-    pytest.importorskip("OpenSSL", minversion="26.4.0")
+def test_nts_tls_checks_identity_and_closes_with_alert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, host: str, protocol: ssl.TLSVersion, cert_days: int, refresh_days: int | None, trust: str, error: str
+) -> None:
+    openssl = pytest.importorskip("OpenSSL", minversion="26.4.0")
     pytest.importorskip("cryptography", minversion="49.0.0")
     x509 = pytest.importorskip("cryptography.x509")
     ec = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ec")
@@ -381,17 +387,25 @@ def test_nts_tls_checks_identity_and_closes_with_alert(tmp_path: Path, monkeypat
         builder.subject_name(leaf_name)
         .public_key(leaf_key.public_key())
         .serial_number(2)
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName("one.example")]), critical=False)
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("one.example"), x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
         .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
         .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
         .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
     ca_path, leaf_path, key_path = tmp_path / "ca.pem", tmp_path / "server.pem", tmp_path / "key.pem"
-    ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-    leaf_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
-    key_path.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    ca_pem = ca.public_bytes(serialization.Encoding.PEM)
+    ca_dir = tmp_path / "trust"
+    ca_dir.mkdir()
+    monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir))
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_path))
+    if trust == "bundle":
+        ca_path.write_bytes(ca_pem)
+    elif trust == "directory":
+        name_hash = openssl.crypto.X509.from_cryptography(ca).subject_name_hash()
+        (ca_dir / f"{name_hash:08x}.0").write_bytes(ca_pem)
+    leaf_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM) + (ca_pem if trust == "untrusted" else b""))
+    key_path.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     clock = TrustedTime((host,))
     if refresh_days is not None:
         # Establish the trusted UTC that the refresh must use even if the OS clock disagrees.
@@ -464,9 +478,9 @@ def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Pa
         globals_ = run_worker.__globals__
         dns_started = Event()
         tls = SimpleNamespace(Context=Mock(), Error=OSError, TLS_CLIENT_METHOD=0, TLS1_3_VERSION=0, VERIFY_PEER=0)
-        verify = SimpleNamespace(Store=Mock(), VerificationError=ValueError)
+        verify = SimpleNamespace(VerificationError=ValueError)
         errors = SimpleNamespace(InvalidTag=ValueError, UnsupportedAlgorithm=ValueError)
-        modules = {{"OpenSSL.SSL": tls, "cryptography.x509": Mock(), "cryptography.exceptions": errors, "cryptography.x509.verification": verify}}
+        modules = {{"OpenSSL.SSL": tls, "cryptography.exceptions": errors, "cryptography.x509.verification": verify}}
 
         def query(host, *_args):
             if host == "one.example":

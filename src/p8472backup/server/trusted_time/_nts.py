@@ -7,7 +7,6 @@ import asyncio
 import math
 import re
 import socket
-import ssl
 import struct
 import sys
 import time
@@ -252,7 +251,7 @@ def _receive_response(udp: socket.socket, deadline: float, key: bytes, uid: byte
         return server_receive, server_transmit, uncertainty, received
 
 
-def _query(host: str, deadline: float, context: object, trust_store: object, verification_time: datetime | None = None) -> Sample:
+def _query(host: str, deadline: float, context: object, verification_time: datetime | None = None) -> Sample:
     """Authenticate one source and return its UTC interval at receipt."""
     tls = import_module("OpenSSL.SSL")
     x509 = import_module("cryptography.x509")
@@ -272,13 +271,14 @@ def _query(host: str, deadline: float, context: object, trust_store: object, ver
         connection.do_handshake()
         if connection.get_alpn_proto_negotiated() != _NTS_ALPN:
             raise ValueError("NTS-KE ALPN not negotiated")
-        chain = connection.get_peer_cert_chain(as_cryptography=True)
+        # VERIFY_PEER has validated the chain against OpenSSL's trust store.
+        chain = connection.get_verified_chain(as_cryptography=True)
         if not chain:
-            raise ValueError("Missing NTS-KE TLS certificate")
-        policy = verification.PolicyBuilder().store(trust_store)
+            raise ValueError("Missing verified NTS-KE TLS certificate chain")
+        policy = verification.PolicyBuilder().store(verification.Store([chain[-1]]))
         if verification_time is not None:
             policy = policy.time(verification_time)
-        policy.build_server_verifier(subject).verify(chain[0], chain[1:])
+        policy.build_server_verifier(subject).verify(chain[0], chain[1:-1])
         validity = (cast(datetime, chain[0].not_valid_before_utc).timestamp(), cast(datetime, chain[0].not_valid_after_utc).timestamp())
         if validity[1] - validity[0] >= _NTP_ERA:
             raise ValueError("TLS certificate validity does not identify a unique NTP era")
@@ -324,7 +324,6 @@ def _query(host: str, deadline: float, context: object, trust_store: object, ver
 def _run_worker(deadline: float, sources: list[str], verification_time: datetime | None = None) -> None:
     """Check all sources with the same certificate verification time during a refresh."""
     tls = import_module("OpenSSL.SSL")
-    x509 = import_module("cryptography.x509")
     crypto_errors = import_module("cryptography.exceptions")
     verification = import_module("cryptography.x509.verification")
     context = tls.Context(tls.TLS_CLIENT_METHOD)
@@ -337,10 +336,8 @@ def _run_worker(deadline: float, sources: list[str], verification_time: datetime
             raise RuntimeError("NTS-KE TLS context has no certificate store")
         store.set_time(verification_time)
     context.set_alpn_protos([_NTS_ALPN])
-    roots = ssl.create_default_context().get_ca_certs(binary_form=True)
-    trust_store = verification.Store([x509.load_der_x509_certificate(root) for root in roots])
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        queries = {pool.submit(_query, source, deadline, context, trust_store, verification_time): index for index, source in enumerate(sources)}
+        queries = {pool.submit(_query, source, deadline, context, verification_time): index for index, source in enumerate(sources)}
         for query in as_completed(queries):
             index = queries[query]
             try:
@@ -355,4 +352,4 @@ if __name__ == "__main__":
     try:
         _run_worker(float(sys.argv[1]), sys.argv[3:], datetime.fromisoformat(sys.argv[2]) if sys.argv[2] else None)
     except ImportError as error:
-        raise SystemExit("NTS requires Debian python3-cryptography and python3-openssl") from error
+        raise SystemExit("NTS requires cryptography and pyOpenSSL") from error
