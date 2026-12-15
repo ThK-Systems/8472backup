@@ -114,11 +114,15 @@ class RepositoryOperations:
         return directory / f"{name}.toml", format_backup_set({"common": {"paths": [str(source)]}}) + "\n"
 
     def list_state(self, *, server: str | None) -> None:
-        """Print the saved server, client, sets and their key domains."""
+        """Print the saved repository and backup-set state."""
         with locked_client_state(server) as (_, state, _):
+            deletion_status = "marked for deletion"
+            repository_status = deletion_status if state.repository_deleted else "active"
+            default_set_status = "inactive" if state.repository_deleted else "active"
             print(f"Server: {state.fqdn or state.ip}")
             print(f"Client UUID: {state.client_id}")
             print(f"Default key domain: {state.default_key_id}")
+            print(f"Repository status: {repository_status}\n")
             set_rows = []
             name_width = len("SET")
             for name, set_id in sorted(state.backup_sets.items()):
@@ -126,7 +130,7 @@ class RepositoryOperations:
                 label_width = sum(2 if east_asian_width(char) in ("W", "F") else 1 for char in label if category(char) not in ("Mn", "Me", "Cf"))
                 name_width = max(name_width, label_width)
                 domain = state.backup_set_keys.get(name, state.default_key_id)
-                status = "deleted" if name in state.deleted_backup_sets else "active"
+                status = deletion_status if name in state.deleted_backup_sets else default_set_status
                 set_rows.append((label, label_width, set_id, domain, status))
 
             uuid_width = len(str(state.client_id))

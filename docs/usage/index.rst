@@ -112,7 +112,9 @@ list-state
 ^^^^^^^^^^
 
 Show the client, backup set, and key domain IDs recorded in local state,
-along with each set's status.
+along with the repository and backup-set statuses. A set individually marked
+for deletion shows ``marked for deletion``. Other sets show ``inactive`` once
+the repository is marked for deletion.
 
 .. code-block:: text
 
@@ -128,7 +130,7 @@ along with each set's status.
 repo-info
 ^^^^^^^^^
 
-Show repository details and pack storage usage.
+Show the repository status, details, and pack storage usage reported by the server.
 
 .. code-block:: text
 

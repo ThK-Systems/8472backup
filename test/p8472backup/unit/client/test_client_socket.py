@@ -1712,7 +1712,7 @@ def test_repo_info_counts_snapshots_and_finalized_packs_by_key_domain(tmp_path: 
         backup_set_names={first: "first", photos: "photos", archive: "archive"},
     )
     caplog.set_level(logging.INFO, logger="p8472backup")
-    heading = f"Server: backup.example.net\nClient UUID: {state.client_id}\n"
+    heading = f"Server: backup.example.net\nClient UUID: {state.client_id}\nRepository status: active\n"
 
     async def check() -> None:
         socket_path = tmp_path / "server.sock"
@@ -2443,7 +2443,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
         assert await _run_client(environment | {"PATH": ""}, "list-state", "--server", "127.0.0.1") == (
             0,
             (
-                f"Server: {state.fqdn or state.ip}\nClient UUID: {state.client_id}\nDefault key domain: {state.default_key_id}\n"
+                f"Server: {state.fqdn or state.ip}\nClient UUID: {state.client_id}\nDefault key domain: {state.default_key_id}\nRepository status: active\n\n"
                 "SET            SET UUID                              KEY DOMAIN UUID                       STATUS\n"
                 + "".join(f"{json.dumps(name):<13}  {set_id}  {state.key_id_for_set(set_id)}  active\n" for name, set_id in sorted(state.backup_sets.items()))
             ).encode(),
@@ -2689,6 +2689,12 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
     storage.mkdir()
     facade = ServerFacade(storage, server_fqdn="backup.example.net")
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    saved = client_state._read_state(state_path)
+    second = uuid4()
+    state_path.write_text(
+        replace(saved, backup_sets={**saved.backup_sets, "second": second}, backup_set_hashes={**saved.backup_set_hashes, "second": ObjectIdHash.BLAKE3}).to_toml(),
+        encoding="utf-8",
+    )
     original = state_path.read_bytes()
     state = tomllib.loads(original.decode())
     client_id = UUID(state["client"]["client_id"])
@@ -2706,11 +2712,15 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
             assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: Backup repository not found on the server\n")
             assert state_path.read_bytes() == original
 
-            repo = facade.init_repository(client_id, {first: key_id}, backup_set_names={first: "first"})
+            repo = facade.init_repository(client_id, {first: key_id, second: key_id}, backup_set_names={first: "first", second: "second"})
             with RepositoryLock(repo.path):
                 assert await _run_client(version_environment, "remove-repo") == (1, b"", b"ERROR Remove-repo failed: Repository removal failed\n")
             assert state_path.read_bytes() == original
 
+            root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+            facade.backup(client_id, first, iter(((root, BytesIO(b"r")),)), prune="")
+            assert await _run_client(version_environment, "remove-set", "second") == (0, b"", b"")
+            state["backup_sets"]["second"]["deleted"] = True
             assert await _run_client(version_environment, "remove-repo", "--server", "192.0.2.42") == (0, b"", b"")
             metadata = json.loads((repo.path / "repository.json").read_bytes())
             assert metadata["deleted"] is True
@@ -2718,6 +2728,16 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
             state["client"]["repository_deleted"] = True
             assert tomllib.loads(state_path.read_text(encoding="utf-8")) == state
             assert state_path.stat().st_mode & 0o777 == 0o600
+
+            status, state_output, error = await _run_client(version_environment | {"PATH": ""}, "list-state")
+            assert status == 0 and not error
+            assert b"Repository status: marked for deletion\n" in state_output
+            assert f'"first"   {first}  {key_id}  inactive\n'.encode() in state_output
+            assert f'"second"  {second}  {key_id}  marked for deletion\n'.encode() in state_output
+            status, report, error = await _run_client(version_environment, "repo-info")
+            assert status == 0 and not error
+            assert b"Repository status: marked for deletion\n" in report
+            assert b"Published snapshots: 1\n" in report
 
             marked = state_path.stat()
             assert await _run_client(version_environment, "remove-repo") == (0, b"", b"")

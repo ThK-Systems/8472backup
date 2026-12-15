@@ -223,7 +223,8 @@ class ServerFacade:
             backup_set = None if backup_set_name is None else repository.get_backup_set_by_name(backup_set_name)
             snapshot_count, pack_bytes = SnapshotService().repository_usage(repository, lock, backup_set=backup_set)
             pack_size = _format_pack_size(pack_bytes)
-            lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}"]
+            status = "marked for deletion" if repository.deleted else "active"
+            lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}", f"Repository status: {status}"]
             if backup_set is None:
                 lines.extend((f"Backup sets: {len(repository.backup_sets)}", f"Published snapshots: {snapshot_count}", f"Pack size: {pack_size}"))
             else:

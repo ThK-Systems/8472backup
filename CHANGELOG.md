@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Show the repository status in `list-state` and `repo-info` and distinguish inactive sets from sets individually marked for deletion.
 - Add a Read the Docs client reference with syntax, arguments, options, and examples for every command.
 - Document client and backup-set configuration options and defaults on a dedicated Read the Docs page.
 - Fix the sample client configuration by placing the memory target under `[common]`.
