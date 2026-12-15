@@ -203,9 +203,7 @@ def test_restores_encrypted_tree_from_packs_and_consumes_the_reused_root(tmp_pat
     data = b"encrypted backup content\n" * 128
     (nested / os.fsdecode(filename)).write_bytes(data)
     (nested / "exclude").touch()
-    link_path = source / "link"
-    link_path.symlink_to("nested")
-    link_target = os.readlink(link_path)
+    (source / "link").symlink_to("nested")
     (tmp_path / "empty").touch()
     set_file = tmp_path / "set.toml"
     set_file.write_text(
@@ -229,13 +227,16 @@ exclusions = ["exclude"]
                 root_records.append((obj, body))
             yield obj, body
 
-    readlink = os.readlink
+    entry_metadata = backup_client._entry_metadata
+    access_times: dict[Path, int] = {}
 
-    def unchanged_link(path: Path, *, dir_fd: int | None = None) -> str:
-        # Some filesystems update symlink access times on every readlink.
-        return link_target if path == link_path else readlink(path, dir_fd=dir_fd)
+    def metadata_with_stable_atime(path: Path, info: os.stat_result, entry_type: str, *, fd: int | None = None) -> dict[str, object]:
+        # Accesses between backups can change atime and thus the snapshot root.
+        metadata = entry_metadata(path, info, entry_type, fd=fd)
+        metadata["atime_ns"] = access_times.setdefault(path, info.st_atime_ns)
+        return metadata
 
-    with patch.object(os, "readlink", side_effect=unchanged_link):
+    with patch.object(backup_client, "_entry_metadata", side_effect=metadata_with_stable_atime):
         first = facade.backup(client_id, set_id, records(), prune="")
         second = facade.backup(client_id, set_id, records(), prune="")
 
