@@ -12,21 +12,49 @@ Save the recovery material
   Each contains the server address, client and backup-set IDs, key-domain
   assignments, and the passphrase needed to unlock the server's protected
   keys. Keep the original filenames.
+
+  If a state file is missing, your backup administrator may be able to recover
+  the client, backup-set, and key-domain UUIDs from the repository metadata.
+  Keep your own copy of the complete state. **If you lose the original
+  passphrase, the protected keys remain locked.**
+
 * If you use managed SSH, save ``~/.ssh/8472backup-client`` and the server's
   pinned entries in ``~/.ssh/known_hosts``. Keep the public key
   ``~/.ssh/8472backup-client.pub`` so you can authorize it again if needed.
+
+  If you lose the SSH identity, ask your backup administrator to authorize a
+  replacement public key for the same client UUID using the existing restricted
+  connector command. Retain the verified ``known_hosts`` entry, including its
+  ``8472backup-server-<client-uuid>`` alias.
+
 * If you use custom or preconfigured SSH, save the configuration, identity
   files, and verified host-key entries used for the connection. Include files
   referenced by your SSH configuration. Preserve ``client.toml`` if it selects
   a custom SSH configuration. See :doc:`usage/config-files` and the
   `OpenSSH client configuration manual <https://man.openbsd.org/ssh_config>`_.
+
+  If you lose these files, work with your backup administrator to recreate
+  the connection settings for the same registration. You need an authorized
+  SSH identity and a verified server host key.
+
 * Save your ``client.toml``, backup-set TOMLs, and any referenced rule files
   and hooks if you want to resume backups from the replacement client.
+
+  If these files were included in a snapshot, you can recover them once you
+  have regained access to the repository.
 
 Keep an encrypted copy of the recovery material away from the original client
 and accessible independently of this backup repository. Refresh it after
 changes to server registrations, backup sets, or SSH access. Before a recovery
 rehearsal, record the checksum of a test file from the version you back up.
+
+We recommend provisioning 8472backup with Ansible and using Ansible Vault to
+encrypt the saved state and secrets. Keep access to the vault password separate
+from the encrypted files so your playbook can restore them on a replacement
+client. See the `Ansible Vault documentation
+<https://docs.ansible.com/projects/ansible/latest/vault_guide/index.html>`_.
+
+We plan to develop an Ansible role to set up and maintain 8472backup.
 
 Prepare the replacement client
 ------------------------------
@@ -64,9 +92,7 @@ fresh SSH directory and an ``ssh`` directory in the recovery copy.
 If the replacement account already has a ``known_hosts`` file, keep its entries
 and add the verified entry for this backup server, including its managed alias
 when applicable. For a custom or preconfigured connection, restore the original
-SSH configuration and arrange access to its identity. If the SSH identity needs
-to be replaced, have the server operator authorize the new public key for the
-same client UUID using the existing restricted connector command.
+SSH configuration and arrange access to its identity.
 
 Recover and verify a file
 -------------------------
