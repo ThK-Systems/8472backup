@@ -11,8 +11,8 @@ from typing import Self
 from p8472backup.client.config import find_config_dir, ssh_config_for_server
 from p8472backup.client.ssh import registered_ssh_command
 from p8472backup.client.state import ClientState
-from p8472backup.common.error import ServerBusyError
-from p8472backup.protocol.header import ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, BackupSubAction, FrameHeader, InitSubAction
+from p8472backup.common.error import BackupCleanupRequiredError, ServerBusyError
+from p8472backup.protocol.header import BACKUP_CLEANUP_REQUIRED, ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, BackupSubAction, FrameHeader, InitSubAction
 
 
 _WRITE_BLOCK_SIZE = 64 * 1024
@@ -111,6 +111,8 @@ class ClientConnection:
                 error = result.decode("utf-8")
                 if not error.isprintable():
                     raise ValueError(f"Invalid {action.name.lower()} error response")
+                if action == Action.BACKUP and request.sub_action == BackupSubAction.START and error == BACKUP_CLEANUP_REQUIRED:
+                    raise BackupCleanupRequiredError(error)
                 raise ValueError(error)
             return result
 

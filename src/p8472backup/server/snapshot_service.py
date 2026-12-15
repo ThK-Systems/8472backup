@@ -14,7 +14,7 @@ from typing import BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, TYPE_SNAPSHOT, Object, ObjectId
-from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
+from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest, parse_prune_rule
 from p8472backup.server import trusted_time
@@ -139,7 +139,7 @@ class SnapshotService:
         directory = self._backup_directory(repository.snapshots_root / str(backup_set.backup_set_id), lock)
         if any(path.name.startswith(_RUN_MARKER_PREFIX) for path in directory.iterdir()):
             if not auto_cleanup:
-                raise InconsistentStateError(f"Cleanup required for backup set {backup_set.backup_set_id}")
+                raise BackupCleanupRequiredError(f"Cleanup required for backup set {backup_set.backup_set_id}")
             self.cleanup(repository, backup_set, lock)
 
         snapshot_id = uuid4()

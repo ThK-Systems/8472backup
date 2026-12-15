@@ -27,6 +27,7 @@ MOUNT_LIST_WITH_TIMESTAMPS = b"\x01"
 MOUNT_SNAPSHOT_UNAVAILABLE = "Snapshot is no longer published"
 MOUNT_REPOSITORY_BUSY = "Backup repository is busy; retry later"
 MOUNT_READ_FAILED = "Mount request failed"
+BACKUP_CLEANUP_REQUIRED = "An interrupted backup run requires cleanup."
 UUID_BYTES = 16
 CLIENT_ID_BYTES = UUID_BYTES
 _HEADER = Struct("!HHHIQ")

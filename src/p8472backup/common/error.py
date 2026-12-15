@@ -5,6 +5,10 @@ class InconsistentStateError(RuntimeError):
     """Indicate inconsistent repository state."""
 
 
+class BackupCleanupRequiredError(InconsistentStateError):
+    """Indicate that an interrupted run blocks a new backup."""
+
+
 class ServerBusyError(BlockingIOError):
     """Indicate that the server cannot admit another operation yet."""
 

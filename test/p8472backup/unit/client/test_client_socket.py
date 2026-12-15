@@ -1756,6 +1756,42 @@ def test_repo_info_counts_snapshots_and_finalized_packs_by_key_domain(tmp_path: 
     assert any(" action=REPO_INFO " in message for message in caplog.messages)
 
 
+def test_backup_reports_how_to_clean_up_an_interrupted_run(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    name, set_id, key_id = "first set", state.backup_sets["first"], state.default_key_id
+    state = replace(state, backup_sets={name: set_id}, backup_set_hashes={name: ObjectIdHash.BLAKE3})
+    state_path.write_text(state.to_toml(), encoding="utf-8")
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: name}, protected_keys={key_id: protected})
+    (tmp_path / "source").write_bytes(b"backup contents")
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / f"{name}.toml"
+    config.write_text('[common]\npaths = ["../source"]\n', encoding="utf-8")
+    marker = repository.snapshots_root / str(set_id) / f".in-progress-{uuid4()}"
+    marker.touch()
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            diagnostic = b"ERROR Backup failed: An interrupted backup run for 'first set' requires cleanup.\n"
+            hint = b"Run: 8472backup cleanup --set 'first set' --server backup.example.net\n"
+            assert await _run_client(version_environment, "backup", name) == (1, b"", diagnostic + hint)
+            server_options = ("--server", "backup.example.net")
+            assert await _run_client(version_environment, "backup", name, *server_options) == (1, b"", diagnostic + hint)
+            assert marker.is_file()
+            assert not facade.list(state.client_id).backup_sets[0].snapshots
+            assert await _run_client(version_environment, "cleanup", "--set", name, *server_options) == (0, b"", b"INFO Cleaned up 1 interrupted backup run in 'first set'.\n")
+            assert not marker.exists()
+            committed = _assert_committed_snapshot(await _run_client(version_environment, "backup", name, *server_options), name)
+            assert facade.list(state.client_id).backup_sets[0].snapshots[0].snapshot_id == committed
+
+    asyncio.run(check())
+
+
 def test_cleanup_uses_active_server_sets_and_keeps_other_runs(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     original = state_path.read_bytes()

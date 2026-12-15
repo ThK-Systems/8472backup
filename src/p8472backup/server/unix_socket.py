@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object
-from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError, ServerBusyError
+from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -759,7 +759,10 @@ def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read
 async def _backup_error(writer: asyncio.StreamWriter, request: header.FrameHeader, error: Exception) -> None:
     """Log a backup error and send a bounded response to the matching request."""
     Log.warning("Backup request failed request_id=%d reason=%s", request.request_id, type(error).__name__)
-    payload = str(error).encode("utf-8") if isinstance(error, ValueError) else b"Backup announcement failed"
+    if isinstance(error, BackupCleanupRequiredError):
+        payload = header.BACKUP_CLEANUP_REQUIRED.encode("utf-8")
+    else:
+        payload = str(error).encode("utf-8") if isinstance(error, ValueError) else b""
     if not payload or len(payload) > header.MAX_ERROR_BYTES or not payload.decode("utf-8").isprintable():
         payload = b"Backup announcement failed"
     await _reply(writer, request, header.ERROR_SUB_ACTION, payload)

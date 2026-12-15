@@ -204,7 +204,8 @@ backup
 ^^^^^^
 
 Run a push backup on the selected server. The client reports the committed
-snapshot UUID for each successful set on stderr.
+snapshot UUID for each successful set on stderr. When an interrupted run
+blocks a backup, the error shows the cleanup command for that set and server.
 
 .. code-block:: text
 

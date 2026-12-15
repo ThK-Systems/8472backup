@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 from base64 import b64encode
 from collections.abc import AsyncGenerator, Collection, Generator
 from contextlib import AsyncExitStack, closing, contextmanager, suppress
@@ -26,7 +27,7 @@ from p8472backup.client.file_metadata import birth_time, open_source, read_flags
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import ClientState, locked_client_state
-from p8472backup.common.error import InconsistentStateError, ServerBusyError
+from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -325,6 +326,10 @@ class BackupOperations:
                 batch_window=window,
             )
             return snapshot_id
+        except BackupCleanupRequiredError as blocked:
+            set_option = [f"--set={name}"] if name.startswith("-") else ["--set", name]
+            cleanup = shlex.join(["8472backup", "cleanup", *set_option, "--server", server or state.fqdn or state.ip])
+            raise ValueError(f"An interrupted backup run for {name!r} requires cleanup.\nRun: {cleanup}") from blocked
         finally:
             cleanup_error = await _run_scripts(directory, "after-backup", scripts.get("after-backup", []))
             if snapshot_id is None or cleanup_error is not None:

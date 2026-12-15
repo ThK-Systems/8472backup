@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Show the cleanup command for the affected backup set and server when an interrupted run blocks a backup.
 - Report successful backups, integrity checks, registration, and removal on stderr. Show the confirmed results of pruning, cleanup, and compaction.
 - Show the repository status in `list-state` and `repo-info` and distinguish inactive sets from sets individually marked for deletion.
 - Add a Read the Docs client reference with syntax, arguments, options, and examples for every command.
