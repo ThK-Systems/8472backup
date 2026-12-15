@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Add `--quiet` to `backup`, `check`, `prune`, `cleanup`, and `compact` for scheduled runs that should only produce output on failure.
 - Allow mounting snapshots via `/etc/fstab` using the generic `fuse` type.
 - Show the cleanup command for the affected backup set and server when an interrupted run blocks a backup.
 - Report successful backups, integrity checks, registration, and removal on stderr. Show the confirmed results of pruning, cleanup, and compaction.

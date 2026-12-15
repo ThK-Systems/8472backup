@@ -31,6 +31,11 @@ Use ``--show-set-config`` without a command. After a command that accepts
 address. It can be omitted when exactly one server is registered. ``init``
 takes the server address as a positional argument.
 
+For scheduled runs, use ``--quiet`` after ``backup``, ``check``, ``prune``,
+``cleanup``, or ``compact``. A successful run leaves stdout and stderr empty.
+Errors and any SSH or backup hook output from a failed run go to stderr. Exit
+codes stay the same.
+
 Use your own server address, backup-set names, and snapshot UUIDs in the
 examples below. To find snapshot UUIDs, use :ref:`list <client-command-list>`.
 
@@ -209,7 +214,7 @@ blocks a backup, the error shows the cleanup command for that set and server.
 
 .. code-block:: text
 
-   8472backup backup [NAME] [--server SERVER] [--help]
+   8472backup backup [NAME] [--server SERVER] [--quiet] [--help]
 
 * ``NAME`` selects a registered backup set. Omit it to back up all active sets.
 * ``--server SERVER`` selects a registered server by name or IP address.
@@ -219,6 +224,7 @@ blocks a backup, the error shows the cleanup command for that set and server.
 
    $ 8472backup backup
    $ 8472backup backup Documents --server backup.example.net
+   $ 8472backup backup --quiet
 
 .. _client-command-list:
 
@@ -292,7 +298,7 @@ maintenance results.
 
 .. code-block:: text
 
-   8472backup prune [--server SERVER] [--set NAME] [--dry-run] [--help]
+   8472backup prune [--server SERVER] [--set NAME] [--dry-run | --quiet] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--set NAME`` limits pruning to one active backup set. The default is all
@@ -313,7 +319,7 @@ of cleared runs on stderr when the server supplies maintenance results.
 
 .. code-block:: text
 
-   8472backup cleanup [--server SERVER] [--set NAME] [--help]
+   8472backup cleanup [--server SERVER] [--set NAME] [--quiet] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--set NAME`` limits cleanup to one active backup set. The default is all
@@ -334,7 +340,7 @@ the client confirms completion.
 
 .. code-block:: text
 
-   8472backup compact [--server SERVER] [--help]
+   8472backup compact [--server SERVER] [--quiet] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
@@ -352,7 +358,7 @@ file data. On success, the client reports what it checked on stderr.
 .. code-block:: text
 
    8472backup check [--server SERVER] [--repository-only | --verify-data]
-       [--help]
+       [--quiet] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--repository-only`` runs only the server-side repository check.

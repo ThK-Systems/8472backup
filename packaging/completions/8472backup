@@ -49,6 +49,9 @@ _8472backup()
             ;;
         *) return ;;
     esac
+    case "$command" in
+        backup|check|prune|cleanup|compact) options+=' --quiet' ;;
+    esac
 
     local value_options='--server --show-set-config --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components -o'
     local argument= end_options= word index positional=0
@@ -62,6 +65,11 @@ _8472backup()
             end_options=1
         elif [[ " $options " == *" $word "* && " $value_options " == *" $word "* ]]; then
             argument=$word
+        elif [[ $command == prune ]]; then
+            case "$word" in
+                --dry-run) options=${options/ --quiet/} ;;
+                --quiet) options=${options/ --dry-run/} ;;
+            esac
         fi
     done
     if [[ $split == true && -z $end_options && -z $argument ]]; then

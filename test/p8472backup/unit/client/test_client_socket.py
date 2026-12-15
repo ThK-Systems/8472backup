@@ -423,6 +423,56 @@ def test_client_main_help_ends_with_a_blank_line(capsys: pytest.CaptureFixture[s
     assert capsys.readouterr().out.endswith("Run 8472backup <command> --help for command-specific help.\n\n")
 
 
+@pytest.mark.parametrize("arguments", (["list", "--quiet"], ["prune", "--quiet", "--dry-run"], ["prune", "--dry-run", "--quiet"]))
+def test_client_quiet_rejects_output_commands(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        client_main.main(arguments)
+    assert result.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert ("not allowed with argument" if arguments[0] == "prune" else "unrecognized arguments:") in output.err
+
+
+def test_client_quiet_reports_only_failures(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    (directory / "first.toml").write_text('[common]\npaths = ["source"]\n[scripts]\nbefore-backup = ["hook"]\n', encoding="utf-8")
+    (directory / "source").write_text("backup data", encoding="utf-8")
+    hook = directory / "hook"
+    hook.write_text("#!/bin/sh\necho 'hook stdout'\necho 'hook stderr' >&2\n", encoding="utf-8")
+    hook.chmod(0o700)
+    ssh = tmp_path / "ssh"
+    ssh.write_text(ssh.read_text(encoding="utf-8").replace("os.execv(", 'print("SSH notice", file=sys.stderr, flush=True)\nos.execv('), encoding="utf-8")
+
+    async def verify() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "backup", "first", "--quiet") == (0, b"", b"")
+            assert len(RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots) == 1
+            for command in ("check", "prune", "cleanup", "compact"):
+                assert await _run_client(version_environment, command, "--quiet") == (0, b"", b"")
+            assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"SSH notice\nINFO Repository check passed.\n")
+            hook.write_text(hook.read_text(encoding="utf-8") + "exit 7\n", encoding="utf-8")
+            code, out, err = await _run_client(version_environment, "backup", "first", "--quiet")
+            assert (code, out) == (1, b"")
+            assert b"hook stdout\nhook stderr\n" in err
+            assert b"ERROR Backup failed: before-backup script 'hook' failed: exit status 7" in err
+        code, out, err = await _run_client(version_environment, "check", "--quiet")
+        assert (code, out) == (1, b"")
+        assert b"Backup server is not listening" in err
+
+    asyncio.run(verify())
+
+
 def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
     caplog.set_level(logging.INFO, logger="p8472backup")
@@ -1561,11 +1611,12 @@ def test_mount_snapshot_names_extend_colliding_uuid_prefixes(monkeypatch: pytest
 
 
 def test_mount_cli_rejects_unsupported_fuse_options(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as result:
+    with patch.object(Log, "configure") as configure, pytest.raises(SystemExit) as result:
         client_main.main(["mount", "/mnt/backup", "-o", "rw,allow_other", "-o", "ro"])
 
     assert result.value.code == 2
     assert "unsupported FUSE mount options: allow_other, rw" in capsys.readouterr().err
+    configure.assert_not_called()
 
 
 @pytest.mark.parametrize("foreground", (False, True))

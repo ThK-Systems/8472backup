@@ -3,12 +3,19 @@
 import logging
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from shutil import copyfileobj
+from tempfile import TemporaryFile
+from typing import TextIO
 
 
 class Log:
     """Provide the shared logging entry point for the project."""
 
     _logger = logging.getLogger("p8472backup")
+    subprocess_stderr: ContextVar[TextIO | None] = ContextVar("subprocess_stderr", default=None)
 
     @classmethod
     def configure(cls, *, stdout_reserved: bool = False) -> None:
@@ -36,14 +43,28 @@ class Log:
         cls._logger.propagate = False
 
     @classmethod
+    @contextmanager
+    def quiet(cls) -> Iterator[None]:
+        """Suppress routine diagnostics and keep child output for failures."""
+        with TemporaryFile(mode="w+t", encoding="utf-8", errors="replace") as output, cls.subprocess_stderr.set(output):
+            try:
+                yield
+            except BaseException:
+                output.seek(0)
+                copyfileobj(output, sys.stderr)
+                raise
+
+    @classmethod
     def info(cls, message: str, *args: object) -> None:
         """Record an operational event."""
-        cls._logger.info(message, *args, extra={"syslog_priority": 6}, stacklevel=2)
+        if cls.subprocess_stderr.get() is None:
+            cls._logger.info(message, *args, extra={"syslog_priority": 6}, stacklevel=2)
 
     @classmethod
     def warning(cls, message: str, *args: object) -> None:
         """Record a problem that allows the service to continue."""
-        cls._logger.warning(message, *args, extra={"syslog_priority": 4}, stacklevel=2)
+        if cls.subprocess_stderr.get() is None:
+            cls._logger.warning(message, *args, extra={"syslog_priority": 4}, stacklevel=2)
 
     @classmethod
     def error(cls, message: str, *args: object) -> None:

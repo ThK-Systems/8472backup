@@ -12,6 +12,7 @@ from p8472backup.client.config import find_config_dir, ssh_config_for_server
 from p8472backup.client.ssh import registered_ssh_command
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import BackupCleanupRequiredError, ServerBusyError
+from p8472backup.common.log import Log
 from p8472backup.protocol.header import BACKUP_CLEANUP_REQUIRED, ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, BackupSubAction, FrameHeader, InitSubAction
 
 
@@ -48,7 +49,7 @@ class ClientConnection:
     @asynccontextmanager
     async def open(cls, command: list[str]) -> AsyncGenerator[Self]:
         """Keep the connector's byte stream open for a series of requests."""
-        process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        process = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=Log.subprocess_stderr.get())
         try:
             yield cls(process)
         finally:

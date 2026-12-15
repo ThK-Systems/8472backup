@@ -103,7 +103,8 @@ async def _run_scripts(directory: Path, phase: str, scripts: list[str]) -> Value
     for script in scripts:
         try:
             path = (directory / Path(script).expanduser()).absolute()
-            process = await asyncio.create_subprocess_exec(path, cwd=directory, stdin=asyncio.subprocess.DEVNULL, stdout=2)
+            stderr = Log.subprocess_stderr.get()
+            process = await asyncio.create_subprocess_exec(path, cwd=directory, stdin=asyncio.subprocess.DEVNULL, stdout=2 if stderr is None else stderr, stderr=stderr)
             try:
                 status = await process.wait()
             except asyncio.CancelledError:

@@ -43,6 +43,9 @@ case "$state" in
             completion_options+=('--server=[Select a registered server]:server:')
         fi
         case "$words[1]" in
+            backup|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
+        esac
+        case "$words[1]" in
             init)
                 completion_options+=(
                     '(--path)*--sets=[Select backup sets by name]:backup sets:'
@@ -67,7 +70,12 @@ case "$state" in
                 case "$words[1]" in
                     list) completion_options+=('--newest=[Restrict the snapshot time window]:time window:') ;;
                     list-paths) completion_options+=('1:snapshot UUID:_nothing') ;;
-                    prune) completion_options+=('--dry-run[Preview snapshots to remove]') ;;
+                    prune)
+                        completion_options+=(
+                            '(--quiet)--dry-run[Preview snapshots to remove]'
+                            '(--dry-run)--quiet[Only report errors]'
+                        )
+                        ;;
                     recover|restore)
                         completion_options+=(
                             '--snapshot=[Select a snapshot]:snapshot UUID:'

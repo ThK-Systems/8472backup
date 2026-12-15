@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 from uuid import UUID
@@ -37,6 +38,7 @@ def main(argv: list[str] | None = None) -> None:
     commands = parser.add_subparsers(dest="command", parser_class=argparse.ArgumentParser)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
+    quiet_help = "Only report errors (for scheduled runs)"
     commands.add_parser("version", parents=[server_options], help="Show the server version")
     init = commands.add_parser("init", help="Initialize a backup repository")
     init.add_argument("server", help="Backup server name or IP address")
@@ -63,6 +65,7 @@ def main(argv: list[str] | None = None) -> None:
     remove_snapshot.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for one set or all active sets")
     backup.add_argument("name", nargs="?", help="Registered backup-set name (default: all active sets)")
+    backup.add_argument("--quiet", action="store_true", help=quiet_help)
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
@@ -74,11 +77,16 @@ def main(argv: list[str] | None = None) -> None:
     diff.add_argument("new_snapshot", type=UUID, metavar="NEW-SNAPSHOT-UUID", help="Snapshot to compare to")
     prune = commands.add_parser("prune", parents=[server_options], help="Apply the server's saved retention rules")
     prune.add_argument("--set", dest="set_name", metavar="NAME", help="Prune only this active backup set")
-    prune.add_argument("--dry-run", action="store_true", help="Show the snapshot UUIDs that would be removed")
+    prune_output = prune.add_mutually_exclusive_group()
+    prune_output.add_argument("--dry-run", action="store_true", help="Show the snapshot UUIDs that would be removed")
+    prune_output.add_argument("--quiet", action="store_true", help=quiet_help)
     cleanup = commands.add_parser("cleanup", parents=[server_options], help="Clean up interrupted backup runs")
     cleanup.add_argument("--set", dest="set_name", metavar="NAME", help="Clean up only this active backup set")
-    commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
+    cleanup.add_argument("--quiet", action="store_true", help=quiet_help)
+    compact = commands.add_parser("compact", parents=[server_options], help="Reclaim unused pack space on the server")
+    compact.add_argument("--quiet", action="store_true", help=quiet_help)
     check_command = commands.add_parser("check", parents=[server_options], help="Verify repository and snapshot integrity")
+    check_command.add_argument("--quiet", action="store_true", help=quiet_help)
     check_mode = check_command.add_mutually_exclusive_group()
     check_mode.add_argument("--repository-only", action="store_true", help="Run only the server-side repository check")
     check_mode.add_argument("--verify-data", action="store_true", help="Also authenticate and verify all referenced file chunks")
@@ -106,71 +114,73 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--server before a command requires --show-set-config")
     elif args.command is None:
         parser.error("the following arguments are required: command")
+    elif args.command == "mount":
+        unsupported = {option for options in args.fuse_options for option in options.split(",")} - {"ro", "nodev", "nosuid", "noexec"}
+        if unsupported:
+            mount.error(f"unsupported FUSE mount options: {', '.join(sorted(unsupported))}")
 
     try:
         Log.configure(stdout_reserved=True)
         operations = RepositoryOperations()
-        match args.command:
-            case "show-set-config":
-                operations.show_set_config(cast("str", args.show_set_config), server=args.config_server)
-            case "init":
-                operations.init(
-                    args.server,
-                    selected_sets=args.sets,
-                    path=args.path,
-                    passphrase=args.passphrase,
-                    skip_ssh=args.skip_ssh,
-                    unattended=args.unattended,
-                    id_hash=args.hash,
-                )
-            case "add-set":
-                operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
-            case "list-state":
-                operations.list_state(server=args.server)
-            case "repo-info":
-                operations.repo_info(server=args.server, name=args.set_name)
-            case "remove-set":
-                operations.remove_set(args.name, server=args.server)
-            case "remove-repo":
-                operations.remove_repo(server=args.server)
-            case "remove-snapshot":
-                operations.remove_snapshot(args.snapshot, server=args.server)
-            case "backup":
-                asyncio.run(BackupOperations.push(args.name, server=args.server))
-            case "list":
-                BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
-            case "list-paths":
-                asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
-            case "snapshot-diff":
-                asyncio.run(snapshot_diff(args.old_snapshot, args.new_snapshot, server=args.server))
-            case "prune":
-                BackupOperations.prune(server=args.server, name=args.set_name, dry_run=args.dry_run)
-            case "cleanup":
-                BackupOperations.cleanup(server=args.server, name=args.set_name)
-            case "compact":
-                BackupOperations.compact(server=args.server)
-            case "check":
-                asyncio.run(check(server=args.server, repository_only=args.repository_only, verify_data=args.verify_data))
-            case "recover":
-                if not asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force, strip_components=args.strip_components)):
-                    raise SystemExit(1)
-            case "restore":
-                if not asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
-                    raise SystemExit(1)
-            case "mount":
-                unsupported = {option for options in args.fuse_options for option in options.split(",")} - {"ro", "nodev", "nosuid", "noexec"}
-                if unsupported:
-                    mount.error(f"unsupported FUSE mount options: {', '.join(sorted(unsupported))}")
-                try:
-                    from .mount_operations import run_mount
-                except ModuleNotFoundError as error:
-                    if error.name not in ("pyfuse3", "trio"):
-                        raise
-                    raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
+        with Log.quiet() if getattr(args, "quiet", False) else nullcontext():
+            match args.command:
+                case "show-set-config":
+                    operations.show_set_config(cast("str", args.show_set_config), server=args.config_server)
+                case "init":
+                    operations.init(
+                        args.server,
+                        selected_sets=args.sets,
+                        path=args.path,
+                        passphrase=args.passphrase,
+                        skip_ssh=args.skip_ssh,
+                        unattended=args.unattended,
+                        id_hash=args.hash,
+                    )
+                case "add-set":
+                    operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
+                case "list-state":
+                    operations.list_state(server=args.server)
+                case "repo-info":
+                    operations.repo_info(server=args.server, name=args.set_name)
+                case "remove-set":
+                    operations.remove_set(args.name, server=args.server)
+                case "remove-repo":
+                    operations.remove_repo(server=args.server)
+                case "remove-snapshot":
+                    operations.remove_snapshot(args.snapshot, server=args.server)
+                case "backup":
+                    asyncio.run(BackupOperations.push(args.name, server=args.server))
+                case "list":
+                    BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
+                case "list-paths":
+                    asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
+                case "snapshot-diff":
+                    asyncio.run(snapshot_diff(args.old_snapshot, args.new_snapshot, server=args.server))
+                case "prune":
+                    BackupOperations.prune(server=args.server, name=args.set_name, dry_run=args.dry_run)
+                case "cleanup":
+                    BackupOperations.cleanup(server=args.server, name=args.set_name)
+                case "compact":
+                    BackupOperations.compact(server=args.server)
+                case "check":
+                    asyncio.run(check(server=args.server, repository_only=args.repository_only, verify_data=args.verify_data))
+                case "recover":
+                    if not asyncio.run(recover(args.path, server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force, strip_components=args.strip_components)):
+                        raise SystemExit(1)
+                case "restore":
+                    if not asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
+                        raise SystemExit(1)
+                case "mount":
+                    try:
+                        from .mount_operations import run_mount
+                    except ModuleNotFoundError as error:
+                        if error.name not in ("pyfuse3", "trio"):
+                            raise
+                        raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
 
-                run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground, absolute_path=args.absolute_path)
-            case "version":
-                _run_version(args)
+                    run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground, absolute_path=args.absolute_path)
+                case "version":
+                    _run_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
         operation = "Version request" if args.command == "version" else args.command.capitalize()
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)

@@ -62,9 +62,9 @@ Remove the repository from the server.
 Remove the specified snapshot after its protection expires.
 .RE
 .PP
-\fBbackup\fR \fINAME\fR
+\fBbackup\fR [\fINAME\fR] [\fB\-\-quiet\fR]
 .RS
-Run a push backup for the named set.
+Run a push backup for one set or all active sets.
 .RE
 .PP
 \fBlist\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-newest\fR \fIWINDOW\fR]
@@ -82,22 +82,22 @@ List the archived paths of the specified snapshot.
 Compare two snapshots of the same backup set.
 .RE
 .PP
-\fBprune\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-dry\-run\fR]
+\fBprune\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-dry\-run\fR | \fB\-\-quiet\fR]
 .RS
 Apply the server's retention rules or preview which snapshots would be removed.
 .RE
 .PP
-\fBcleanup\fR [\fB\-\-set\fR \fINAME\fR]
+\fBcleanup\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-quiet\fR]
 .RS
 Clean up interrupted backup runs.
 .RE
 .PP
-\fBcompact\fR
+\fBcompact\fR [\fB\-\-quiet\fR]
 .RS
 Reclaim unused pack space on the server.
 .RE
 .PP
-\fBcheck\fR [\fB\-\-repository\-only\fR | \fB\-\-verify\-data\fR]
+\fBcheck\fR [\fB\-\-repository\-only\fR | \fB\-\-verify\-data\fR] [\fB\-\-quiet\fR]
 .RS
 Verify repository and snapshot integrity, with optional verification of all referenced file chunks.
 .RE
