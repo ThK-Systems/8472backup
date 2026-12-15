@@ -527,8 +527,8 @@ class SnapshotService:
             os.fsync(output.fileno())
         sync_directory(marker.parent)
 
-    def compact(self, repository: Repository, lock: RepositoryLock, *, threshold_percent: int, target_size: int = DEFAULT_TARGET_SIZE) -> None:
-        """Reclaim dead pack space while preserving all published snapshot objects."""
+    def compact(self, repository: Repository, lock: RepositoryLock, *, threshold_percent: int, target_size: int = DEFAULT_TARGET_SIZE) -> int:
+        """Reclaim dead pack space and return the net reduction in pack bytes."""
         if not 0 <= threshold_percent <= 100:
             raise ValueError("Compaction threshold must be between 0 and 100 percent")
         if target_size <= 0:
@@ -538,6 +538,7 @@ class SnapshotService:
         domains = self._snapshots_by_key(repository, registry)
         selected: dict[UUID, set[int]] = {}
         selected_count = 0
+        removed_bytes = 0
         # Verify source packs with live records before changing any key domain.
         for key_id, snapshots in domains.items():
             usage = self._analyze_key_domain(repository, lock, key_id, snapshots)
@@ -545,6 +546,7 @@ class SnapshotService:
             packs = {pack.pack_id for pack in usage if pack.reclaimable_bytes > 0 and 100 * pack.reclaimable_bytes >= threshold_percent * pack.total_bytes}
             selected[key_id] = packs
             selected_count += len(packs)
+            removed_bytes += sum(pack.total_bytes for pack in usage if pack.pack_id in packs)
             directory = repository.packs_root / str(key_id)
             for pack in usage:
                 if pack.pack_id not in packs or not pack.live_bytes:
@@ -563,16 +565,18 @@ class SnapshotService:
             self._delete_snapshots(repository, set_id, lock, registry, ())
         self._discard_compaction_temporary_files(self._backup_directory(repository.index_directory, lock))
         sync_directory(repository.index_directory)
+        written_bytes = 0
         for key_id, snapshots in domains.items():
             directory = self._backup_directory(repository.packs_root / str(key_id), lock)
             self._discard_compaction_temporary_files(directory)
             if selected[key_id]:
-                self._compact_key_domain(repository, lock, key_id, snapshots, directory, selected[key_id], target_size)
+                written_bytes += self._compact_key_domain(repository, lock, key_id, snapshots, directory, selected[key_id], target_size)
             # Confirm unlinks that may already be visible after an interrupted attempt.
             sync_directory(directory)
         marker.unlink()
         sync_directory(repository.path)
-        Log.info("Compaction completed client_id=%s packs_reclaimed=%d threshold_percent=%d", repository.client_id, sum(len(packs) for packs in selected.values()), threshold_percent)
+        Log.info("Compaction completed client_id=%s packs_reclaimed=%d threshold_percent=%d", repository.client_id, selected_count, threshold_percent)
+        return removed_bytes - written_bytes
 
     def _discard_compaction_temporary_files(self, directory: Path) -> None:
         for path in directory.iterdir():
@@ -582,7 +586,7 @@ class SnapshotService:
                 raise InconsistentStateError(f"Unexpected compaction temporary file: {path.name}")
             path.unlink()
 
-    def _compact_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], directory: Path, selected: set[int], target_size: int) -> None:
+    def _compact_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], directory: Path, selected: set[int], target_size: int) -> int:
         with self._compaction_index(repository, lock, key_id, snapshots) as (index, live, _):
 
             def live_records() -> Generator[tuple[Object, BinaryIO]]:
@@ -597,7 +601,7 @@ class SnapshotService:
                                 yield obj, body
 
             with closing(live_records()) as records:
-                self._write_packs(records, index, lock, directory, target_size, temporary_prefix=_COMPACTION_TEMPORARY_PREFIX, relocate=True)
+                written_bytes = self._write_packs(records, index, lock, directory, target_size, temporary_prefix=_COMPACTION_TEMPORARY_PREFIX, relocate=True)
             index.discard_packs(selected)
             findings: list[str] = []
             self._check_snapshot_catalogues(repository, lock, snapshots, index, findings)
@@ -611,6 +615,7 @@ class SnapshotService:
                 sync_directory(index_path.parent)
             for pack_id in sorted(selected):
                 (directory / f"{pack_id}.pack").unlink()
+            return written_bytes
 
     @contextmanager
     def _compaction_index(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]]) -> Generator[tuple[LocationIndex, bytearray, set[ObjectId]]]:
@@ -1151,14 +1156,15 @@ class SnapshotService:
         temporary_prefix: str,
         compaction_marker: Path | None = None,
         relocate: bool = False,
-    ) -> None:
+    ) -> int:
         destinations = self._pack_destinations(pack_directory, index)
         first = next(records, None)
         if first is None:
-            return
+            return 0
         if compaction_marker is not None:
             self._mark_compaction_pending(compaction_marker)
         store_location = index.relocate if relocate else index.put
+        written_bytes = 0
         while first is not None:
             pack_id, path = next(destinations)
             if pack_id >= 2**64:
@@ -1168,8 +1174,10 @@ class SnapshotService:
             def record_location(object_id: ObjectId, offset: int, length: int) -> None:
                 store_location(object_id, ObjectLocation(pack_id, offset, length))
 
-            Pack.write_to(path, chain((first,), records), target_size, on_stored=record_location, temporary_prefix=temporary_prefix)
+            pack = Pack.write_to(path, chain((first,), records), target_size, on_stored=record_location, temporary_prefix=temporary_prefix)
+            written_bytes += PACK_HEADER_SIZE + pack.body_length + PACK_CHECKSUM_SIZE
             first = next(records, None)
+        return written_bytes
 
     @staticmethod
     def _pack_destinations(directory: Path, index: LocationIndex) -> Iterator[tuple[int, Path]]:

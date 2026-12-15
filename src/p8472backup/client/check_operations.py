@@ -43,6 +43,7 @@ async def check(*, server: str | None, repository_only: bool, verify_data: bool)
     if repository_only:
         if snapshots:
             raise ValueError("Unexpected snapshots in the repository-only check report")
+        Log.info("Repository check passed.")
         return
 
     set_names = {set_id: name for name, set_id in state.backup_sets.items()}
@@ -63,6 +64,8 @@ async def check(*, server: str | None, repository_only: bool, verify_data: bool)
                 failed = True
     if failed:
         raise SystemExit(1)
+    count = sum(map(len, snapshots.values()))
+    Log.info("Verified %s for %d snapshot%s across %d backup set%s.", "metadata and file data" if verify_data else "metadata", count, "" if count == 1 else "s", len(snapshots), "" if len(snapshots) == 1 else "s")
 
 
 def _read_check_report(payload: bytes) -> tuple[list[str], dict[UUID, list[UUID]]]:

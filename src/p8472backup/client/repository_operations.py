@@ -180,6 +180,7 @@ class RepositoryOperations:
                     raise ValueError(f"Cannot change the object ID hash of backup set {name!r}")
                 if key_id is not None and key_id != state.backup_set_keys.get(name, state.default_key_id):
                     raise ValueError(f"Cannot change the key domain of backup set {name!r}")
+                Log.info("Backup set %r is already registered.", name)
                 return
 
             selected_hash = id_hash or ObjectIdHash.BLAKE3
@@ -221,6 +222,7 @@ class RepositoryOperations:
                 pending_backup_sets=pending_sets,
             )
             write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+            Log.info("Registered backup set %r.", name)
 
     def remove_set(self, name: str, *, server: str | None) -> None:
         """Retire a server-side set and mark its matching local entry as deleted."""
@@ -232,9 +234,11 @@ class RepositoryOperations:
                 Log.warning("Backup set %r was marked as deleted on the server. It is missing from the local client state.", name)
             elif local_id != removed_id:
                 Log.warning("Backup set %r was marked as deleted on the server. Its UUID differs from the local client state.", name)
-            elif name not in state.deleted_backup_sets:
-                updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
-                write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+            else:
+                if name not in state.deleted_backup_sets:
+                    updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
+                    write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+                Log.info("Backup set %r marked for deletion.", name)
 
     def remove_repo(self, *, server: str | None) -> None:
         """Retire the repository and record the server's confirmation locally."""
@@ -243,6 +247,7 @@ class RepositoryOperations:
             asyncio.run(ClientConnection.exchange(Action.REMOVE_REPO, 0, command=command))
             if not state.repository_deleted:
                 write_client_state(state_path, replace(state, repository_deleted=True), directory_fd, replace_existing=True)
+            Log.info("Repository on %r marked for deletion.", state.fqdn or state.ip)
 
     @staticmethod
     def remove_snapshot(snapshot_id: UUID, *, server: str | None) -> None:
@@ -250,6 +255,7 @@ class RepositoryOperations:
         with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         asyncio.run(ClientConnection.exchange(Action.REMOVE_SNAPSHOT, 0, payload=snapshot_id.bytes, command=command, timeout=None))
+        Log.info("Removed snapshot %s.", snapshot_id)
 
     @staticmethod
     def _protect_new_key(state: ClientState, key_id: UUID) -> ProtectedKey:

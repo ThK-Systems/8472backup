@@ -523,11 +523,14 @@ def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_client(local, "backup") == (1, b"", b"ERROR Backup failed: Multiple client state files found; specify --server\n")
             result = await _run_client(local, "backup", "--server", "backup.example.net")
+            snapshots = {entry.name: entry.snapshots for entry in facade.list(state.client_id).backup_sets}
+            messages = [f"INFO Committed snapshot {snapshots[name][0].snapshot_id} for backup set {name!r}.".encode() for name in ("first", "second") if snapshots[name]]
             if fail_first:
                 assert result[:2] == (1, b"")
                 assert b"Push backup failed server=backup.example.net set=first" in result[2]
+                assert result[2].splitlines()[1:] == messages
             else:
-                assert result == (0, b"", b"")
+                assert result == (0, b"", b"\n".join(messages) + b"\n")
 
     asyncio.run(check())
     listed = {backup_set.name: backup_set.snapshots for backup_set in facade.list(state.client_id).backup_sets}
@@ -608,7 +611,7 @@ months = 1
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert _assert_committed_snapshot(await _run_client(version_environment, "backup", "first"), "first") == committed_ids[-1]
             assert not marker.exists()
             assert uploaded[-1].object_type == TYPE_SNAPSHOT
             assert Counter(obj.object_type for obj in uploaded) == {TYPE_DATA: 2, TYPE_METADATA: 3, TYPE_SNAPSHOT: 1}
@@ -617,14 +620,14 @@ months = 1
 
             clock.now.return_value += timedelta(seconds=1)
             clock.bounds.return_value = (clock.now.return_value,) * 2
-            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert _assert_committed_snapshot(await _run_client(version_environment, "backup", "first"), "first") == committed_ids[-1]
             assert [(obj.object_type, obj.object_id) for obj in uploaded] == [(TYPE_SNAPSHOT, first_root)]
             uploaded.clear()
 
             clock.now.return_value += timedelta(seconds=1)
             clock.bounds.return_value = (clock.now.return_value,) * 2
             changed.write_bytes(b"second version")
-            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            assert _assert_committed_snapshot(await _run_client(version_environment, "backup", "first"), "first") == committed_ids[-1]
             assert uploaded[-1].object_type == TYPE_SNAPSHOT and uploaded[-1].object_id != first_root
             assert Counter(obj.object_type for obj in uploaded) == {TYPE_DATA: 1, TYPE_METADATA: 2, TYPE_SNAPSHOT: 1}
 
@@ -858,7 +861,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert await _run_client(version_environment, "check", "--verify-data") == (0, b"", b"")
+            assert await _run_client(version_environment, "check", "--verify-data") == (0, b"", b"INFO Verified metadata and file data for 2 snapshots across 1 backup set.\n")
             assert await _run_client(version_environment, "list-paths", str(old.snapshot_id), "--set", "first") == (0, f"{source}\n{source / 'link'}\n{report}\n".encode(), b"")
             assert await _run_client(version_environment, "list-paths", str(old.snapshot_id), "--set", "second") == (
                 1,
@@ -1060,8 +1063,9 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert await _run_client(version_environment, "backup", "first") == (0, b"", b"")
+            committed = _assert_committed_snapshot(await _run_client(version_environment, "backup", "first"), "first")
             (snapshot,) = facade.list(state.client_id).backup_sets[0].snapshots
+            assert committed == snapshot.snapshot_id
             config.write_text('[common]\npaths = ["../new.txt"]\n[exclusions]\nexclusions = ["report.txt", "notes.txt"]\n', encoding="utf-8")
             rules.unlink()
             local = tmp_path / "new.txt"
@@ -1787,20 +1791,20 @@ def test_cleanup_uses_active_server_sets_and_keeps_other_runs(tmp_path: Path, ve
             with pytest.raises(ValueError, match="Invalid cleanup request"):
                 await ClientConnection.exchange(Action.CLEANUP, 0, payload=b'{"name":null}', command=command)
             with pytest.raises(asyncio.IncompleteReadError):
-                await ClientConnection.exchange(Action.CLEANUP, 0, payload=b"{}", sub_action=1, command=command)
+                await ClientConnection.exchange(Action.CLEANUP, 0, payload=b"{}", sub_action=2, command=command)
             assert await _run_client(version_environment, "cleanup", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Cleanup failed: Cleanup request exceeds the maximum size\n")
             assert await _run_client(version_environment, "cleanup", "--set", "Photos") == (1, b"", b"ERROR Cleanup failed: Backup repository or set not found on the server\n")
             assert await _run_client(version_environment, "cleanup", "--set", "retired") == (1, b"", b"ERROR Cleanup failed: Backup cleanup failed\n")
             with RepositoryLock(repository.path):
                 assert await _run_client(version_environment, "cleanup") == (1, b"", b"ERROR Cleanup failed: Backup repository is busy; retry later\n")
             assert all(path.is_file() for paths in interrupted.values() for path in paths)
-            assert await _run_client(version_environment, "cleanup", "--set", "first", "--server", "192.0.2.42") == (0, b"", b"")
+            assert await _run_client(version_environment, "cleanup", "--set", "first", "--server", "192.0.2.42") == (0, b"", b"INFO Cleaned up 1 interrupted backup run in 'first'.\n")
             assert all(not path.exists() for path in interrupted["first"])
             assert all(path.is_file() for name in ("photos", "retired") for path in interrupted[name])
-            assert await _run_client(version_environment, "cleanup") == (0, b"", b"")
+            assert await _run_client(version_environment, "cleanup") == (0, b"", b"INFO Cleaned up 1 interrupted backup run in all active backup sets.\n")
             assert all(not path.exists() for name in ("first", "photos") for path in interrupted[name])
             assert all(path.is_file() for path in interrupted["retired"])
-            assert await _run_client(version_environment, "cleanup") == (0, b"", b"")
+            assert await _run_client(version_environment, "cleanup") == (0, b"", b"INFO Cleaned up 0 interrupted backup runs in all active backup sets.\n")
             facade.remove_repository(state.client_id)
             assert await _run_client(version_environment, "cleanup") == (1, b"", b"ERROR Cleanup failed: Backup cleanup failed\n")
 
@@ -1841,7 +1845,7 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
                 with pytest.raises(ValueError, match=f"Invalid {action.name.lower()} request"):
                     await ClientConnection.exchange(action, 0, payload=payload, command=[connector, str(state.client_id)])
             with pytest.raises(asyncio.IncompleteReadError):
-                await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", sub_action=1, command=[connector, str(state.client_id)])
+                await ClientConnection.exchange(Action.PRUNE, 0, payload=b"{}", sub_action=2, command=[connector, str(state.client_id)])
             assert await _run_client(version_environment, "prune", "--set", "a" * header.MAX_SET_REQUEST_BYTES) == (1, b"", b"ERROR Prune failed: Prune request exceeds the maximum size\n")
             assert await _run_client(version_environment, "prune", "--set", "Photos") == (1, b"", b"ERROR Prune failed: Backup repository or set not found on the server\n")
             assert await _run_client(version_environment, "prune", "--set", "retired") == (1, b"", b"ERROR Prune failed: Snapshot pruning failed\n")
@@ -1850,23 +1854,27 @@ def test_prune_uses_server_sets_and_honors_snapshot_protection(tmp_path: Path, v
             with patch.object(clock, "bounds", side_effect=TrustedTimeError("Trusted time expired")):
                 assert await _run_client(version_environment, "prune", "--set", "photos") == (1, b"", b"ERROR Prune failed: Trusted server time is unavailable\n")
 
-            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run") == (0, b"", b"")
-            assert await _run_client(version_environment, "prune", "--set", "photos") == (0, b"", b"")
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run") == (0, b"", b"INFO Dry run for 'photos': 0 snapshots would be removed.\n")
+            assert await _run_client(version_environment, "prune", "--set", "photos") == (0, b"", b"INFO Removed 0 snapshots from 'photos'.\n")
             assert published() == {"empty": set(), **{name: {older[name], newer[name]} for name in older}}
 
             clock.now.return_value += timedelta(microseconds=1)
             before = published()
             status, stdout, stderr = await _run_client(version_environment, "prune", "--dry-run")
-            assert status == 0 and not stderr
+            assert (status, stderr) == (0, b"INFO Dry run for all active backup sets: 2 snapshots would be removed.\n")
             assert sorted(stdout.splitlines()) == sorted(str(older[name]).encode() for name in ("first", "photos"))
-            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run", "--server", "192.0.2.42") == (0, f"{older['photos']}\n".encode(), b"")
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--dry-run", "--server", "192.0.2.42") == (
+                0,
+                f"{older['photos']}\n".encode(),
+                b"INFO Dry run for 'photos': 1 snapshot would be removed.\n",
+            )
             with patch.object(header, "MAX_LIST_BYTES", 1):
                 assert await _run_client(version_environment, "prune", "--dry-run") == (1, b"", b"ERROR Prune failed: Prune preview exceeds the maximum response size\n")
             assert published() == before
-            assert await _run_client(version_environment, "prune", "--set", "photos", "--server", "192.0.2.42") == (0, b"", b"")
+            assert await _run_client(version_environment, "prune", "--set", "photos", "--server", "192.0.2.42") == (0, b"", b"INFO Removed 1 snapshot from 'photos'.\n")
             assert published() == {"empty": set(), "first": {older["first"], newer["first"]}, "photos": {newer["photos"]}, "retired": {older["retired"], newer["retired"]}}
 
-            assert await _run_client(version_environment, "prune") == (0, b"", b"")
+            assert await _run_client(version_environment, "prune") == (0, b"", b"INFO Removed 1 snapshot from all active backup sets.\n")
             assert published() == {"empty": set(), "first": {newer["first"]}, "photos": {newer["photos"]}, "retired": {older["retired"], newer["retired"]}}
             facade.remove_repository(state.client_id)
             assert await _run_client(version_environment, "prune") == (1, b"", b"ERROR Prune failed: Snapshot pruning failed\n")
@@ -1907,7 +1915,10 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
     async def check() -> None:
         high_threshold = ServerFacade(tmp_path, server_fqdn="backup.example.net", compact_threshold_percent=100)
         async with open_unix_socket(socket_path, facade=high_threshold):
-            assert await _run_client(version_environment, "compact") == (0, b"", b"")
+            assert await _run_client(version_environment, "compact") == (0, b"", b"INFO Reclaimed 0 B (0 bytes).\n")
+            with patch.object(ServerFacade, "version", side_effect=ValueError("Invalid version request header")), patch.object(high_threshold, "compact", wraps=high_threshold.compact) as compact:
+                assert await _run_client(version_environment, "compact") == (0, b"", b"INFO Compaction completed.\n")
+                compact.assert_called_once_with(state.client_id)
             assert old_pack.is_file()
         async with open_unix_socket(socket_path, facade=facade):
             connector = str(tmp_path / "8472backup-connector")
@@ -1926,9 +1937,11 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
             saved_catalogue.rename(catalogue)
             assert old_pack.is_file()
             bytes_before = sum(pack.stat().st_size for pack in directory.glob("*.pack"))
-            assert await _run_client(version_environment, "compact", "--server", "192.0.2.42") == (0, b"", b"")
+            status, stdout, stderr = await _run_client(version_environment, "compact", "--server", "192.0.2.42")
             assert not old_pack.exists()
-            assert sum(pack.stat().st_size for pack in directory.glob("*.pack")) < bytes_before
+            reclaimed = bytes_before - sum(pack.stat().st_size for pack in directory.glob("*.pack"))
+            assert reclaimed >= 1024
+            assert (status, stdout, stderr) == (0, b"", f"INFO Reclaimed {reclaimed / 1024:.2f} KiB ({reclaimed} bytes).\n".encode())
         async with open_unix_socket(socket_path):
             assert await _run_client(version_environment, "compact") == (1, b"", b"ERROR Compact failed: storage.storage_root is not configured on the server\n")
 
@@ -1996,7 +2009,7 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
     async def verify() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             with patch.object(SnapshotReader, "open_object", autospec=True, side_effect=SnapshotReader.open_object) as read:
-                assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"")
+                assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"INFO Repository check passed.\n")
                 read.assert_not_called()
                 normal = await _run_client(version_environment, "check")
                 assert chunk.object_id not in {call.args[1] for call in read.call_args_list}
@@ -2011,15 +2024,15 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
                 original_state = state_path.read_bytes()
                 state_path.write_text(replace(state, passphrase=f"{state.passphrase}-incorrect").to_toml(), encoding="utf-8")
                 try:
-                    assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"")
+                    assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"INFO Repository check passed.\n")
                     status, stdout, stderr = await _run_client(version_environment, "check")
                     assert (status, stdout) == (1, b"")
                     assert b"ERROR Check failed: set=first Could not unlock key domain " in stderr
                 finally:
                     state_path.write_bytes(original_state)
-        for result, expected in ((normal, normal_error), (deep, deep_error)):
+        for result, expected, scope in ((normal, normal_error, "metadata"), (deep, deep_error, "metadata and file data")):
             if expected is None:
-                assert result == (0, b"", b"")
+                assert result == (0, b"", f"INFO Verified {scope} for 1 snapshot across 1 backup set.\n".encode())
             else:
                 status, stdout, stderr = result
                 assert (status, stdout) == (1, b"")
@@ -2221,6 +2234,14 @@ async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"", 
             await process.communicate()
 
 
+def _assert_committed_snapshot(result: tuple[int, bytes, bytes], name: str) -> UUID:
+    status, stdout, stderr = result
+    assert (status, stdout) == (0, b"")
+    match = re.fullmatch(rf"INFO Committed snapshot ([0-9a-f-]{{36}}) for backup set {re.escape(repr(name))}\.\n", stderr.decode())
+    assert match is not None, stderr
+    return UUID(match[1])
+
+
 def _check_repository(state_root: Path, storage: Path) -> bytes:
     (path,) = state_root.glob("*.toml")
     data = path.read_bytes()
@@ -2387,8 +2408,8 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             state = client_state._read_state(state_path)
             second = state.backup_set_keys["second"]
             assert second != state.default_key_id
-            assert await _run_client(environment, "add-set", "shared", f"--key-domain={second}") == (0, b"", b"")
-            assert await _run_client(environment, "add-set", "default") == (0, b"", b"")
+            assert await _run_client(environment, "add-set", "shared", f"--key-domain={second}") == (0, b"", b"INFO Registered backup set 'shared'.\n")
+            assert await _run_client(environment, "add-set", "default") == (0, b"", b"INFO Registered backup set 'default'.\n")
 
             arguments = ("add-set", "independent", "--new-key-domain")
             with patch.object(RepositoryService, "_write_metadata", side_effect=OSError("interrupted publication")):
@@ -2407,7 +2428,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
                 status, _, _ = await _run_client(environment, *arguments)
             assert status == 1
             assert client_state._read_state(state_path).pending_backup_sets["independent"] == pending
-            assert await _run_client(environment, *arguments) == (0, b"", b"")
+            assert await _run_client(environment, *arguments) == (0, b"", b"INFO Registered backup set 'independent'.\n")
             assert primary_key.read_bytes() == original_key
             (recovery_key,) = (tmp_path / "recovery-state").glob(f"recovery/*/*/keys/{pending.key_id}.json")
             assert recovery_key.read_bytes() == original_key
@@ -2419,8 +2440,8 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             assert state.backup_sets["independent"] == pending.set_id
             assert not state.pending_backup_sets
             for name in ("first", "independent"):
-                assert await _run_client(environment, "backup", name) == (0, b"", b"")
-            assert await _run_client(environment, "check", "--verify-data") == (0, b"", b"")
+                _assert_committed_snapshot(await _run_client(environment, "backup", name), name)
+            assert await _run_client(environment, "check", "--verify-data") == (0, b"", b"INFO Verified metadata and file data for 2 snapshots across 2 backup sets.\n")
             assert await _run_client(environment, "recover", str(source), "--set", "independent", cwd=output) == (0, b"", b"")
             assert (output / source.relative_to("/")).read_bytes() == source.read_bytes()
 
@@ -2485,7 +2506,7 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
             status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second")
             assert (status, stdout) == (1, b"")
             assert b"does not match the pending registration" in stderr
-            assert await _run_client(prepared_init_environment, "add-set", "second", "--hash", "sha256") == (0, b"", b"")
+            assert await _run_client(prepared_init_environment, "add-set", "second", "--hash", "sha256") == (0, b"", b"INFO Registered backup set 'second'.\n")
             assert metadata.read_bytes() == committed
             saved = tomllib.loads(_check_repository(state_root, storage).decode())
             assert saved["backup_sets"]["first"]["hash"] == "blake3"
@@ -2494,7 +2515,7 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
             assert saved["key_domains"] == tomllib.loads(original.decode())["key_domains"]
 
         final_state = state_path.read_bytes()
-        assert await _run_client(prepared_init_environment, "add-set", "second") == (0, b"", b"")
+        assert await _run_client(prepared_init_environment, "add-set", "second") == (0, b"", b"INFO Backup set 'second' is already registered.\n")
         status, stdout, stderr = await _run_client(prepared_init_environment, "add-set", "second", "--hash", "blake3")
         assert (status, stdout) == (1, b"")
         assert b"Cannot change the object ID hash" in stderr
@@ -2530,7 +2551,7 @@ def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_
             assert tomllib.loads(state_path.read_text(encoding="utf-8")) == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": "blake3"}}
             assert metadata.read_bytes() == committed
         else:
-            assert result == (0, b"", b"")
+            assert result == (0, b"", b"INFO Registered backup set 'second'.\n")
             saved = tomllib.loads(_check_repository(state_root, storage).decode())
             assert set(saved["backup_sets"]) == {"first", "second"}
             assert saved["backup_sets"]["second"]["hash"] == "blake3"
@@ -2573,7 +2594,7 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
             assert json.loads(metadata.read_bytes())["backup_sets"][str(set_id)]["deleted"] is True
             deleted_error = f"ERROR Add-set failed: Backup set {name!r} was deleted. Choose a different name.\n".encode()
             if known_locally:
-                assert result == (0, b"", b"")
+                assert result == (0, b"", f"INFO Backup set {name!r} marked for deletion.\n".encode())
                 state["backup_sets"][name]["deleted"] = True
                 assert tomllib.loads(state_path.read_text(encoding="utf-8")) == state
                 assert state_path.stat().st_mode & 0o777 == 0o600
@@ -2595,7 +2616,7 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
             if known_locally:
                 assert await _run_client(version_environment, "add-set", name) == (1, b"", deleted_error)
             else:
-                assert await _run_client(version_environment, "add-set", name) == (0, b"", b"")
+                assert await _run_client(version_environment, "add-set", name) == (0, b"", f"INFO Registered backup set {name!r}.\n".encode())
                 saved = tomllib.loads(state_path.read_text(encoding="utf-8"))
                 assert saved["backup_sets"][name]["id"] != str(set_id)
                 assert saved["key_domains"] == state["key_domains"]
@@ -2644,7 +2665,11 @@ def test_remove_snapshot_removes_only_the_selected_unprotected_snapshot(tmp_path
             assert published() == {old.snapshot_id, target.snapshot_id, other.snapshot_id}
 
             clock.now.return_value += timedelta(microseconds=1)
-            assert await _run_client(version_environment, "prune", "--dry-run", "--set", "first") == (0, f"{old.snapshot_id}\n".encode(), b"")
+            assert await _run_client(version_environment, "prune", "--dry-run", "--set", "first") == (
+                0,
+                f"{old.snapshot_id}\n".encode(),
+                b"INFO Dry run for 'first': 1 snapshot would be removed.\n",
+            )
             retained_metadata = repo.snapshot_file(first, old.snapshot_id)
             catalogue = retained_metadata.with_suffix(".catalog")
             catalogue_contents = catalogue.read_bytes()
@@ -2656,7 +2681,7 @@ def test_remove_snapshot_removes_only_the_selected_unprotected_snapshot(tmp_path
             assert published() == {old.snapshot_id, target.snapshot_id, other.snapshot_id}
             packs = set(repo.packs_root.rglob("*.pack"))
             assert packs
-            assert await _run_client(version_environment, *request, "--server", "192.0.2.42") == (0, b"", b"")
+            assert await _run_client(version_environment, *request, "--server", "192.0.2.42") == (0, b"", f"INFO Removed snapshot {target.snapshot_id}.\n".encode())
             assert published() == {old.snapshot_id, other.snapshot_id}
             assert set(repo.packs_root.rglob("*.pack")) == packs
             assert (repo.path / ".compaction-pending").is_file()
@@ -2719,9 +2744,9 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
 
             root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
             facade.backup(client_id, first, iter(((root, BytesIO(b"r")),)), prune="")
-            assert await _run_client(version_environment, "remove-set", "second") == (0, b"", b"")
+            assert await _run_client(version_environment, "remove-set", "second") == (0, b"", b"INFO Backup set 'second' marked for deletion.\n")
             state["backup_sets"]["second"]["deleted"] = True
-            assert await _run_client(version_environment, "remove-repo", "--server", "192.0.2.42") == (0, b"", b"")
+            assert await _run_client(version_environment, "remove-repo", "--server", "192.0.2.42") == (0, b"", b"INFO Repository on 'backup.example.net' marked for deletion.\n")
             metadata = json.loads((repo.path / "repository.json").read_bytes())
             assert metadata["deleted"] is True
             assert metadata["backup_sets"][str(first)]["deleted"] is True
@@ -2740,7 +2765,7 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
             assert b"Published snapshots: 1\n" in report
 
             marked = state_path.stat()
-            assert await _run_client(version_environment, "remove-repo") == (0, b"", b"")
+            assert await _run_client(version_environment, "remove-repo") == (0, b"", b"INFO Repository on 'backup.example.net' marked for deletion.\n")
             assert state_path.stat().st_ino == marked.st_ino
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
@@ -2910,7 +2935,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                     with patch.object(trusted_time, "server_clock", create=True) as clock:
                         clock.now.return_value = now
                         clock.bounds.return_value = (now, now)
-                        assert await _run_client(init_environment, "backup") == (0, b"", b"")
+                        _assert_committed_snapshot(await _run_client(init_environment, "backup"), "documents")
                         (backup_set,) = facade.list(UUID(state["client"]["client_id"])).backup_sets
                         assert backup_set.name == "documents" and len(backup_set.snapshots) == 1
                 identity = tmp_path / "home" / ".ssh" / "8472backup-client"

@@ -151,7 +151,7 @@ async def _handle_connection(
         response_sub_action = request.sub_action
         match request.action:
             case header.Action.VERSION:
-                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
+                if request.sub_action not in (header.NO_SUB_ACTION, header.MAINTENANCE_REPORT) or request.payload_length != 0:
                     raise ValueError("Invalid version request header")
 
                 from p8472backup.server.server_facade import ServerFacade
@@ -273,7 +273,7 @@ async def _handle_connection(
             case header.Action.PRUNE | header.Action.CLEANUP:
                 action = header.Action(request.action)
                 operation = action.name.capitalize()
-                if request.sub_action != header.NO_SUB_ACTION or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
+                if request.sub_action not in (header.NO_SUB_ACTION, header.MAINTENANCE_REPORT) or not 0 < request.payload_length <= header.MAX_SET_REQUEST_BYTES:
                     raise ValueError(f"Invalid {operation.lower()} request header")
                 response_sub_action = header.ERROR_SUB_ACTION
                 if authenticated_id is None:
@@ -285,11 +285,11 @@ async def _handle_connection(
                 else:
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
-                    response_sub_action, payload = await asyncio.to_thread(_run_set_maintenance, facade, data, authenticated_id, action)
+                    response_sub_action, payload = await asyncio.to_thread(_run_set_maintenance, facade, data, authenticated_id, action, request.sub_action)
             case header.Action.COMPACT:
                 from p8472backup.server.trusted_time import TrustedTimeError
 
-                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 0:
+                if request.sub_action not in (header.NO_SUB_ACTION, header.MAINTENANCE_REPORT) or request.payload_length != 0:
                     raise ValueError("Invalid compact request header")
                 response_sub_action = header.ERROR_SUB_ACTION
                 if authenticated_id is None:
@@ -300,7 +300,7 @@ async def _handle_connection(
                     payload = b"storage.storage_root is not configured on the server"
                 else:
                     try:
-                        await asyncio.to_thread(facade.compact, authenticated_id)
+                        report = await asyncio.to_thread(facade.compact, authenticated_id)
                     except FileNotFoundError:
                         payload = b"Backup repository not found on the server"
                     except BlockingIOError:
@@ -311,8 +311,8 @@ async def _handle_connection(
                     except OSError, ValueError, InconsistentStateError, MemoryLimitError:
                         payload = b"Repository compaction failed"
                     else:
-                        response_sub_action = header.NO_SUB_ACTION
-                        payload = b""
+                        response_sub_action = request.sub_action
+                        payload = report.encode("ascii") if request.sub_action == header.MAINTENANCE_REPORT else b""
             case header.Action.BACKUP:
                 await _receive_backup(reader, writer, request, facade, authenticated_id)
                 return
@@ -921,7 +921,7 @@ def _repository_report(facade: ServerFacade, payload: bytes, authenticated_id: U
     return header.NO_SUB_ACTION, response
 
 
-def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id: UUID, action: header.Action) -> tuple[int, bytes]:
+def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id: UUID, action: header.Action, sub_action: int) -> tuple[int, bytes]:
     """Prune snapshots or clean up stopped runs in the authenticated repository."""
     from p8472backup.server.json_file import is_json_object
     from p8472backup.server.trusted_time import TrustedTimeError
@@ -932,7 +932,7 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
         if not is_json_object(request) or request.keys() - {"name", "dry_run"}:
             raise ValueError(f"Invalid {operation.lower()} request fields")
         dry_run = "dry_run" in request
-        if dry_run and (action != header.Action.PRUNE or request["dry_run"] is not True):
+        if dry_run and (action != header.Action.PRUNE or request["dry_run"] is not True or sub_action != header.NO_SUB_ACTION):
             raise ValueError("Invalid dry-run option")
         name = None
         if "name" in request:
@@ -950,8 +950,12 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
             snapshots = facade.prune(authenticated_id, name, dry_run=dry_run)
             if dry_run:
                 response = "\n".join(map(str, snapshots)).encode("ascii")
+            elif sub_action == header.MAINTENANCE_REPORT:
+                response = str(len(snapshots)).encode("ascii")
         else:
-            facade.cleanup(authenticated_id, name)
+            removed = facade.cleanup(authenticated_id, name)
+            if sub_action == header.MAINTENANCE_REPORT:
+                response = str(removed).encode("ascii")
     except FileNotFoundError:
         return header.ERROR_SUB_ACTION, b"Backup repository or set not found on the server"
     except FileExistsError:
@@ -965,7 +969,7 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
         return header.ERROR_SUB_ACTION, b"Snapshot pruning failed" if action == header.Action.PRUNE else b"Backup cleanup failed"
     if len(response) > header.MAX_LIST_BYTES:
         return header.ERROR_SUB_ACTION, b"Prune preview exceeds the maximum response size"
-    return header.NO_SUB_ACTION, response
+    return sub_action, response
 
 
 def _check_repository(facade: ServerFacade, client_id: UUID, sub_action: int) -> tuple[int, bytes]:

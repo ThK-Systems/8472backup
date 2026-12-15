@@ -212,10 +212,13 @@ class ServerFacade:
         Log.info("Prune%s completed client_id=%s backup_sets=%d", " dry run" if dry_run else "", client_id, len(backup_sets))
         return tuple(snapshot_ids)
 
-    def compact(self, client_id: UUID) -> None:
-        """Reclaim unused pack space under the repository lock."""
+    def compact(self, client_id: UUID) -> str:
+        """Report the net change in pack size after compaction."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="compact", kind="maintenance") as (repository, lock):
-            SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent, target_size=self._target_pack_size_bytes)
+            reclaimed = SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent, target_size=self._target_pack_size_bytes)
+        if reclaimed < 0:
+            return f"Pack storage grew by {_format_pack_size(-reclaimed)}."
+        return f"Reclaimed {_format_pack_size(reclaimed)}."
 
     def repo_info(self, client_id: UUID, *, backup_set_name: str | None = None) -> str:
         """Summarize the authenticated repository or a selected backup set."""

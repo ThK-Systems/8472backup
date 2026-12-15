@@ -26,6 +26,7 @@ from p8472backup.client.chunker import iter_chunks
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.state import ClientState
+from p8472backup.protocol.header import Action
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
@@ -87,6 +88,16 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
     captured = capfd.readouterr()
     assert captured.out == ""
     assert all(step in captured.err for step in expected if step != "transfer")
+
+
+def test_maintenance_does_not_retry_after_losing_the_operation_reply() -> None:
+    with (
+        patch.object(ClientConnection, "exchange", side_effect=(b"test version", asyncio.IncompleteReadError(b"", 18))) as exchange,
+        pytest.raises(asyncio.IncompleteReadError),
+    ):
+        asyncio.run(backup_client._maintenance_result(Action.PRUNE, ["ssh"], payload=b"{}"))
+
+    assert [call.args[0] for call in exchange.await_args_list] == [Action.VERSION, Action.PRUNE]
 
 
 @pytest.mark.parametrize(

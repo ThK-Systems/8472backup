@@ -203,7 +203,8 @@ Remove one published snapshot after its protection expires.
 backup
 ^^^^^^
 
-Run a push backup on the selected server.
+Run a push backup on the selected server. The client reports the committed
+snapshot UUID for each successful set on stderr.
 
 .. code-block:: text
 
@@ -285,6 +286,8 @@ prune
 ^^^^^
 
 Apply the server's saved retention rules to snapshots eligible for removal.
+The client reports the number of removals on stderr when the server supplies
+maintenance results.
 
 .. code-block:: text
 
@@ -293,8 +296,8 @@ Apply the server's saved retention rules to snapshots eligible for removal.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--set NAME`` limits pruning to one active backup set. The default is all
   active sets in the repository.
-* ``--dry-run`` lists the UUIDs that would be removed and leaves snapshots
-  intact.
+* ``--dry-run`` writes candidate UUIDs to stdout and the candidate count to
+  stderr. It leaves snapshots intact.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
@@ -304,7 +307,8 @@ Apply the server's saved retention rules to snapshots eligible for removal.
 cleanup
 ^^^^^^^
 
-Clean up interrupted backup runs on the server.
+Clean up interrupted backup runs on the server. The client reports the number
+of cleared runs on stderr when the server supplies maintenance results.
 
 .. code-block:: text
 
@@ -322,7 +326,10 @@ Clean up interrupted backup runs on the server.
 compact
 ^^^^^^^
 
-Reclaim unused pack space in the repository on the selected server.
+Reclaim unused pack space in the repository on the selected server. The client
+reports the net change in pack size on stderr when the server supplies
+maintenance results. Older servers receive the same maintenance request and
+the client confirms completion.
 
 .. code-block:: text
 
@@ -339,7 +346,7 @@ check
 ^^^^^
 
 Check repository integrity, snapshot metadata, and the presence of referenced
-file data.
+file data. On success, the client reports what it checked on stderr.
 
 .. code-block:: text
 
