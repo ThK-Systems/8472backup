@@ -96,6 +96,7 @@ def main(argv: list[str] | None = None) -> None:
     mount.add_argument("--snapshot", type=UUID, metavar="UUID", help="Show the archived paths of this snapshot at the mountpoint")
     mount.add_argument("--foreground", action="store_true", help="Keep the mount process attached to the terminal")
     mount.add_argument("--absolute-path", action="store_true", help="Show full archived source paths inside each snapshot")
+    mount.add_argument("-o", dest="fuse_options", action="append", default=[], metavar="OPTIONS", help="Accept read-only FUSE mount options (ro,nodev,nosuid,noexec)")
     args = parser.parse_args(argv)
     if args.show_set_config is not None:
         if args.command is not None:
@@ -157,6 +158,9 @@ def main(argv: list[str] | None = None) -> None:
                 if not asyncio.run(restore(server=args.server, name=args.set_name, snapshot_id=args.snapshot, force=args.force)):
                     raise SystemExit(1)
             case "mount":
+                unsupported = {option for options in args.fuse_options for option in options.split(",")} - {"ro", "nodev", "nosuid", "noexec"}
+                if unsupported:
+                    mount.error(f"unsupported FUSE mount options: {', '.join(sorted(unsupported))}")
                 try:
                     from .mount_operations import run_mount
                 except ModuleNotFoundError as error:

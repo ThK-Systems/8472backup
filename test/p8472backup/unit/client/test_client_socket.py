@@ -1560,6 +1560,14 @@ def test_mount_snapshot_names_extend_colliding_uuid_prefixes(monkeypatch: pytest
         sys.modules.pop(mount.__name__, None)
 
 
+def test_mount_cli_rejects_unsupported_fuse_options(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        client_main.main(["mount", "/mnt/backup", "-o", "rw,allow_other", "-o", "ro"])
+
+    assert result.value.code == 2
+    assert "unsupported FUSE mount options: allow_other, rw" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("foreground", (False, True))
 def test_mount_cli_waits_for_fuse_and_reports_startup_errors(tmp_path: Path, version_environment: dict[str, str], foreground: bool) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
@@ -1584,6 +1592,7 @@ EntryAttributes = SimpleNamespace
 def init(ops, mountpoint, options):
     global operations, point
     operations, point = ops, Path(mountpoint)
+    assert options == {"ro", "nodev", "nosuid", "noexec", "fsname=8472backup"}
     if point.name == "denied":
         print("FUSE diagnostic", file=stderr)
         raise RuntimeError("test mount rejected")
@@ -1612,7 +1621,7 @@ def close(*, unmount):
     mountpoint, denied = tmp_path / "mnt", tmp_path / "denied"
     mountpoint.mkdir()
     denied.mkdir()
-    options = ["--foreground"] if foreground else ["--absolute-path"]
+    options = ["--foreground"] if foreground else ["--absolute-path", "-o", "ro,nodev,nosuid,noexec"]
 
     async def wait_for_file(path: Path) -> None:
         async with asyncio.timeout(8):

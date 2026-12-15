@@ -42,7 +42,7 @@ _8472backup()
             [[ $command == recover ]] && options+=' --strip-components'
             ;;
         mount)
-            options+=' --server --set --snapshot --absolute-path --foreground'
+            options+=' --server --set --snapshot --absolute-path --foreground -o'
             ;;
         version|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
             options+=' --server'
@@ -50,7 +50,7 @@ _8472backup()
         *) return ;;
     esac
 
-    local value_options='--server --show-set-config --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components'
+    local value_options='--server --show-set-config --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"

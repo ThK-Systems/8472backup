@@ -85,6 +85,7 @@ case "$state" in
                             '--snapshot=[Select a snapshot]:snapshot UUID:'
                             '--foreground[Run in the foreground]'
                             '--absolute-path[Show full archived source paths]'
+                            '*-o[Accept read-only FUSE mount options]:options:'
                             '1:mountpoint:_files -/'
                         )
                         ;;

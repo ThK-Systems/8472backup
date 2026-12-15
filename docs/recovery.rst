@@ -67,3 +67,16 @@ Unmount when finished.
    $ fusermount3 -u /mnt/backup
 
 You can also use ``umount /mnt/backup`` if your permissions allow it.
+
+Mount from ``/etc/fstab``
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a client initialized as root, add this entry using the installed path to
+``8472backup`` and an existing mount point.
+
+.. code-block:: text
+
+   /usr/bin/8472backup#mount /mnt/backup fuse noauto,_netdev,ro,nodev,nosuid,noexec 0 0
+
+Run ``mount /mnt/backup`` as root to mount on demand. The entry uses the same
+server selection as ``8472backup mount /mnt/backup``.
