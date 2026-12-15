@@ -218,6 +218,7 @@ blocks a backup, the error shows the cleanup command for that set and server.
 
 * ``NAME`` selects a registered backup set. Omit it to back up all active sets.
 * ``--server SERVER`` selects a registered server by name or IP address.
+* ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
@@ -305,6 +306,8 @@ maintenance results.
   active sets in the repository.
 * ``--dry-run`` writes candidate UUIDs to stdout and the candidate count to
   stderr. It leaves snapshots intact.
+* ``--quiet`` suppresses output on success and is mutually exclusive with
+  ``--dry-run``.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
@@ -324,6 +327,7 @@ of cleared runs on stderr when the server supplies maintenance results.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--set NAME`` limits cleanup to one active backup set. The default is all
   active sets in the repository.
+* ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
@@ -343,6 +347,7 @@ the client confirms completion.
    8472backup compact [--server SERVER] [--quiet] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
+* ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
@@ -363,6 +368,7 @@ file data. On success, the client reports what it checked on stderr.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--repository-only`` runs only the server-side repository check.
 * ``--verify-data`` also reads and authenticates all referenced file chunks.
+* ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
