@@ -69,9 +69,13 @@ installation uses the default or a preseeded Debconf value. Upgrades keep
 the existing configuration. The Fedora package sets up the default path
 automatically.
 
-Both packages prepare the ``backup`` service account. On a systemd host they
-install and start ``8472backupd.service``. The server needs working NTS time
-sources to start.
+Both packages prepare the ``backup`` service account. If an existing account
+uses ``nologin`` or ``false``, the installer announces the change to
+``/bin/bash`` so SSH can run the connector. Debian shows a notice during
+interactive setup. Both packages report the change in the installation output.
+
+On a systemd host the packages install and start ``8472backupd.service``.
+The server needs working NTS time sources to start.
 
 The package includes example configuration files. Keep the SSH service
 reachable from the client and make sure you can authorize the client key for

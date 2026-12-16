@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Announce the shell change for existing backup accounts configured with nologin or false, and preserve other shells.
 - Document binary package installation from GitHub Releases and the ThK-Systems APT repository.
 
 ### [1.0.0-beta.1]

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: 8472backup\n"
 "Report-Msgid-Bugs-To: 8472backup@packages.debian.org\n"
-"POT-Creation-Date: 2026-12-12 12:26+0100\n"
+"POT-Creation-Date: 2026-12-16 13:56+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -30,4 +30,18 @@ msgid ""
 "Enter an absolute path for the backup repositories. The installer will "
 "create the directory if needed. The backup service account must be able to "
 "write to it."
+msgstr ""
+
+#. Type: note
+#. Description
+#: ../8472backup-server.templates:2001
+msgid "The backup account's login shell will change"
+msgstr ""
+
+#. Type: note
+#. Description
+#: ../8472backup-server.templates:2001
+msgid ""
+"The existing backup account uses ${CURRENT_SHELL}. The installer will change "
+"it to /bin/bash so SSH can run the 8472backup connector."
 msgstr ""

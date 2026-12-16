@@ -2,8 +2,10 @@
 ==========================
 
 The 8472backupd service starts after installation. The service and SSH
-connector share the backup account, whose login shell is set to /bin/bash.
-Keep its SSH settings and credentials under ~backup/.ssh.
+connector share the backup account. The installer uses /bin/bash for a new
+account. If an existing backup account uses nologin or false, the installer
+shows a notice before changing its shell to /bin/bash. Keep its SSH settings
+and credentials under ~backup/.ssh.
 
 On the first installation, debconf asks for the backup storage directory.
 The installer stores the answer in storage.storage_root in

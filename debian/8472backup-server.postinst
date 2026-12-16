@@ -9,8 +9,16 @@ if [ "$1" = configure ]; then
     fi
     if ! getent passwd backup >/dev/null; then
         adduser --system --ingroup backup --home /var/backups --no-create-home --shell /bin/bash backup
-    elif [ "$(getent passwd backup | cut -d: -f7)" != /bin/bash ]; then
-        usermod --shell /bin/bash backup
+    else
+        backup_shell="$(getent passwd backup | cut -d: -f7)"
+        case "${backup_shell##*/}" in
+            nologin|false)
+                printf 'The existing backup account uses %s. %s\n' "$backup_shell" \
+                    'The installer will change it to /bin/bash so SSH can run the 8472backup connector.' >&2
+                usermod --shell /bin/bash backup
+                db_fset 8472backup-server/backup-shell seen false
+                ;;
+        esac
     fi
 
     backup_home=$(getent passwd backup | cut -d: -f6)

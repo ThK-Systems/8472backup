@@ -145,8 +145,15 @@ PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; as
 getent group backup >/dev/null || groupadd --system backup
 if ! getent passwd backup >/dev/null; then
     useradd --system --gid backup --create-home --home-dir /var/backups --shell /bin/bash backup
-elif [ "$(getent passwd backup | cut -d: -f7)" != /bin/bash ]; then
-    usermod --shell /bin/bash backup
+else
+    backup_shell="$(getent passwd backup | cut -d: -f7)"
+    case "${backup_shell##*/}" in
+        nologin|false)
+            printf 'The existing backup account uses %s. %s\n' "$backup_shell" \
+                'The installer will change it to /bin/bash so SSH can run the 8472backup connector.' >&2
+            usermod --shell /bin/bash backup
+            ;;
+    esac
 fi
 
 %post server

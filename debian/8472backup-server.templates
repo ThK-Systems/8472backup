@@ -5,3 +5,9 @@ _Description: Backup storage directory:
  Enter an absolute path for the backup repositories. The installer will
  create the directory if needed. The backup service account must be able
  to write to it.
+
+Template: 8472backup-server/backup-shell
+Type: note
+_Description: The backup account's login shell will change
+ The existing backup account uses ${CURRENT_SHELL}. The installer will
+ change it to /bin/bash so SSH can run the 8472backup connector.
