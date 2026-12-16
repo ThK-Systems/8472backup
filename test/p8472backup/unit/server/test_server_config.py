@@ -63,6 +63,9 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
         ('[maintenance]\nstart_time = "03:00:00 UTC"\nafter_pull_delay = "30m"\n', "Unsupported server config option: maintenance.after_pull_delay"),
         ("[trusted_time]\nsources = []\n", "trusted_time.sources must be a nonempty array"),
         ('[trusted_time]\nrefresh_interval = "0s"\n', "trusted_time.refresh_interval must be positive"),
+        ("[metrics]\nenabled = 1\n", "metrics.enabled must be a boolean"),
+        ('[metrics]\naddress = "localhost"\n', "metrics.address must be an IPv4 or IPv6 address"),
+        ("[metrics]\nport = 65536\n", "metrics.port must be an integer in range"),
     ),
 )
 def test_server_config_reports_invalid_values(config_dir: Path, contents: str, message: str) -> None:
@@ -80,6 +83,11 @@ def test_server_config_accepts_a_fixed_maintenance_start(config_dir: Path, zone:
     assert start is not None
     assert start.replace(tzinfo=None) == time(3, 30)
     assert start.tzinfo == ZoneInfo(expected)
+
+
+def test_server_config_accepts_metrics_listener_settings(config_dir: Path) -> None:
+    (config_dir / "server.toml").write_text('[metrics]\nenabled = true\naddress = "::1"\nport = 19472\n', encoding="utf-8")
+    assert ServerConfig.load() == ServerConfig(metrics_enabled=True, metrics_address="::1", metrics_port=19472)
 
 
 def test_unknown_config_option_stops_server_before_time_sync(config_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

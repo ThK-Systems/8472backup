@@ -30,6 +30,11 @@ class SnapshotWriter:
         self._pending_ids: set[ObjectId] = set()
         self._root_id: ObjectId | None = None
 
+    @property
+    def announced_object_count(self) -> int:
+        """Return the number of distinct IDs registered so far."""
+        return len(self._object_ids)
+
     def announce_objects(self, object_ids: Iterable[ObjectId]) -> tuple[ObjectId, ...]:
         """Register non-root IDs and return those newly requested for upload."""
         self._require_open()

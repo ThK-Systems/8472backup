@@ -18,13 +18,14 @@ from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.metadata_recovery import MetadataRecovery
+from p8472backup.server.metrics import observe_operation
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SNAPSHOT_REGISTRY_VERSION, SnapshotService
 from p8472backup.storage.file.index import LocationIndex
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
-_METADATA_NAME = "repository.json"
+REPOSITORY_METADATA_NAME = "repository.json"
 _METADATA_VERSION = 2
 _INTERRUPTED_BACKUP_SET_REGISTRATION = "A previous registration may have been interrupted."
 _DELETION_PREFIX = ".deleting-"
@@ -48,7 +49,7 @@ class RepositoryService:
                 if name != str(client_id):
                     continue
                 try:
-                    if entry.is_dir(follow_symlinks=False) and (deleting or (Path(entry.path) / _METADATA_NAME).is_file()):
+                    if entry.is_dir(follow_symlinks=False) and (deleting or (Path(entry.path) / REPOSITORY_METADATA_NAME).is_file()):
                         client_ids.append(client_id)
                 except OSError as error:
                     Log.warning("Repository discovery failed client_id=%s reason=%s", client_id, type(error).__name__)
@@ -74,7 +75,7 @@ class RepositoryService:
         """Admit the operation, load verified metadata, and hold the repository lock."""
         path = storage_root / str(client_id)
         try:
-            with reserve_operation(kind):
+            with observe_operation("check_snapshot" if operation == "check" and snapshot_id is not None else operation), reserve_operation(kind):
                 if path.is_symlink():
                     raise InconsistentStateError("Unexpected repository path")
                 try:
@@ -136,7 +137,7 @@ class RepositoryService:
                 if path.is_symlink() or not path.is_dir():
                     raise
                 try:
-                    (path / _METADATA_NAME).stat()
+                    (path / REPOSITORY_METADATA_NAME).stat()
                 except FileNotFoundError as missing_metadata:
                     self._raise_missing_repository_metadata(missing_metadata)
                 if resume:
@@ -197,7 +198,7 @@ class RepositoryService:
         if not isinstance(backup_set_id, UUID) or not isinstance(key_id, UUID):
             raise ValueError("Backup set and key domain IDs must be UUIDs")
 
-        lock.require_held_for(repository.path / _METADATA_NAME)
+        lock.require_held_for(repository.path / REPOSITORY_METADATA_NAME)
         if repository.deleted:
             raise ValueError(f"Repository is deleted: {repository.client_id}")
         if name is not None:
@@ -277,7 +278,7 @@ class RepositoryService:
 
     def remove_backup_set(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, protection_duration: timedelta) -> None:
         """Persist the deleted state before removing unprotected snapshots."""
-        metadata_path = lock.require_held_for(repository.path / _METADATA_NAME)
+        metadata_path = lock.require_held_for(repository.path / REPOSITORY_METADATA_NAME)
         backup_set_id = backup_set.backup_set_id
         if repository.backup_sets.get(backup_set_id) != backup_set:
             raise ValueError(f"Backup set does not match the repository: {backup_set_id}")
@@ -295,7 +296,7 @@ class RepositoryService:
 
     def remove_repository(self, repository: Repository, lock: RepositoryLock, *, protection_duration: timedelta) -> None:
         """Retire the repository and remove its unprotected snapshots."""
-        metadata_path = lock.require_held_for(repository.path / _METADATA_NAME)
+        metadata_path = lock.require_held_for(repository.path / REPOSITORY_METADATA_NAME)
         if repository.deleted:
             sync_directory(metadata_path.parent)
         else:
@@ -320,7 +321,8 @@ class RepositoryService:
                 if not detached:
                     snapshots = SnapshotService()
                     if snapshots.compaction_pending(repository, lock):
-                        snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent, target_size=target_pack_size_bytes)
+                        with observe_operation("compact"):
+                            snapshots.compact(repository, lock, threshold_percent=compact_threshold_percent, target_size=target_pack_size_bytes)
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             # The repository context logs the failure once.
             return not isinstance(error, ServerBusyError)
@@ -366,7 +368,7 @@ class RepositoryService:
 
     def delete(self, repository: Repository, lock: RepositoryLock, *, protection_duration: timedelta) -> bool:
         """Detach a retired repository after its last protected snapshot expires."""
-        lock.require_held_for(repository.path / _METADATA_NAME)
+        lock.require_held_for(repository.path / REPOSITORY_METADATA_NAME)
         if not repository.deleted or repository.path.name != str(repository.client_id):
             raise ValueError(f"Repository is not retired for deletion: {repository.client_id}")
         sets = SnapshotService().remove_unprotected_snapshots(repository, repository.backup_sets.values(), lock, protection_duration=protection_duration)
@@ -438,9 +440,14 @@ class RepositoryService:
     def _read_metadata(self, path: Path, lock: RepositoryLock, *, client_id: UUID) -> Repository:
         """Load the verified repository metadata under its lock."""
         try:
-            metadata = read_json(path / _METADATA_NAME, lock, workspace="repository metadata")
+            metadata = read_json(path / REPOSITORY_METADATA_NAME, lock, workspace="repository metadata")
         except FileNotFoundError as error:
             self._raise_missing_repository_metadata(error)
+        return self.decode_metadata(path, metadata, client_id=client_id)
+
+    @staticmethod
+    def decode_metadata(path: Path, metadata: object, *, client_id: UUID) -> Repository:
+        """Validate the repository record and its registered backup sets."""
         if not is_json_object(metadata):
             raise ValueError("Unsupported repository metadata format")
         version = metadata.get("version")
@@ -481,4 +488,4 @@ class RepositoryService:
             if backup_set.name is not None:
                 entry["name"] = backup_set.name
             sets[str(backup_set.backup_set_id)] = entry
-        write_json(repository.path / _METADATA_NAME, lock, {"version": _METADATA_VERSION, "client_id": str(repository.client_id), "deleted": repository.deleted, "backup_sets": sets})
+        write_json(repository.path / REPOSITORY_METADATA_NAME, lock, {"version": _METADATA_VERSION, "client_id": str(repository.client_id), "deleted": repository.deleted, "backup_sets": sets})

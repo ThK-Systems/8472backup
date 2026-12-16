@@ -2,8 +2,9 @@ Config-File
 ===========
 
 ``server.toml`` configures the backup server's storage, Unix socket, snapshot
-protection, resource limits, maintenance schedule, and trusted clock. The
-Debian and Fedora packages install it as ``/etc/8472backup/server.toml``.
+protection, resource limits, maintenance schedule, trusted clock, and metrics
+listener. The Debian and Fedora packages install it as
+``/etc/8472backup/server.toml``.
 See the `server-config.toml example on GitHub
 <https://github.com/ThK-Systems/8472backup/blob/master/samples/server-config/server-config.toml>`_.
 
@@ -48,6 +49,20 @@ fallbacks used when an option is omitted.
    ``/run/8472backup/8472backup.sock``. The built-in fallback is
    ``/run/user/<uid>/8472backup.sock``, using the effective user ID. For a
    custom path, keep its parent directory accessible and writable by ``backup``.
+
+[metrics]
+---------
+
+``enabled``
+   Boolean. Enable the Prometheus HTTP listener. The default is ``false``.
+
+``address``
+   IPv4 or IPv6 listen address. The default is ``"127.0.0.1"``.
+
+``port``
+   TCP port from ``1`` to ``65535``. The default is ``8472``.
+
+See :doc:`/monitoring` for the metrics and an example alert.
 
 [protection]
 ------------

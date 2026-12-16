@@ -8,14 +8,15 @@ import json
 import os
 import socket
 import stat
-from collections.abc import AsyncGenerator, Callable, Coroutine, Iterator
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Iterator
+from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from io import BytesIO
 from ipaddress import ip_address
 from pathlib import Path
 from tempfile import TemporaryFile
+from time import monotonic
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
@@ -25,6 +26,7 @@ from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.protected_key import ProtectedKey
+from p8472backup.server.metrics import current_metrics
 
 
 if TYPE_CHECKING:
@@ -657,6 +659,10 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
     current = request
     admitted = False
+    metrics = current_metrics.get()
+    started = monotonic() if metrics is not None else None
+    succeeded = False
+    received_bytes = reused_objects = 0
     try:
         if client_id is None or facade is None:
             raise ValueError("Backup is not authorized on this connection")
@@ -675,7 +681,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
             asyncio.run_coroutine_threadsafe(asyncio.wait_for(_reply(writer, frame, frame.sub_action, payload), 60), loop).result()
 
         def records(snapshot: SnapshotWriter) -> Iterator[tuple[Object, BinaryIO]]:
-            nonlocal admitted, current
+            nonlocal admitted, current, received_bytes, reused_objects
             received_objects = False
             # The repository worker holds its lock while asyncio handles the socket.
             try:
@@ -689,15 +695,26 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         case header.BackupSubAction.ANNOUNCE_OBJECTS:
                             if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES:
                                 raise ValueError("Invalid object ID batch length")
+                            announced = snapshot.announced_object_count if metrics is not None else 0
                             missing = snapshot.announce_objects(read_object_ids(read(current.payload_length)))
+                            if metrics is not None:
+                                reused_objects += snapshot.announced_object_count - announced - len(missing)
                             reply(current, b"".join(missing))
-                        case header.BackupSubAction.UPLOAD_OBJECTS | header.BackupSubAction.FINISH:
+                        case header.BackupSubAction.UPLOAD_OBJECTS:
                             for obj, body in _receive_objects(current, snapshot, read):
                                 received_objects = True
                                 yield obj, body
-                            if current.sub_action == header.BackupSubAction.FINISH:
-                                return
+                            if metrics is not None:
+                                received_bytes += current.payload_length
                             reply(current)
+                        case header.BackupSubAction.FINISH:
+                            with closing(_receive_objects(current, snapshot, read)) as final_record:
+                                root = next(final_record)
+                                received_objects = True
+                                if metrics is not None:
+                                    received_bytes += current.payload_length
+                                yield root
+                            return
                         case _:
                             raise ValueError("Invalid backup sub-action")
             except (ConnectionError, TimeoutError, asyncio.IncompleteReadError) as error:
@@ -712,6 +729,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 raise BackupInputClosedError() from error
 
         snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, auto_cleanup=auto_cleanup)
+        succeeded = True
         await _reply(writer, current, current.sub_action, snapshot.snapshot_id.bytes)
     except BackupInputClosedError:
         return
@@ -720,12 +738,20 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
     except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
         with suppress(ConnectionError):
             if isinstance(error, ServerBusyError) and not admitted:
+                started = None
+                if metrics is not None:
+                    metrics.backup_waits.inc()
                 await _reply(writer, request, header.BackupSubAction.WAIT, b"")
             else:
                 await _backup_error(writer, current, error)
+    finally:
+        if metrics is not None and started is not None:
+            metrics.record_operation("backup", started, succeeded=succeeded)
+            metrics.received_bytes.inc(received_bytes)
+            metrics.reused_objects.inc(reused_objects)
 
 
-def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Iterator[tuple[Object, BinaryIO]]:
+def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Generator[tuple[Object, BinaryIO]]:
     """Read complete records from a bounded frame and spool large bodies to disk."""
     remaining = request.payload_length
     minimum = HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD

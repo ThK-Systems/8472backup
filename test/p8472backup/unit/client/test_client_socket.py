@@ -48,6 +48,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.admission import OperationKind, operation_limits_override, reserve_operation
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.metrics import ServerMetrics, current_metrics
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_reader import SnapshotReader
@@ -109,10 +110,12 @@ def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_e
         assert [object_id for batch in batches for object_id in batch] == [digest(id_key, b"\x01\x00" + missing, "sha256")]
 
     monkeypatch.setattr("p8472backup.client.backup_operations.MAX_ANNOUNCED_OBJECTS", 2)
-    with patch.object(connection, "randbits", side_effect=(11, 12, 13)), patch.object(unix_socket, "_reply", wraps=unix_socket._reply) as reply:
+    metrics = ServerMetrics(backup_jobs_limit=3, memory_budget_bytes=128 * 1024**2)
+    with current_metrics.set(metrics), patch.object(connection, "randbits", side_effect=(11, 12, 13)), patch.object(unix_socket, "_reply", wraps=unix_socket._reply) as reply:
         asyncio.run(check())
     assert [call.args[1].request_id for call in reply.call_args_list] == [11, 12, 13]
     assert [call.args[2] for call in reply.call_args_list] == [BackupSubAction.START, BackupSubAction.ANNOUNCE_OBJECTS, BackupSubAction.ANNOUNCE_OBJECTS]
+    assert metrics.registry.get_sample_value("p8472backup_backup_reused_objects_total") == 1
     service = RepositoryService()
     assert service.find_by_client_id(tmp_path, client_id).snapshots == {initial}
     assert not list((repository.snapshots_root / str(set_id)).glob(".in-progress-*"))
@@ -182,13 +185,22 @@ def test_backup_retries_admission_silently_until_a_slot_is_available(
                 return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
 
     limits = operation_limits_override.set((10, 1))
+    metrics = ServerMetrics(backup_jobs_limit=1, memory_budget_bytes=128 * 1024**2)
     try:
-        committed = asyncio.run(check())
+        with current_metrics.set(metrics), patch.object(unix_socket, "_reply", wraps=unix_socket._reply) as reply:
+            committed = asyncio.run(check())
     finally:
         operation_limits_override.reset(limits)
 
     assert delays == [delay, delay]
     assert capfd.readouterr() == ("", "")
+    sample = metrics.registry.get_sample_value
+    assert sample("p8472backup_backup_admission_waits_total") == 2
+    assert sample("p8472backup_operations_total", {"operation": "backup", "result": "success"}) == 1
+    assert sample("p8472backup_operations_total", {"operation": "backup", "result": "error"}) == 0
+    uploads = [call.args[1] for call in reply.call_args_list if call.args[2] in (BackupSubAction.UPLOAD_OBJECTS, BackupSubAction.FINISH)]
+    assert any(frame.sub_action == BackupSubAction.FINISH for frame in uploads)
+    assert sample("p8472backup_backup_received_bytes_total") == sum(frame.payload_length for frame in uploads)
     assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
 
 

@@ -16,6 +16,12 @@ _budget_lock = Lock()
 _reserved_memory = 0
 
 
+def reserved_workspace_bytes() -> int:
+    """Return the bytes currently reserved across repository operations."""
+    with _budget_lock:
+        return _reserved_memory
+
+
 @dataclass
 class _OperationMemory:
     reserved: int = 0

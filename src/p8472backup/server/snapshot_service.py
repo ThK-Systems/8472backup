@@ -23,6 +23,7 @@ from p8472backup.server.json_file import is_json_object, read_json, read_json_fi
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import MemoryReservation, reserve_workspace
 from p8472backup.server.metadata_recovery import MetadataRecovery
+from p8472backup.server.metrics import current_metrics
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.retention.policy import retained_snapshots
 from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot, reserve_catalogue_entry
@@ -37,8 +38,8 @@ DEFAULT_PROTECTION_DURATION = timedelta(days=7)
 DEFAULT_COMPACT_THRESHOLD_PERCENT = 25
 SNAPSHOT_REGISTRY_NAME = "snapshot-registry.json"
 SNAPSHOT_REGISTRY_VERSION = 1
-_RUN_MARKER_PREFIX = ".in-progress-"
-_COMPACTION_MARKER = ".compaction-pending"
+RUN_MARKER_PREFIX = ".in-progress-"
+COMPACTION_MARKER = ".compaction-pending"
 _COMPACTION_TEMPORARY_PREFIX = ".compact-"
 
 
@@ -137,13 +138,13 @@ class SnapshotService:
     def backup_run(self, repository: Repository, backup_set: BackupSet, lock: RepositoryLock, *, auto_cleanup: bool) -> Generator[UUID]:
         """Reserve a snapshot ID for a backup that holds the repository lock."""
         directory = self._backup_directory(repository.snapshots_root / str(backup_set.backup_set_id), lock)
-        if any(path.name.startswith(_RUN_MARKER_PREFIX) for path in directory.iterdir()):
+        if any(path.name.startswith(RUN_MARKER_PREFIX) for path in directory.iterdir()):
             if not auto_cleanup:
                 raise BackupCleanupRequiredError(f"Cleanup required for backup set {backup_set.backup_set_id}")
             self.cleanup(repository, backup_set, lock)
 
         snapshot_id = uuid4()
-        marker = directory / f"{_RUN_MARKER_PREFIX}{snapshot_id}"
+        marker = directory / f"{RUN_MARKER_PREFIX}{snapshot_id}"
         with marker.open("xb") as output:
             os.fsync(output.fileno())
         sync_directory(directory)
@@ -187,9 +188,9 @@ class SnapshotService:
         markers: dict[UUID, Path] = {}
         unpublished: list[Path] = []
         for path in directory.iterdir():
-            if not path.name.startswith(_RUN_MARKER_PREFIX):
+            if not path.name.startswith(RUN_MARKER_PREFIX):
                 continue
-            stored_id = path.name.removeprefix(_RUN_MARKER_PREFIX)
+            stored_id = path.name.removeprefix(RUN_MARKER_PREFIX)
             try:
                 snapshot_id = UUID(stored_id)
             except ValueError as error:
@@ -369,8 +370,12 @@ class SnapshotService:
         pack_bytes = 0
         for key_id in key_ids:
             directory = self._backup_directory(repository.packs_root / str(key_id), lock)
-            pack_bytes += sum(path.stat(follow_symlinks=False).st_size for path in self._finalized_packs(directory).values())
+            pack_bytes += self.finalized_pack_bytes(directory)
         return snapshot_count, pack_bytes
+
+    def finalized_pack_bytes(self, directory: Path) -> int:
+        """Sum the sizes of finalized pack files in a checked directory."""
+        return sum(path.stat(follow_symlinks=False).st_size for path in self._finalized_packs(directory).values())
 
     def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta, newest: str | None = None) -> tuple[BackupSetListing, ...]:
         """Load the published metadata needed for the listing."""
@@ -517,7 +522,7 @@ class SnapshotService:
         return self._compaction_marker(repository, lock).is_file()
 
     def _compaction_marker(self, repository: Repository, lock: RepositoryLock) -> Path:
-        marker = repository.path / _COMPACTION_MARKER
+        marker = repository.path / COMPACTION_MARKER
         if lock.require_held_for(marker) != marker or (os.path.lexists(marker) and not marker.is_file()):
             raise InconsistentStateError("Unexpected compaction marker path")
         return marker
@@ -576,7 +581,10 @@ class SnapshotService:
         marker.unlink()
         sync_directory(repository.path)
         Log.info("Compaction completed client_id=%s packs_reclaimed=%d threshold_percent=%d", repository.client_id, selected_count, threshold_percent)
-        return removed_bytes - written_bytes
+        reclaimed = removed_bytes - written_bytes
+        if (metrics := current_metrics.get()) is not None:
+            metrics.compaction_reclaimed.labels(str(repository.client_id)).set(reclaimed)
+        return reclaimed
 
     def _discard_compaction_temporary_files(self, directory: Path) -> None:
         for path in directory.iterdir():
@@ -839,7 +847,7 @@ class SnapshotService:
             snapshots = self._read_set_snapshot_metadata(repository, set_id, lock, registry)
             metadata = snapshots[snapshot_id]
             if self._is_protected(metadata, earliest, protection_duration):
-                deadline = self._protection_deadline(metadata, protection_duration).astimezone(UTC)
+                deadline = self.protection_deadline(metadata, protection_duration).astimezone(UTC)
                 raise SnapshotProtectedError(f"Snapshot is protected through {deadline.isoformat()}")
             self._check_retained_catalogues(repository, set_id, lock, snapshots, expired)
         self._delete_snapshots(repository, set_id, lock, registry, expired)
@@ -934,8 +942,8 @@ class SnapshotService:
         version = registry.get("version")
         if type(version) is not int or version != SNAPSHOT_REGISTRY_VERSION:
             raise ValueError("Invalid snapshot register")
-        snapshots = self._read_registry_entries(repository, registry.get("snapshots"))
-        pending_deletions = self._read_registry_entries(repository, registry.get("pending_deletions", {}))
+        snapshots = self.decode_registry_entries(repository, registry.get("snapshots"))
+        pending_deletions = self.decode_registry_entries(repository, registry.get("pending_deletions", {}))
         if snapshots.keys() & pending_deletions.keys():
             raise ValueError("Snapshot register contains published entries pending deletion")
         if not snapshots:
@@ -948,7 +956,9 @@ class SnapshotService:
                     raise InconsistentStateError("Repository contains development snapshot records that require conversion")
         return _SnapshotRegistry(snapshots, pending_deletions)
 
-    def _read_registry_entries(self, repository: Repository, entries: object) -> dict[UUID, UUID]:
+    @staticmethod
+    def decode_registry_entries(repository: Repository, entries: object) -> dict[UUID, UUID]:
+        """Validate the IDs and set membership in a register mapping."""
         if not is_json_object(entries):
             raise ValueError("Invalid snapshot register")
         snapshots: dict[UUID, UUID] = {}
@@ -994,7 +1004,7 @@ class SnapshotService:
                 owner = registry.snapshots.get(snapshot_id) or registry.pending_deletions.get(snapshot_id)
                 if owner == set_id:
                     continue
-                if owner is None and (directory / f"{_RUN_MARKER_PREFIX}{snapshot_id}").is_file():
+                if owner is None and (directory / f"{RUN_MARKER_PREFIX}{snapshot_id}").is_file():
                     continue
                 raise InconsistentStateError(f"Unregistered snapshot metadata: {path.name}")
         findings: list[str] = []
@@ -1009,10 +1019,10 @@ class SnapshotService:
         return MetadataRecovery.initialize(repository.path, repository.client_id, lock, register, paths)
 
     def _is_protected(self, metadata: _SnapshotMetadata, earliest: datetime, protection_duration: timedelta) -> bool:
-        return earliest <= self._protection_deadline(metadata, protection_duration)
+        return earliest <= self.protection_deadline(metadata, protection_duration)
 
     @staticmethod
-    def _protection_deadline(metadata: _SnapshotMetadata, protection_duration: timedelta) -> datetime:
+    def protection_deadline(metadata: _SnapshotMetadata, protection_duration: timedelta) -> datetime:
         """Return the effective deadline from the stored and current protection."""
         return max(metadata.protected_until, metadata.committed_at + protection_duration)
 
@@ -1057,6 +1067,15 @@ class SnapshotService:
         path = repository.snapshot_file(backup_set_id, snapshot_id)
         from_copy = recovery is not None
         metadata = read_json(path, lock) if recovery is None else read_json_file(recovery.snapshot_file(path))
+        record = self.decode_snapshot_metadata(repository, backup_set_id, snapshot_id, metadata)
+        if recovery is None:
+            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
+        if recovery is not None:
+            recovery.verify_snapshot(path, copy=from_copy)
+        return record
+
+    def decode_snapshot_metadata(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, metadata: object) -> _SnapshotMetadata:
+        """Validate the format, identity and timestamps of a snapshot record."""
         if not is_json_object(metadata):
             raise ValueError("Invalid snapshot metadata")
         version = metadata.get("version")
@@ -1081,12 +1100,7 @@ class SnapshotService:
             raise ValueError("Snapshot timestamps must include a time zone")
         if protected_until < committed_at:
             raise ValueError("Snapshot protection deadline precedes commit time")
-        record = _SnapshotMetadata(root_id, committed_at.astimezone(UTC), protected_until.astimezone(UTC), checksum, comment)
-        if recovery is None:
-            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is not None:
-            recovery.verify_snapshot(path, copy=from_copy)
-        return record
+        return _SnapshotMetadata(root_id, committed_at.astimezone(UTC), protected_until.astimezone(UTC), checksum, comment)
 
     def _iter_catalogue_ids(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata, *, recovery: MetadataRecovery | None = None) -> Iterator[ObjectId]:
         checksum = sha256()

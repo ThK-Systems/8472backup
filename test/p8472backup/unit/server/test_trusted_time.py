@@ -21,6 +21,7 @@ import pytest
 
 from p8472backup.common.log import Log
 from p8472backup.server import main, trusted_time
+from p8472backup.server.metrics import ServerMetrics, current_metrics
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError, _nts, clock as clock_module
 
 
@@ -73,11 +74,14 @@ def test_successful_time_round_reports_quorum_once(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(_nts, "collect", AsyncMock(return_value=readings))
     monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
     clock = TrustedTime(_SOURCES)
+    metrics = ServerMetrics(backup_jobs_limit=3, memory_budget_bytes=128 * 1024**2)
 
-    with caplog.at_level(logging.INFO, logger="p8472backup"):
+    with current_metrics.set(metrics), caplog.at_level(logging.INFO, logger="p8472backup"):
         asyncio.run(clock.synchronize())
 
     assert clock.now() == _UTC
+    assert metrics.registry.get_sample_value("p8472backup_trusted_time_last_sync_timestamp_seconds") == _EPOCH
+    assert metrics.registry.get_sample_value("p8472backup_trusted_time_agreeing_sources") == agreeing
     result = (logging.INFO, "Trusted time synchronized sources=4 now=2026-01-01T00:00:00+00:00 timezone=UTC")
     if agreeing < len(_SOURCES):
         result = (logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing")

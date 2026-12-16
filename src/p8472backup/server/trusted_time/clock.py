@@ -9,6 +9,7 @@ from statistics import median
 from threading import Lock
 
 from p8472backup.common.log import Log
+from p8472backup.server.metrics import current_metrics
 from p8472backup.server.trusted_time import _nts
 
 
@@ -94,6 +95,9 @@ class TrustedTime:
             with self._lock:
                 reason = str(error) if isinstance(error, TrustedTimeError) else f"Trusted time synchronization failed: {error}"
                 raise self._invalidate(reason) from error
+        if (metrics := current_metrics.get()) is not None:
+            metrics.last_sync.set(synchronized_at.timestamp())
+            metrics.agreeing_sources.set(agreeing)
         if agreeing < len(self._sources):
             Log.warning("Trusted time synchronized with %d of %d sources agreeing", agreeing, len(self._sources))
         else:

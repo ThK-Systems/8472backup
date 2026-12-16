@@ -129,6 +129,7 @@ production. Testers and feedback are welcome.
    usage
    server-config
    disaster-recovery
+   monitoring
    concepts
 
 .. only:: not latex

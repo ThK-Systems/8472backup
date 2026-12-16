@@ -37,6 +37,12 @@ def has_capacity(kind: OperationKind) -> bool:
         return _has_capacity(kind)
 
 
+def active_backup_jobs() -> int:
+    """Return the number of admitted backup jobs."""
+    with _counter_lock:
+        return _active_backups
+
+
 @contextmanager
 def reserve_operation(kind: OperationKind = "repository") -> Generator[None]:
     """Reserve operation capacity until completion, excluding overlap between backup and maintenance."""

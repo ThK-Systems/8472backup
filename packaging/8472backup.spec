@@ -41,6 +41,7 @@ BuildArch:      noarch
 Requires:       python3 >= 3.14
 Requires:       python3dist(cryptography)
 Requires:       python3dist(pyopenssl)
+Requires:       python3dist(prometheus-client)
 Requires:       ca-certificates
 Requires:       openssh-clients
 Requires:       tzdata

@@ -8,6 +8,7 @@ from p8472backup import __version__
 from p8472backup.common.log import Log
 from p8472backup.server import admission, memory, metadata_recovery, trusted_time
 from p8472backup.server.config import ServerConfig
+from p8472backup.server.metrics import ServerMetrics, current_metrics, open_metrics_endpoint
 from p8472backup.server.scheduler.scheduler import Scheduler
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
@@ -51,12 +52,15 @@ async def _run_server() -> None:
     Log.info("Starting server")
     config = ServerConfig.load()
     socket_path = config.socket_path or DEFAULT_SOCKET_PATH
+    memory_budget = config.memory_budget_mib * 1024**2
+    metrics = ServerMetrics(backup_jobs_limit=config.max_backup_jobs, memory_budget_bytes=memory_budget) if config.metrics_enabled else None
     clock = TrustedTime(config.time_sources, refresh_interval=config.time_refresh_seconds)
+    metrics_token = current_metrics.set(metrics)
     try:
         await clock.synchronize()
         trusted_time.server_clock = clock
         limits = admission.operation_limits_override.set((config.max_repository_operations, config.max_backup_jobs))
-        budget = memory.memory_budget_override.set(config.memory_budget_mib * 1024**2)
+        budget = memory.memory_budget_override.set(memory_budget)
         recovery_state = metadata_recovery.state_directory_override.set(config.state_directory)
         try:
             server_fqdn = getfqdn()
@@ -71,7 +75,7 @@ async def _run_server() -> None:
                     target_pack_size_bytes=config.target_pack_size_bytes,
                 )
 
-            async with open_unix_socket(socket_path, facade=facade):
+            async with open_unix_socket(socket_path, facade=facade), open_metrics_endpoint(metrics, config.metrics_address, config.metrics_port) as metrics_port:
                 Log.info("Server started version=%s socket=%s", VERSION, socket_path)
                 scheduler = Scheduler(
                     storage_root=storage_root,
@@ -81,6 +85,8 @@ async def _run_server() -> None:
                     target_pack_size_bytes=config.target_pack_size_bytes,
                 )
                 tasks = [asyncio.create_task(clock.run(), name="trusted-time"), asyncio.create_task(scheduler.run(), name="scheduler")]
+                if metrics_port is not None and metrics is not None and storage_root is not None:
+                    tasks.append(asyncio.create_task(metrics.refresh_loop(storage_root, config.minimum_protection), name="metrics-cache"))
                 try:
                     await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                     for task in tasks:
@@ -96,6 +102,7 @@ async def _run_server() -> None:
             admission.operation_limits_override.reset(limits)
             del trusted_time.server_clock
     finally:
+        current_metrics.reset(metrics_token)
         clock.close()
 
 

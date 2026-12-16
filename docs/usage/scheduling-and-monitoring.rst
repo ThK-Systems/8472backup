@@ -164,3 +164,5 @@ Have external monitoring also track whether the freshness check continues to
 report, so it can alert if the client goes offline. See :doc:`index` for the
 backup and listing commands and :doc:`/concepts/integrity-and-verification`
 for checks that verify the data in a published snapshot.
+
+See :doc:`/monitoring` for the backup server's Prometheus metrics.

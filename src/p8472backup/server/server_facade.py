@@ -10,6 +10,7 @@ from p8472backup.common.error import InconsistentStateError, MemoryBusyError, Me
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
 from p8472backup.protocol.protected_key import ProtectedKey
+from p8472backup.server.metrics import track_backup_run
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.snapshot import Snapshot
@@ -111,7 +112,7 @@ class ServerFacade:
                 snapshots.validate_comment(comment)
                 # Reject invalid rules before reserving a run marker.
                 parse_prune_rule(prune)
-                with snapshots.backup_run(repository, backup_set, lock, auto_cleanup=auto_cleanup) as snapshot_id:
+                with track_backup_run(client_id, backup_set_id), snapshots.backup_run(repository, backup_set, lock, auto_cleanup=auto_cleanup) as snapshot_id:
                     repository_service.save_prune_rule(repository, backup_set, lock, prune, temporary_prefix=backup_temporary_prefix(snapshot_id))
                     snapshot = snapshots.create_snapshot(repository, backup_set_id, records, lock=lock, snapshot_id=snapshot_id, protection_duration=self._protection_duration, target_size=self._target_pack_size_bytes, comment=comment)
                 try:

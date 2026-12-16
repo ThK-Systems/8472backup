@@ -4,6 +4,7 @@ import re
 import tomllib
 from dataclasses import dataclass
 from datetime import time, timedelta
+from ipaddress import ip_address
 from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -20,6 +21,7 @@ from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 _OPTIONS = {
     "storage": {"storage_root", "state_directory", "target_pack_size_bytes"},
     "socket": {"socket_path"},
+    "metrics": {"enabled", "address", "port"},
     "protection": {"minimum_protection"},
     "limits": {"memory_budget_mib", "max_repository_operations", "max_backup_jobs"},
     "maintenance": {"start_time", "compact_threshold_percent"},
@@ -45,6 +47,9 @@ class ServerConfig:
     compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT
     time_sources: tuple[str, ...] = DEFAULT_SOURCES
     time_refresh_seconds: float = DEFAULT_REFRESH_INTERVAL
+    metrics_enabled: bool = False
+    metrics_address: str = "127.0.0.1"
+    metrics_port: int = 8472
 
     @classmethod
     def load(cls) -> ServerConfig:
@@ -123,6 +128,16 @@ class ServerConfig:
         refresh_seconds = duration("trusted_time.refresh_interval", timedelta(seconds=DEFAULT_REFRESH_INTERVAL)).total_seconds()
         if not refresh_seconds:
             raise ValueError("trusted_time.refresh_interval must be positive")
+        metrics_enabled = values.get("metrics.enabled", False)
+        if type(metrics_enabled) is not bool:
+            raise ValueError("metrics.enabled must be a boolean")
+        metrics_address = values.get("metrics.address", "127.0.0.1")
+        if not isinstance(metrics_address, str):
+            raise ValueError("metrics.address must be an IPv4 or IPv6 address")
+        try:
+            metrics_address = str(ip_address(metrics_address))
+        except ValueError as error:
+            raise ValueError("metrics.address must be an IPv4 or IPv6 address") from error
 
         return cls(
             storage_root=path("storage.storage_root"),
@@ -137,4 +152,7 @@ class ServerConfig:
             compact_threshold_percent=integer("maintenance.compact_threshold_percent", DEFAULT_COMPACT_THRESHOLD_PERCENT, minimum=0, maximum=100),
             time_sources=time_sources,
             time_refresh_seconds=refresh_seconds,
+            metrics_enabled=metrics_enabled,
+            metrics_address=metrics_address,
+            metrics_port=integer("metrics.port", 8472, maximum=65535),
         )
