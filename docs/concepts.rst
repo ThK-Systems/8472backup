@@ -8,13 +8,17 @@ affect backup and recovery.
    :maxdepth: 1
 
    concepts/always-incremental
+   concepts/backup-consistency
+   concepts/backup-topology
    concepts/cleanup
    concepts/compaction
    concepts/compression
    concepts/deduplication
    concepts/encryption
+   concepts/integrity-and-verification
    concepts/nts
    concepts/obfuscation
    concepts/pruning-and-retention
    concepts/ransomware-protection
    concepts/recovery
+   concepts/repository-internals
