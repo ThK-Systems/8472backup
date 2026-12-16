@@ -20,7 +20,9 @@ affect backup and recovery.
    concepts/integrity-and-verification
    concepts/nts
    concepts/obfuscation
+   concepts/performance
    concepts/pruning-and-retention
+   concepts/python-and-cython
    concepts/ransomware-protection
    concepts/recovery
    concepts/repository-internals

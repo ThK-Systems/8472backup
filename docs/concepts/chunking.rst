@@ -15,6 +15,8 @@ maximum is 8 MiB. A short file or the remainder at the end of a file can
 produce a chunk smaller than the minimum. The client reads in bounded buffers
 and derives the same boundaries from the same bytes across runs. See the
 `FastCDC paper <https://www.usenix.org/conference/atc16/technical-sessions/presentation/xia>`__.
+See :doc:`python-and-cython` for the split between reading files and scanning
+for boundaries.
 
 How chunks are reused
 ---------------------

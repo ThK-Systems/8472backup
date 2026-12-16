@@ -1,0 +1,49 @@
+Performance
+===========
+
+Backup time and transfer size
+-----------------------------
+
+A backup traverses the selected paths and reads file data to identify chunks.
+That work still takes time on an incremental run. Source disk speed, directory
+and file counts, and the cost of scanning and hashing affect how fast the
+client can discover what needs to be backed up. See :doc:`python-and-cython`
+and :doc:`always-incremental`.
+
+The client sends batches of object IDs so the server can identify data it
+already holds. It can have multiple batches outstanding to reduce time waiting
+for replies. Only missing object bodies need to be sent. Deduplication reduces
+transfer and storage, while compression can further reduce the size of new
+objects at the cost of CPU work. Network latency, available bandwidth, and the
+server's pack writes also affect the total run time. See :doc:`deduplication`
+and :doc:`compression`.
+
+Bulk restore and interactive browsing
+-------------------------------------
+
+A full restore benefits from batching metadata and small-file requests and
+reading data ahead within a memory budget. The client authenticates and
+decodes the objects and writes the recovered files. Total bytes, file count,
+and destination filesystem speed all matter for the duration of a full restore.
+
+When browsing a mount, time to the first directory listing or first recovered
+file is often the more relevant measure. The mount fetches snapshot metadata
+as needed, batches directory reads, and caches recently accessed file chunks
+within a fixed byte budget. Network round trips and whether the required
+packs are already cached affect interactive latency. See :doc:`/recovery`.
+
+Resource limits and measurement
+-------------------------------
+
+On the client, ``[common].max_rss`` is a soft memory target for buffer sizing
+and read-ahead. ``[backup].max_in_flight_batches`` limits how many object ID
+batches can be outstanding during backup. The server has its own shared
+operation memory budget and concurrency limits. A server at capacity can ask
+a backup client to wait and retry. See :doc:`/usage/config-files` and
+:doc:`/server-config/config-file`.
+
+Measure the operation you want to improve. Compare an initial backup with a
+repeat backup of the same selection, and record both elapsed time and bytes
+transferred. For recovery, measure a representative full restore as well as
+the time to browse and open a small file. Record file counts, disk and network
+conditions, and whether caches were warm so the results can be compared.

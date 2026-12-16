@@ -9,3 +9,4 @@ work with snapshots. See :doc:`quick-start` for a first backup.
 
    usage/index
    usage/config-files
+   usage/scheduling-and-monitoring

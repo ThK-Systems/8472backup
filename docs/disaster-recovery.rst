@@ -1,9 +1,10 @@
 Disaster Recovery
 =================
 
-Use this procedure when the original client is unavailable and the backup
-server still has the repository and its published snapshots. The replacement
-client uses the existing registration to access and decrypt those snapshots.
+If the original client is unavailable, use its existing registration on a
+replacement client to access and decrypt the surviving snapshots. If you also
+lost the backup server, see :ref:`backup-server-loss` to choose a surviving
+repository before recovering files.
 
 Save the recovery material
 --------------------------
@@ -123,3 +124,57 @@ Recover one file into a fresh directory. Use its archive path from
 Compare the checksum with the one recorded before the rehearsal. Once you have
 verified the recovered file, see :doc:`recovery` for restoring a complete
 snapshot or browsing it through a read-only mount.
+
+.. _backup-server-loss:
+
+Recover after losing a backup server
+------------------------------------
+
+Use a surviving backup server
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+If the client backed up the set independently to a second server, use the
+saved client state, authorized SSH access, and passphrase for that server's
+registration. Select the second server with ``--server`` when listing and
+recovering snapshots. Choose a recovery point from its history. Each server
+has its own history and the latest snapshot on the second server can be older.
+See :doc:`concepts/backup-topology`.
+
+.. code-block:: console
+
+   $ 8472backup list --server backup-dr.example.net --set Documents
+
+Use a separately saved repository copy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Prepare this copy while the server is available. To capture a consistent
+recovery point, stop the backup service and keep local administrative writes
+paused while copying the repository and its matching server recovery state.
+Keep the copy accessible if the backup server is lost.
+
+Save the entire client repository directory under ``[storage].storage_root``,
+including its snapshot register, catalogues, encrypted packs, indexes,
+protected keys, and hidden files. Also save the matching server recovery state
+under ``[storage].state_directory``. Preserve ``server.toml``, service
+overrides, and the SSH account configuration and authorized client keys.
+Preserve the client recovery material described above separately. See
+:doc:`server-config/config-file` and :doc:`concepts/repository-internals`.
+
+1. Install a compatible server version. With its service stopped, restore the
+   saved repository under the original client UUID and restore the matching
+   recovery state. Configure the storage and state paths and give the server
+   service account the corresponding ownership and access permissions.
+2. Reestablish SSH authorization for the saved client UUID and verify the
+   replacement server's host key before updating the client's pin. Use the
+   endpoint expected by the saved client registration or update its connection
+   settings for the replacement host. Keep the saved client, set, and key-domain
+   IDs and the original passphrase.
+3. Start the server and use ``8472backup check --repository-only --server SERVER``
+   and ``8472backup list --server SERVER`` from the registered client to check
+   the repository and confirm the expected snapshots. Recover and verify a
+   file before resuming scheduled backups. Use :doc:`concepts/integrity-and-verification`
+   to choose a deeper verification when needed.
+
+The saved packs provide the file data. The server recovery state provides
+copies of snapshot metadata and protected keys. A usable restore needs the
+required encrypted objects and the corresponding decryption material.

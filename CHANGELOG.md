@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Explain Python, Cython, and performance, show how to monitor scheduled backups, and document recovery after server loss in Read the Docs.
 - Document chunking, object hashing, restore fidelity, and source selection in Read the Docs.
 - Explain backup consistency, backup topology, integrity checks, and repository internals in Read the Docs.
 - Document incremental backups, deduplication, encryption, compression, padding, retention, cleanup, compaction, and recovery in Read the Docs.
