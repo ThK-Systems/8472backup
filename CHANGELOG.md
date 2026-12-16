@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Document incremental backups, deduplication, encryption, compression, padding, retention, cleanup, compaction, and recovery in Read the Docs.
 - Explain Network Time Security and ransomware protection in a new Read the Docs Concepts section.
 - Announce the shell change for existing backup accounts configured with nologin or false, and preserve other shells.
 - Document binary package installation from GitHub Releases and the ThK-Systems APT repository.
