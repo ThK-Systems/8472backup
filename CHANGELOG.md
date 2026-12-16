@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Document chunking, object hashing, restore fidelity, and source selection in Read the Docs.
 - Explain backup consistency, backup topology, integrity checks, and repository internals in Read the Docs.
 - Document incremental backups, deduplication, encryption, compression, padding, retention, cleanup, compaction, and recovery in Read the Docs.
 - Explain Network Time Security and ransomware protection in a new Read the Docs Concepts section.
