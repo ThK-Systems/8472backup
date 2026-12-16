@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="8472backup: a Linux client/server backup system with client-side encryption and server-enforced snapshot protection. Project overview and documentation.">
+  <meta name="theme-color" content="#073b3e">
+  <title>8472backup — Backup history, protected.</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/style.css?v=20">
+  <script src="assets/site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#overview">Skip to content</a>
+  <header class="header">
+    <div class="header-inner">
+      <div class="header-brand"><a class="brand" href="./" aria-label="8472backup home"><img src="assets/logo.webp" width="1024" height="273" alt="8472backup"></a><span class="work-in-progress"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="warning-triangle" d="M12 3 22 21H2Z"/><path d="M12 9v5m0 3h.01"/></svg><span>Work in progress</span></span></div>
+      <nav class="header-nav" aria-label="Main navigation">
+        <a class="selected" href="#overview"><span class="overview-mark" aria-hidden="true">&#x1F9ED;</span>Overview</a>
+        <a href="#protection"><span class="protection-mark" aria-hidden="true">&#x26D3;&#xFE0F;</span>Protection</a>
+        <a href="#quick-start"><span class="quick-start-mark" aria-hidden="true">&#x1F680;</span>Quick Start</a>
+        <a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer"><img class="github-mark" src="assets/github-mark.svg" width="16" height="16" alt="">GitHub <span class="external-label">repository</span> <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+      </nav><details class="mobile-menu"><summary aria-label="Navigation menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></summary><nav aria-label="Mobile navigation">
+            <a href="#overview">Overview</a>
+            <a href="#clients">Clients and servers</a>
+            <a href="#snapshots">Backup sets and snapshots</a>
+            <a href="#encryption">Encryption and retention</a>
+            <a href="#protection">Ransomware protection</a>
+            <a href="#restore">Browsing and restoring</a>
+            <a href="#installation">Installation</a>
+            <a href="#quick-start">Quick Start</a>
+            <a href="#platform">Free and open source</a>
+            <a href="#engineering">Engineering experience</a>
+            <a href="#disaster-recovery">Disaster Recovery</a>
+            <a href="#contributions">Contributions</a>
+            <a href="#support">Support</a>
+            <a href="#status">Project status</a>
+            <a href="#dedication">Dedication (from Thomas)</a>
+          <div class="sidebar-project"><span class="small-label">THE PROJECT</span><a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Source <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="license.html">License</a></div></nav></details>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow">LINUX BACKUP · CLIENT / SERVER</p>
+          <h1 id="hero-title">Backup history.<br><span>Built to stay.</span></h1>
+          <p class="hero-description">Client-side encryption. Server-enforced protection.<br class="wide-only"> Designed to keep your files recoverable, even when a client is compromised.</p>
+          <a class="button" href="#overview">Explore the architecture</a>
+        </div>
+        <div class="trust-boundary" aria-label="Client encrypts backup data; the server stores encrypted snapshots and enforces protection">
+          <p class="diagram-label">SEPARATE RESPONSIBILITIES. SHARED PURPOSE.</p>
+          <div class="boundary-node">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="5" width="22" height="17" rx="2"/><path d="M11 27h10M16 22v5M10 11l3 3-3 3M17 17h5"/></svg>
+            <div><strong>Your client</strong><span>Files &amp; encryption keys</span></div>
+            <span class="node-label">ENCRYPT</span>
+          </div>
+          <div class="connection"><span>Encrypted data over SSH</span></div>
+          <div class="boundary-node server-node">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="5" y="3" width="22" height="11" rx="2"/><rect x="5" y="18" width="22" height="11" rx="2"/><path d="M10 8.5h1M10 23.5h1M17 8.5h5M17 23.5h5"/></svg>
+            <div><strong>Your server</strong><span>Encrypted snapshots &amp; retention</span></div>
+            <span class="node-label">PROTECT</span>
+          </div>
+          <p class="boundary-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6"/></svg> Protection deadlines are enforced by the server.</p>
+        </div>
+      </div>
+      <div class="hero-bottom"><span>Self-hosted on Linux</span><span>Push &amp; pull (planned) over SSH</span><span>Client-side encryption</span><span>AGPL-3.0</span></div>
+    </section>
+
+    <div class="documentation">
+      <aside class="sidebar" aria-label="Page contents">
+        <details class="contents" open>
+          <summary>On this page</summary>
+          <nav aria-label="Overview chapters">
+            <a href="#overview" aria-current="location">Overview</a>
+            <a href="#clients">Clients and servers</a>
+            <a href="#snapshots">Backup sets and snapshots</a>
+            <a href="#encryption">Encryption and retention</a>
+            <a href="#protection">Ransomware protection</a>
+            <a href="#restore">Browsing and restoring</a>
+            <a href="#installation">Installation</a>
+            <a href="#quick-start">Quick Start</a>
+            <a href="#platform">Free and open source</a>
+            <a href="#engineering">Engineering experience</a>
+            <a href="#disaster-recovery">Disaster Recovery</a>
+            <a href="#contributions">Contributions</a>
+            <a href="#support">Support</a>
+            <a href="#status">Project status</a>
+            <a href="#dedication">Dedication (from Thomas)</a>
+          </nav>
+        </details>
+        <div class="sidebar-project"><span class="small-label">THE PROJECT</span><a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Source <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="license.html">License</a></div>
+      </aside>
+
+      <article class="article">
+        <section id="overview" class="intro-section">
+          <p class="eyebrow">UNDERSTAND THE SYSTEM</p>
+          <h2>One system. Two sides of trust.</h2>
+          <p class="lead">8472backup is a client/server backup system for Linux. It is designed to keep earlier versions of your files recoverable even if the machine being backed up is compromised.</p>
+          <p>The client encrypts backup data before sending it to the server. The server stores the encrypted data and controls how long committed backups are kept.</p>
+          <p>Inspired by BorgBackup and borgmatic, 8472backup focuses on efficient storage, straightforward administration, and protection enforced independently of the machines being backed up.</p>
+          <div class="development-notice"><span class="notice-symbol" aria-hidden="true">!</span><p><strong>In active development</strong><br>Commands, configuration, and repository formats may change. Keep a separate, tested backup for important data.</p></div>
+        </section>
+
+        <section id="clients">
+          <p class="section-label">ARCHITECTURE</p>
+          <h2>Clients and servers</h2>
+          <p>A <strong>client</strong> is a machine whose files you want to back up. Its stable client ID identifies its backup history independently of its hostname or network address. You can register a client with more than one server, for example to keep one copy nearby and another off-site.</p>
+          <div class="mode-comparison">
+            <div><span class="mode-label">PUSH MODE</span><h3>The client starts the backup.</h3><p>In <strong>push mode</strong>, the client starts the backup and connects to the server.</p></div>
+            <div><span class="mode-label">PULL MODE (planned)</span><h3>The server starts the backup.</h3><p>In <strong>pull mode</strong>, the server would start a backup on the client according to its schedule.</p></div>
+          </div>
+          <p>Backup set configuration files define the source paths and exclusions, so different selections on the same host can have their own retention policies.</p>
+          <figure class="topology-figure"><a href="assets/backup-topology-color.webp" aria-label="Open the full-size backup topology diagram"><img src="assets/backup-topology-color.webp" width="990" height="495" alt="Two clients connect to two servers over SSH. Home and Photos on Server 1 share a key domain. Other sets use separate domains." loading="lazy"></a><figcaption>Multiple clients, multiple servers. Backup sets can share a key domain or use separate domains.</figcaption></figure>
+        </section>
+
+        <section id="snapshots">
+          <p class="section-label">BACKUP HISTORY</p>
+          <h2>Backup sets and snapshots</h2>
+          <p>A <strong>backup set</strong> groups a selection of files and its backup history. For example, you might keep home directories and application data in separate sets because you back them up on different schedules or keep their snapshots for different periods.</p>
+          <p>Each successful backup creates a <strong>snapshot</strong> of the selected files. You can choose a snapshot by the point in time you want to recover and restore files directly from it. Snapshots can share stored data, so unchanged content can be reused across successive backups.</p>
+          <p><strong>Incremental storage, complete snapshots.</strong> Content-defined chunking, deduplication, and compression reduce the data that needs to be transferred and stored. Each snapshot describes a complete backup state: restoring a retained snapshot does not require the first backup or replaying a chain of incremental archives.</p>
+          <div class="mode-comparison">
+            <div><span class="mode-label">DEDUPLICATION</span><h3>Store unchanged content once.</h3><p>Content-defined chunking lets files and snapshots reuse identical data within the same client key domain and hash configuration. Existing objects do not need to be uploaded again.</p></div>
+            <div><span class="mode-label">COMPRESSION</span><h3>Transfer and store less.</h3><p>Choose Zstandard or LZ4 compression per backup set, or disable compression. Zstandard is the default. Compressed data is kept only when it is smaller than the original.</p></div>
+          </div>
+          <div class="principle"><span class="principle-mark" aria-hidden="true">▤</span><p><strong>A point in time. A path back.</strong><br>Choose the snapshot for the moment you want to recover.</p></div>
+        </section>
+
+        <section id="encryption">
+          <p class="section-label">KEYS &amp; STORAGE</p>
+          <h2>Encryption and retention</h2>
+          <p>A <strong>key domain</strong> defines which backup sets share encryption key material and can deduplicate data with one another. A client can use one key domain for all its sets or separate key domains for individual sets. The server manages the stored backups while the data decryption keys remain on the client side.</p>
+          <p>File contents and filesystem metadata, including file names and directory structure, are encrypted on the client. The server retains the management metadata it needs for snapshots, object references, and storage cleanup. Deduplication stays within a client's key domain; data is not shared across different clients.</p>
+          <p>The server stores retention rules for each backup set. Those rules determine which snapshots are kept once their minimum protection period ends.</p>
+          <p>Preview which snapshots the current rules would remove with <code>8472backup prune --dry-run</code>. See <a href="https://8472backup.readthedocs.io/en/latest/#retention">Encryption and retention in the documentation</a>.</p>
+          <div class="principle"><p><strong>Obfuscation: optional size padding.</strong><br>Padm&eacute; padding can make encrypted object sizes less revealing by rounding them to size classes. It is configurable per backup set and disabled by default; deduplication identities stay unchanged.</p></div>
+          <figure class="encryption-figure"><img src="assets/encryption-retention-color.webp" width="960" height="640" alt="The decryption key stays beside the client laptop; encrypted documents are sent to stored snapshots with a clock representing server-managed retention." loading="lazy"></figure>
+        </section>
+
+        <section id="protection">
+          <p class="section-label">PROTECTION BY DESIGN</p>
+          <h2>Automatic ransomware protection</h2>
+          <p>8472backup automatically protects each committed snapshot for a minimum period configured on the server. The server uses its own clock to decide when protection expires. Until then, <strong>pruning, direct deletion, and cleanup of retired backup sets or repositories cannot remove a protected snapshot.</strong> Running <code>8472backup init</code> again cannot overwrite an existing repository or reset its protection.</p>
+          <p>The default minimum protection period is <strong>seven days</strong>, configurable on the server. Protection covers the data and metadata objects needed to restore a snapshot, including unchanged chunks reused from older backups.</p>
+          <figure class="protection-figure"><a href="assets/ransomware-protection-color.webp" aria-label="Open the full-size snapshot protection diagram"><img src="assets/ransomware-protection-color.webp" alt="The server protects a snapshot from commit through its protection deadline. A compromised client cannot delete it during this period. After protection expires, retention rules determine what is kept." loading="lazy"></a><figcaption>The server's clock defines the protection window. Retention rules apply after it expires.</figcaption></figure>
+          <p>If ransomware compromises a client, you have a window to recover files from protected snapshots taken before the attack. <strong>This protection depends on the backup server and its storage remaining under your control.</strong></p>
+          <p>Protection preserves existing recovery points. It does not determine whether newly supplied source files are already compromised.</p>
+          <details class="origin-story"><summary>Why 8472backup exists</summary><div><p>Indeed I never actually intended to write a backup tool myself. However, I know quite a few people who have suffered significant damage from ransomware attacks, including on Linux systems.</p><p>For me, ransomware protection should therefore be an integral part of a backup solution, built into its architecture and working entirely automatically, rather than relying on append-only mode or similar mechanisms.</p><p>That is why I decided to develop 8472 Backup.</p></div></details>
+        </section>
+
+        <section id="restore">
+          <p class="section-label">THE WAY BACK</p>
+          <h2>Browsing and restoring backups</h2>
+          <p><strong>Mount your backup history and browse it like a filesystem.</strong> On Linux, <code>8472backup mount</code> makes published snapshots available through a read-only FUSE mount. Open archived folders in your file manager, inspect files, or copy individual files out without restoring the entire backup first.</p>
+          <div class="mount-example">
+            <h3>A read-only view of your snapshots</h3>
+            <p>Choose an existing mount directory, such as <code>/mnt/backup</code>:</p>
+            <pre><code>8472backup mount /mnt/backup
+
+# Unmount when you are finished:
+fusermount3 -u /mnt/backup</code></pre>
+            <p>Snapshot directories are named by commit time, for example <code>2026-12-14-031303</code>. Paths start below the common parent of the snapshot's sources. Add <code>--absolute-path</code> to show the full archived source paths.</p>
+            <p>Depending on your permissions, you can also unmount with <code>umount /mnt/backup/</code>.</p>
+            <p>The archived files remain read-only. Mounting requires <code>pyfuse3</code> and the FUSE 3 tools. On Debian, install <code>python3-pyfuse3</code> and <code>fuse3</code>.</p>
+          </div>
+          <p>You can also list published snapshots, inspect their contents, or compare two snapshots of the same backup set. Recover a file or directory using the path shown in the mount, or restore all source locations from a snapshot.</p>
+          <ul class="restore-list"><li><strong>Mount and browse snapshots through a read-only filesystem</strong></li><li>Recover individual files and directories</li><li>Restore all source locations from a snapshot</li></ul>
+          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/recovery.html">recovery guide</a> for the available commands.</p>
+        </section>
+
+        <section id="installation">
+          <p class="section-label">DEB &amp; RPM PACKAGES</p>
+          <h2>Very easy to install</h2>
+          <p>Separate Debian (.deb) and Fedora (.rpm) packages provide the client and server, with runtime dependencies handled by the package manager. Install <code>8472backup-client</code> on the machines you want to back up and <code>8472backup-server</code> on the backup host.</p>
+          <p>Both client packages include Bash and Zsh tab completion.</p>
+          <p>On first installation, the Debian server package asks where to store backups and creates the selected directory if needed. The default is <code>/srv/8472backup</code>. Both packages prepare the service account and install and start the systemd service. Example configuration files are included.</p>
+          <p>After installation, configure your source paths and SSH access, then register the client with the server. Installing the packages and configuring your backups are separate steps.</p>
+          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/installation.html">installation guide</a> for package downloads and commands.</p>
+        </section>
+
+        <section id="quick-start">
+          <p class="section-label">FIRST BACKUP</p>
+          <h2>Quick Start</h2>
+          <p>This example uses the development version.</p>
+          <p>Run these commands on the client after installing the backup server. Replace <code>backup-server.example.net</code> with your server's address.</p>
+
+          <h3>1. Initialize the client</h3>
+          <pre><code>8472backup init backup-server.example.net --path "$HOME/Documents"</code></pre>
+          <p>If prompted, verify the SSH host key fingerprint against the server console and confirm it. On a fresh setup, the client then creates <code>$HOME/.config/8472backup/Documents.toml</code> with the source path. Then authorize the client key on the server. Initialization registers the set and saves the client state locally.</p>
+
+          <h3>2. Run the backup</h3>
+          <pre><code>8472backup backup</code></pre>
+          <p>The client backs up all active backup-sets on the selected server. In this example, it encrypts and transfers the data from <code>Documents</code>. Deduplication avoids uploading chunks already stored in the same key domain. The server then publishes the completed snapshot.</p>
+          <p>For the full setup and SSH prerequisites, see the <a href="https://8472backup.readthedocs.io/en/latest/quick-start.html">Quick Start guide</a>.</p>
+        </section>
+
+        <section id="platform">
+          <p class="section-label">PLATFORM &amp; LICENSE</p>
+          <h2>Free and open source</h2>
+          <p>8472backup is implemented in Python and requires Python 3.14 or later. Debian Forky and Fedora 45 are the target Linux distributions for both the client and server.</p>
+          <p>The server runs as <code>8472backupd</code>, with a systemd service example included in the repository. Command-line tools provide backup and recovery operations, while Linux FUSE provides read-only access to published snapshots.</p>
+          <p>The project is free and open source under the <a href="license.html">GNU Affero General Public License, version 3</a>. Its source is available to inspect, modify, and redistribute under the license terms.</p>
+          <p><strong>8472backup will always remain fully free and open source.</strong> There will never be a freemium edition, an open-core model, or features reserved for a paid tier.</p>
+          <figure class="open-source-figure"><img src="assets/open-source.webp" width="960" height="640" alt="Shared source code and contributions illustrated as an open folder connected to code documents." loading="lazy"></figure>
+        </section>
+
+        <section id="engineering">
+          <h2>Engineering experience</h2>
+          <p>The developers behind 8472backup bring more than 30 years of experience in enterprise software development. Most of that work was on large, strategic projects, where an architectural decision can affect several teams and shape how a system is operated for years. That experience taught us to make responsibilities explicit and document decisions so the people operating the system can understand why it behaves the way it does.</p>
+          <p>We apply those lessons to 8472backup. The client handles encryption, while the server independently enforces snapshot protection. We pay particular attention to interrupted backups and compromised clients, because recovery procedures need to be clear and repeatable when there is little time to troubleshoot.</p>
+          <details class="origin-story">
+            <summary>From enterprise software to open source</summary>
+            <div>
+              <p>Thomas Kuhlmann reflects on 35 years in enterprise software, including projects at board level, and on why he now builds free and open-source tools such as 8472backup.</p>
+              <a class="text-link" href="https://www.thk-systems.net/a-personal-note-to-our-foss-projects/" target="_blank" rel="noopener noreferrer">Read A personal note to our FOSS projects <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+            </div>
+          </details>
+          <figure class="engineering-figure"><img src="assets/engineering-experience.webp" width="960" height="640" alt="" loading="lazy"></figure>
+          <h3>Quality assurance</h3>
+          <p>The project README reports nearly 95% line coverage for the automated test suite. See <a href="https://app.codecov.io/gh/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Codecov <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for coverage results. The tests include restoring two versions of a backed-up file, keeping protected snapshots, and rejecting incomplete snapshots.</p>
+          <p>Before every release, we run manual regression tests on critical workflows such as backup and recovery.</p>
+        </section>
+
+        <section id="disaster-recovery">
+          <h2>Disaster Recovery</h2>
+          <p>To recover your backups from a replacement client, keep an <strong>encrypted copy of the complete client state, including the original passphrase</strong>, somewhere you can access independently of the client and the backup repository. Without that passphrase, the protected keys remain locked.</p>
+          <p>We recommend Ansible for provisioning and Ansible Vault to protect your recovery material. We are working on an Ansible role for setup and maintenance.</p>
+          <p>See <a href="https://8472backup.readthedocs.io/en/latest/disaster-recovery.html" target="_blank" rel="noopener noreferrer">Disaster Recovery on Read the Docs <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
+        </section>
+
+        <section id="contributions">
+          <h2>Contributions</h2>
+          <p>Contributions are welcome. Try a backup and restore on a test system, make an example easier to follow, or add a test for a case we missed. Small improvements make 8472backup easier for the next person to use.</p>
+          <p>Before you start a substantial change, bring it up in <a href="https://github.com/ThK-Systems/8472backup/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> so we can talk through the idea and agree on the scope early.</p>
+          <p>See <a href="https://github.com/ThK-Systems/8472backup/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">CONTRIBUTING.md <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for the development workflow, checks to run, and what to include in a pull request.</p>
+          <p><em>Our thanks go to Thomas Waldmann and the Borg Collective for BorgBackup 2, which inspired many parts of 8472backup.</em></p>
+        </section>
+
+        <section id="support">
+          <h2>Support</h2>
+          <p>If you get stuck, you&rsquo;re not on your own. ;) Ask a question or report a problem in <a href="https://github.com/ThK-Systems/8472backup/issues" target="_blank" rel="noopener noreferrer">GitHub Issues <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
+          <p>Tell us which 8472backup version or commit you&rsquo;re using, along with your operating system and Python version. A short description of what you tried and the relevant error output helps us reproduce the problem. Leave out passwords, keys, and backup data.</p>
+          <p>Professional support will be available in the future.</p>
+          <figure class="support-figure"><img src="assets/support.webp" width="840" height="560" alt="" loading="lazy"></figure>
+          <p>You can commission extensions to 8472backup if they fit the project&rsquo;s goals and architecture. Accepted extensions will be released as free and open source to all users at the same time.</p>
+        </section>
+
+        <section id="status">
+          <p class="section-label">WORK IN PROGRESS</p>
+          <h2>Project status</h2>
+          <p>8472backup is currently in active development. Commands, configuration, and repository formats may change during development. Treat this documentation as a guide to the current development version and keep a separate, tested backup for important data.</p>
+          <p>This is beta software for testing only. Do not use it in production. Testers and feedback are welcome.</p>
+          <a class="text-link" href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Follow development on GitHub <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+        </section>
+
+        <section id="dedication" class="dedication-section">
+          <h2>Dedication (from Thomas)</h2>
+          <img class="dedication-image" src="assets/neva.webp" width="1275" height="1234" alt="Neva, my little plush snowy owl" loading="lazy">
+          <p>I dedicate this project to Neva, my dear little plush snowy owl.</p>
+          <p>I did most of my work on this project on my own while my team was elsewhere. You were there, sometimes on my desk, sometimes beside me in bed, sometimes on the sofa.</p>
+          <p>You kept watch over me at night. When no one else was near, I could hold you close. Thank you for making those quiet nights feel a little less lonely.</p>
+          <p>And when the world fell completely silent, I sometimes heard you purr. ;)</p>
+          <p>Yes, you were there, and you reminded me that the One who is always there was with me too — Yahweh, the true God, my Savior and Redeemer.</p>
+        </section>
+      </article>
+    </div>
+  </main>
+
+  <footer class="footer"><div><a class="footer-brand" href="./">8472<span>backup</span></a><p>Copyright 2026–2027 by Thomas Kuhlmann &amp; Partners.</p></div><nav aria-label="Footer navigation"><a href="https://www.thk-systems.net/imprint/" lang="de" hreflang="de" target="_blank" rel="noopener noreferrer">Impressum (de) <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="https://www.thk-systems.net/privacypolicy/" lang="de" hreflang="de" target="_blank" rel="noopener noreferrer">Datenschutzerkl&auml;rung (de) <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="license.html">License</a><a href="https://github.com/ThK-Systems/8472backup/tree/master/docs" target="_blank" rel="noopener noreferrer">Source documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="#hero-title">Back to top</a></nav></footer>
+</body>
+</html>

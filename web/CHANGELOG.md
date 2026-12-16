@@ -1,0 +1,69 @@
+### [16.12.2026]
+- List Fedora 45 alongside Debian Forky as a target platform for the client and server.
+- Release `0.2.0`
+- Update the website project status from alpha to beta.
+
+### [15.12.2026]
+- Clarify that snapshot protection covers pruning, direct deletion, and retirement cleanup, and that reinitialization cannot reset it.
+- Release `0.1.7`
+- Add a Disaster Recovery section on saving the client state and passphrase, Ansible, and the recovery guide.
+- Thank Thomas Waldmann and the Borg Collective for the inspiration from BorgBackup 2.
+
+### [14.12.2026]
+- Describe recovering files and directories by their relative mount paths.
+- Describe dated snapshot directories, relative source paths and the `--absolute-path` mount option.
+- Release `0.1.6`
+- Show push mode first and use a parenthetical planned label for pull mode.
+- Mark pull mode as planned and describe push as the available backup mode.
+
+### [12.12.2026]
+- Describe the SSH host key confirmation in the Quick Start.
+- Document Bash and Zsh tab completion in the client packages.
+- Explain the Debian server package's first-install storage directory prompt.
+- Remove the link to the retired Alpha 1 Quick Start section.
+- Align the Quick Start with release-specific instructions, document the pruning preview, and link to the installation and recovery guides on Read the Docs.
+- Document Fedora RPM packages alongside Debian packages in the installation section.
+- Use `docs/index.rst` as the website text reference and move illustration prompts into `builder/image-prompts/`.
+- Move the local website to `web/`, with content, build files and deployment samples in separate directories.
+
+### [11.12.2026]
+- Release `0.1.5`
+- Add a two-step Quick Start for client initialization and a push backup of the Documents directory after server installation, and link it from the site navigation. Label the section FIRST BACKUP. Link the word documentation to Read the Docs. Document the default path to the backup-set configuration.
+- Release `0.1.4`
+- Add a compass emoji to the Overview link in both headers.
+- Mark external links on both pages with a black text arrow at the same font size as the link text.
+- Attribute the dedication to Thomas and match its wording to the project README.
+- Serve the seven illustrations and diagrams in the main content as smaller WebP files.
+- Release `0.1.3`
+- Apply the site palette to the topology, encryption and retention, and ransomware protection diagrams.
+- Document umount as an alternative for unmounting snapshots.
+- Expand the engineering background and link the German imprint and privacy policy in the footer.
+- Add engineering experience, a personal project note, and the quality assurance practices from the README.
+- Release `0.1.2`
+- Add a chain emoji to the Protection link in the header.
+- Explain how commissioned extensions fit into the project and are released to all users at the same time.
+- Show three equally sized, staggered speech bubbles in the Support illustration, including one with a headset, and reduce its display size.
+- Direct contribution proposals to GitHub Discussions and illustrate the Support section.
+- Expand the Contributions and Support sections and link the GitHub contribution guide.
+- Add Contributions and Support sections and the project dedication with a small portrait of Neva.
+- Release `0.1.1`
+- Align the mobile hamburger button with the top of the logo and work-in-progress badge.
+- Restore the local development website on localhost port 80.
+- Use IPv4 only for the HTTPS vHost and inherit centrally configured TLS hardening.
+- Add an HTTPS-only nginx reverse proxy configuration and use deployment port 8210.
+- Add docker-compose.yml to run the published registry image behind a host reverse proxy.
+- Release `0.1`
+- Add a font-sized GitHub logo before the header repository link.
+- Highlight deduplication, compression and optional size obfuscation as features.
+- Add Very easy to install with Debian package and setup details.
+- Emphasize read-only snapshot mounting and add a mount/unmount example.
+- Add a grayscale illustration to Encryption and retention.
+- Add a green open-source illustration and rename the section to Free and open source.
+- Reduce the ransomware protection diagram display size by 20 percent.
+- State that 8472backup will always remain fully FOSS, without freemium, open core or paid feature tiers.
+- Open external website links in a new tab.
+- Add source-checked project website content about storage, encryption, protection, Linux and open source.
+- Link Documentation to Read the Docs, add a Source link to GitHub, and add a mobile hamburger menu.
+- Add a construction-style Work in progress badge next to the header logo.
+- Add a standalone static website based on the 8472backup documentation.
+- Add Docker/nginx hosting and a reverse proxy configuration example.

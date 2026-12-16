@@ -1,0 +1,5 @@
+Generated with the built-in Imagegen tool.
+Final selected image: original green/teal and gold version (grayscale variant discarded).
+
+Prompt:
+Use case: stylized-concept. Asset type: small editorial illustration for the 'Free and open source' section of the 8472backup website. Create a refined minimal isometric paper-cut illustration showing software openly shared and improved: a central open folder with a visible sheet bearing a simple pair of code angle brackets, connected to a few separate contribution sheets in an open, balanced arrangement. Communicate accessible source code and collaboration. Use the existing website palette: deep petrol #082e34, teal #086969, restrained warm gold #e7bc49, very light mint and white. Pure white background, generous negative space, soft subtle shadows, clean crisp shapes, technical and understated. Landscape composition approximately 3:2, complete artwork within frame, suitable at 450px wide. No words, no letters except abstract angle brackets, no watermarks, no logos, no Linux penguin, no people, no locks, no padlocks.

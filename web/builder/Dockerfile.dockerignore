@@ -1,0 +1,6 @@
+*
+!builder/
+!builder/Dockerfile
+!builder/nginx.conf
+!content/
+!content/**

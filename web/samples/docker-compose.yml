@@ -1,0 +1,6 @@
+services:
+  website:
+    image: docker-registry.service.thk-systems.de:5001/8472backup-website:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8210:80"
