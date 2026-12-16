@@ -87,6 +87,9 @@ protected snapshots taken before the attack. This protection depends on the
 backup server and its storage remaining under your control. Newly backed-up
 files can already be compromised.
 
+See :doc:`concepts/ransomware-protection` for how the server enforces this
+protection and how it works with retention.
+
 Indeed I never actually intended to write a backup tool myself. However, I know quite
 a few people who have suffered significant damage from ransomware attacks,
 including on Linux systems.
@@ -126,6 +129,7 @@ production. Testers and feedback are welcome.
    usage
    server-config
    disaster-recovery
+   concepts
 
 .. only:: not latex
 
