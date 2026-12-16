@@ -13,7 +13,7 @@
 encryption, deduplicated storage, and automatic ransomware protection enforced
 by the backup server.
 
-**Alpha software for testing only. Testers and feedback are welcome.**
+**Beta `1.0.0-beta.1` is for testing only. Testers and feedback are welcome.**
 
 ## 🧭 Essentials
 

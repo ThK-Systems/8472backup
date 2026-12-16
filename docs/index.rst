@@ -114,8 +114,8 @@ repository formats may change during development. Treat this documentation as
 a guide to the current development version and keep a separate, tested backup
 for important data.
 
-This is alpha software for testing only. Do not use it in production. Testers
-and feedback are welcome.
+Version ``1.0.0-beta.1`` is beta software for testing only. Do not use it in
+production. Testers and feedback are welcome.
 
 .. toctree::
    :hidden:
