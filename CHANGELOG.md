@@ -1,3 +1,6 @@
+### [Unreleased]
+- Document binary package installation from GitHub Releases and the ThK-Systems APT repository.
+
 ### [1.0.0-beta.1]
 - Support NTS verification with system trust stores that load CA certificates on demand.
 - Replace the global `--show-set-config` option with the `show-set-config SET [--server SERVER]` command.
