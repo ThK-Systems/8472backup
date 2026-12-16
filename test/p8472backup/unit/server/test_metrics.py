@@ -1,20 +1,26 @@
 import asyncio
+import socket
+from collections.abc import Iterator
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from http.client import HTTPConnection
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from typing import BinaryIO
+from unittest.mock import ANY, MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 
 from p8472backup.archive.objects import TYPE_SNAPSHOT, Object
-from p8472backup.server import trusted_time
+from p8472backup.server import main, trusted_time
 from p8472backup.server.admission import reserve_operation
+from p8472backup.server.config import ServerConfig
 from p8472backup.server.metrics import ServerMetrics, current_metrics, open_metrics_endpoint
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_service import SnapshotService
+from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime
 
 
@@ -42,6 +48,50 @@ def test_metrics_endpoint_reports_live_counters_and_all_metric_families() -> Non
     assert float(reserved) == 1024**2
 
 
+def test_occupied_metrics_port_disables_collection_without_stopping_the_server() -> None:
+    metrics = ServerMetrics(backup_jobs_limit=3, memory_budget_bytes=128 * 1024**2)
+
+    async def check(port: int) -> None:
+        with current_metrics.set(metrics):
+            async with open_metrics_endpoint(metrics, "127.0.0.1", port) as listening_port:
+                assert listening_port is None
+                assert current_metrics.get() is None
+            assert current_metrics.get() is metrics
+
+    with closing(socket.socket()) as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        asyncio.run(check(occupied.getsockname()[1]))
+
+
+def test_daemon_starts_inventory_refresh_with_the_configured_metrics_listener(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = ServerConfig(storage_root=tmp_path, socket_path=tmp_path / "server.sock", metrics_enabled=True, metrics_address="127.0.0.2", metrics_port=19472)
+    monkeypatch.setattr(ServerConfig, "load", lambda: config)
+    listener = MagicMock()
+    listener.__aenter__.return_value = config.metrics_port
+    open_endpoint = Mock(return_value=listener)
+    monkeypatch.setattr(main, "open_metrics_endpoint", open_endpoint)
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(main, "TrustedTime", Mock(return_value=clock))
+
+    async def check() -> None:
+        refreshed = asyncio.Event()
+        clock.run.side_effect = refreshed.wait
+
+        async def refresh(metrics: ServerMetrics, storage_root: Path, protection_duration: timedelta) -> None:
+            assert current_metrics.get() is metrics
+            assert (storage_root, protection_duration) == (tmp_path, config.minimum_protection)
+            refreshed.set()
+
+        monkeypatch.setattr(ServerMetrics, "refresh_repositories", refresh)
+        await asyncio.wait_for(main._run_server(), timeout=5)
+
+    asyncio.run(check())
+    open_endpoint.assert_called_once_with(ANY, config.metrics_address, config.metrics_port)
+    assert not (tmp_path / "server.sock").exists()
+
+
 def test_repository_metrics_follow_snapshots_cleanup_and_compaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     clock = Mock(spec=TrustedTime)
     start = datetime(2026, 1, 1, tzinfo=UTC)
@@ -65,7 +115,7 @@ def test_repository_metrics_follow_snapshots_cleanup_and_compaction(tmp_path: Pa
     asyncio.run(refresh())
     assert sample("p8472backup_interrupted_backup_runs", empty_labels) == 0
 
-    def incomplete_run(_snapshot_writer):
+    def incomplete_run(_snapshot_writer: SnapshotWriter) -> Iterator[tuple[Object, BinaryIO]]:
         asyncio.run(refresh())
         assert sample("p8472backup_interrupted_backup_runs", empty_labels) == 0
         return iter(())
@@ -88,7 +138,17 @@ def test_repository_metrics_follow_snapshots_cleanup_and_compaction(tmp_path: Pa
 
     with current_metrics.set(metrics):
         assert facade.cleanup(client_id) == 1
-        facade.remove_snapshot(client_id, snapshot.snapshot_id)
+        pack_size = SnapshotService.finalized_pack_bytes
+        with monkeypatch.context() as during_refresh:
+
+            def prune_during_pack_scan(service: SnapshotService, directory: Path) -> int:
+                during_refresh.setattr(SnapshotService, "finalized_pack_bytes", pack_size)
+                facade.remove_snapshot(client_id, snapshot.snapshot_id)
+                return pack_size(service, directory)
+
+            during_refresh.setattr(SnapshotService, "finalized_pack_bytes", prune_during_pack_scan)
+            asyncio.run(refresh())
+        assert sample("p8472backup_last_snapshot_commit_timestamp_seconds", set_labels) == start.timestamp()
         asyncio.run(refresh())
         assert sample("p8472backup_compaction_pending", repository_labels) == 1
         facade.compact(client_id)
