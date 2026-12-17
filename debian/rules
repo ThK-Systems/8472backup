@@ -17,6 +17,11 @@ override_dh_install:
 	find debian/tmp -type f -name '*.pyc' -delete
 	dh_install
 
+execute_before_dh_install-indep:
+	packaging/ansible/build-collection.sh debian/ansible-collection
+	install -d debian/ansible-collection/payload
+	tar -xzf debian/ansible-collection/thksystems-p8472backup-*.tar.gz -C debian/ansible-collection/payload
+
 override_dh_python3:
 	dh_python3 -a /usr/lib/8472backup-client
 	dh_python3 -i /usr/share/8472backup-server

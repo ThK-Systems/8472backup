@@ -6,7 +6,7 @@ authors:
   - ThK-Systems
 description: Initialize 8472backup clients, register backup sets and save recovery state in Ansible Vault.
 license:
-  - AGPL-3.0
+  - AGPL-3.0-only
 tags:
   - backup
   - linux

@@ -1,3 +1,4 @@
 debian/manpages/
+debian/ansible-collection/
 src/8472backup.egg-info/
 src/p8472backup/client/chunker/_fastcdc.c

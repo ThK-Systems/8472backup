@@ -20,6 +20,7 @@ Build-Depends:
  python3-prometheus-client <!nocheck>,
  python3-pytest <!nocheck>,
  tzdata <!nocheck>,
+Build-Depends-Indep: ansible-core (>= 2.20.0)
 Standards-Version: 4.7.4
 Rules-Requires-Root: no
 Homepage: https://www.8472backup.org
@@ -60,3 +61,10 @@ Description: encrypted backup and recovery client
  Backs up files to an 8472backup server using content-defined chunking,
  deduplication and client-side encryption. Provides commands to inspect,
  verify, recover and restore snapshots.
+
+Package: 8472backup-ansible
+Architecture: all
+Depends: ${misc:Depends}, ansible-core (>= 2.20.0)
+Description: Ansible collection for configuring 8472backup clients
+ Installs thksystems.p8472backup on the Ansible controller. Use it to
+ register clients and backup sets and save recovery state in Ansible Vault.

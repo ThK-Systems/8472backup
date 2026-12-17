@@ -107,6 +107,20 @@ jobs:
           cd ..
           runuser -u builder -- lintian --fail-on error,warning ./*.dsc ./*.changes
 
+      - name: Verify the Galaxy archive
+        if: matrix.arch == 'amd64'
+        run: |
+          export ANSIBLE_HOME="$RUNNER_TEMP/ansible"
+          ansible-galaxy collection install --offline source/build/debian/ansible-collection/thksystems-p8472backup-*.tar.gz
+          ansible-galaxy collection verify --offline thksystems.p8472backup
+
+      - uses: actions/upload-artifact@v7
+        if: matrix.arch == 'amd64'
+        with:
+          name: ansible-collection
+          path: source/build/debian/ansible-collection/thksystems-p8472backup-*.tar.gz
+          if-no-files-found: error
+
       - uses: actions/upload-artifact@v7
         with:
           name: debs-${{ matrix.arch }}
@@ -178,8 +192,16 @@ jobs:
           grep -Fxq 'storage_root = "/srv/8472 backup custom"' /etc/8472backup/server.toml
           test "$(stat -c '%U:%G %a' '/srv/8472 backup custom')" = 'backup:backup 700'
 
+      - name: Test installation of the Ansible Debian package
+        if: matrix.arch == 'amd64'
+        run: |
+          apt-get install -y --no-install-recommends ./debs/8472backup-ansible_*_all.deb
+          test "$(dpkg-query -W -f='${source:Package}' 8472backup-ansible)" = 8472backup
+          ansible-galaxy collection verify --offline thksystems.p8472backup
+          ansible-doc thksystems.p8472backup.init thksystems.p8472backup.set thksystems.p8472backup.savestate
+
   rpms:
-    needs: source
+    needs: [source, debs]
     strategy:
       matrix:
         include:
@@ -236,6 +258,29 @@ jobs:
           if [[ $ARCHITECTURE == x86_64 ]]; then
             cp "$topdir"/RPMS/noarch/8472backup-server-*.rpm "$topdir"/SRPMS/*.src.rpm release-rpms/
           fi
+
+      - uses: actions/download-artifact@v8
+        if: matrix.arch == 'x86_64'
+        with:
+          name: ansible-collection
+          path: ansible-collection
+
+      - name: Build, lint and install the Ansible RPM
+        if: matrix.arch == 'x86_64'
+        env:
+          VERSION: ${{ needs.source.outputs.version }}
+        run: |
+          stem="8472backup-$VERSION"
+          topdir="$PWD/rpmbuild"
+          cp ansible-collection/thksystems-p8472backup-*.tar.gz "$topdir/SOURCES/"
+          tar -xOf "source/$stem.tar.gz" "$stem/packaging/ansible/8472backup-ansible.spec" > 8472backup-ansible.spec
+          rpmbuild -ba --define "_topdir $topdir" 8472backup-ansible.spec
+          rpmlint "$topdir"/SRPMS/8472backup-ansible-*.src.rpm "$topdir"/RPMS/noarch/8472backup-ansible-*.rpm
+          dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False install \
+            "$topdir"/RPMS/noarch/8472backup-ansible-*.rpm
+          ansible-galaxy collection verify --offline thksystems.p8472backup
+          ansible-doc thksystems.p8472backup.init thksystems.p8472backup.set thksystems.p8472backup.savestate
+          cp "$topdir"/RPMS/noarch/8472backup-ansible-*.rpm "$topdir"/SRPMS/8472backup-ansible-*.src.rpm release-rpms/
 
       - uses: actions/upload-artifact@v7
         with:

@@ -1,0 +1,4 @@
+Install the collection on the Ansible controller. See the Ansible integration
+guide for task arguments, SSH setup and an inventory example.
+
+https://8472backup.readthedocs.io/en/@DOC_VERSION@/integrations/ansible.html

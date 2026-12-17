@@ -10,12 +10,28 @@ the controller.
 Install the collection
 ----------------------
 
-Build and install it from the root of the 8472backup checkout.
+Download the package or collection archive from `GitHub Releases
+<https://github.com/ThK-Systems/8472backup/releases>`_ and install it on the
+Ansible controller. The Debian and Fedora packages install the collection
+in the system-wide Ansible collections directory.
+
+On Debian Forky:
 
 .. code-block:: console
 
-   $ ansible-galaxy collection build ansible-collection
-   $ ansible-galaxy collection install thksystems-p8472backup-1.0.0.tar.gz
+   $ sudo apt install ./8472backup-ansible_*_all.deb
+
+On Fedora:
+
+.. code-block:: console
+
+   $ sudo dnf install ./8472backup-ansible-1.0.0-1.fc45.noarch.rpm
+
+To install the Galaxy archive:
+
+.. code-block:: console
+
+   $ ansible-galaxy collection install ./thksystems-p8472backup-1.0.0.tar.gz
 
 The tasks run as the account that owns the 8472backup configuration and
 state on the client. Put shared variables in inventory or ``group_vars``,

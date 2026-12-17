@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Build and release the Ansible collection as Debian, Fedora RPM, and Galaxy packages.
 - Add the `thksystems.p8472backup` Ansible collection for client registration, backup sets, and encrypted recovery state.
 - Pin SSH host keys by server and port when possible, and honor existing UUID aliases.
 - Add `init --uuid` to supply the client UUID for SSH setup and repository registration.
