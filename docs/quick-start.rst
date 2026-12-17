@@ -6,10 +6,6 @@ complete :doc:`installation` on both hosts. Run the commands on the client as
 the same user and replace ``backup-server.example.net`` with your server's
 address.
 
-.. note::
-
-   The two-command example uses the development version.
-
 1. Initialize the client
 ------------------------
 
