@@ -38,6 +38,15 @@ def test_client_only_exposes_push_registration(args: list[str], error: str, caps
     assert error in capsys.readouterr().err
 
 
+def test_init_rejects_an_invalid_client_uuid(capsys: pytest.CaptureFixture[str]) -> None:
+    with patch.object(RepositoryOperations, "init") as init, pytest.raises(SystemExit) as failure:
+        main.main(["init", "backup.example.net", "--uuid", "invalid"])
+
+    assert failure.value.code == 2
+    assert "argument --uuid: invalid UUID value" in capsys.readouterr().err
+    init.assert_not_called()
+
+
 @pytest.fixture
 def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
@@ -154,15 +163,21 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
 
 
 @pytest.mark.parametrize("options", (("--skip-ssh",), ("--unattended",), ("--unattended", "--skip-ssh")), ids=("interactive", "unattended", "both"))
-def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: tuple[str, ...]) -> None:
+@pytest.mark.parametrize(("explicit_uuid", "environment_id"), ((False, 1), (True, None), (True, 2)), ids=("environment", "explicit", "override"))
+def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: tuple[str, ...], explicit_uuid: bool, environment_id: int | None) -> None:
     config_directory = client_home / "config"
     config_directory.mkdir()
     (config_directory / "firstset.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
     state_directory = client_home / "8472backup" / "state"
     client_id = str(UUID(int=1))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
-    monkeypatch.setenv("P8472BACKUP_CLIENT_ID", client_id)
     monkeypatch.setattr(state, "_STATE_DIRECTORY", state_directory)
+    if environment_id is None:
+        monkeypatch.delenv("P8472BACKUP_CLIENT_ID", raising=False)
+    else:
+        monkeypatch.setenv("P8472BACKUP_CLIENT_ID", str(UUID(int=environment_id)))
+    if explicit_uuid:
+        options += ("--uuid", client_id)
 
     unattended = "--unattended" in options
     with (
@@ -204,7 +219,7 @@ def test_unattended_init_requires_prepared_client_id(client_home: Path, monkeypa
     with (
         patch.object(repository_operations, "find_config_dir", return_value=config_directory),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt")),
-        pytest.raises(ValueError, match="Set P8472BACKUP_CLIENT_ID"),
+        pytest.raises(ValueError, match="Specify --uuid or set P8472BACKUP_CLIENT_ID"),
     ):
         RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=False, unattended=True, path=str(source))
 

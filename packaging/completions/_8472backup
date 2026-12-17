@@ -53,6 +53,7 @@ case "$state" in
                     '(--sets)--path=[Create a backup set for this path]:source path:_files'
                     '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
                     '--passphrase=[Set the shared backup passphrase]:passphrase:'
+                    '--uuid=[Set the client UUID]:client UUID:_nothing'
                     '--skip-ssh[Use prepared SSH settings]'
                     '--unattended[Initialize without prompts using prepared SSH]'
                     '1:server:_nothing'

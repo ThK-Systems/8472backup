@@ -76,7 +76,7 @@ See :doc:`/quick-start` for the setup steps.
 .. code-block:: text
 
    8472backup init SERVER [[--sets NAMES]... | --path PATH]
-       [--hash {sha256,blake3}] [--passphrase PASSPHRASE]
+       [--hash {sha256,blake3}] [--passphrase PASSPHRASE] [--uuid UUID]
        [--skip-ssh] [--unattended] [--help]
 
 * ``SERVER`` is the backup server's hostname or IP address.
@@ -88,8 +88,10 @@ See :doc:`/quick-start` for the setup steps.
   The default is ``blake3``.
 * ``--passphrase PASSPHRASE`` supplies the passphrase for the shared backup
   key domain. The client generates a passphrase by default.
-* ``--skip-ssh`` uses an already authorized SSH identity and the client UUID
-  from ``P8472BACKUP_CLIENT_ID``.
+* ``--uuid UUID`` supplies the client UUID for SSH setup and registration.
+* ``--skip-ssh`` uses an already authorized SSH identity. Pass the UUID from
+  the server's forced connector command with ``--uuid``. If you omit
+  ``--uuid``, the client reads ``P8472BACKUP_CLIENT_ID``.
 * ``--unattended`` skips interactive prompts and implies ``--skip-ssh``.
 * ``-h``, ``--help`` shows command help.
 

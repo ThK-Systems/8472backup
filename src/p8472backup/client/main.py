@@ -47,7 +47,8 @@ def main(argv: list[str] | None = None) -> None:
     init_sets.add_argument("--path", metavar="PATH", help="Create and register one backup set for this path")
     init.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), default=ObjectIdHash.BLAKE3, help="Object ID hash for the new sets (default: blake3)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
-    init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH and the UUID from P8472BACKUP_CLIENT_ID")
+    init.add_argument("--uuid", type=UUID, metavar="UUID", help="Use this UUID for the client registration")
+    init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH with --uuid or P8472BACKUP_CLIENT_ID")
     init.add_argument("--unattended", action="store_true", help="Initialize without prompts (implies --skip-ssh)")
     add_set = commands.add_parser("add-set", parents=[server_options], help="Register a backup set")
     add_set.add_argument("name", help="Backup-set config name (without .toml)")
@@ -129,6 +130,7 @@ def main(argv: list[str] | None = None) -> None:
                         skip_ssh=args.skip_ssh,
                         unattended=args.unattended,
                         id_hash=args.hash,
+                        client_id=args.uuid,
                     )
                 case "add-set":
                     operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)

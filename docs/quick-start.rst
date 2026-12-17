@@ -46,5 +46,6 @@ Use ``--skip-ssh`` on its own for interactive registration with prepared SSH.
 Both options can be specified together.
 
 Provision host trust and the client SSH identity before using these options.
-Authorize that identity on the server with the restricted connector command and
-set ``P8472BACKUP_CLIENT_ID`` to the UUID in that command.
+Authorize that identity on the server with the restricted connector command.
+Pass the UUID from that command with ``--uuid UUID``. If you omit ``--uuid``,
+the client reads ``P8472BACKUP_CLIENT_ID`` when using prepared SSH.

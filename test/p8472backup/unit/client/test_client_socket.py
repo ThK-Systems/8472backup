@@ -2308,10 +2308,12 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {c
     return init_environment | {"P8472BACKUP_CLIENT_ID": client_id}
 
 
-async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: Path | None = None, path: Path | str | None = None, cwd: Path | None = None) -> tuple[int, bytes, bytes]:
+async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: Path | None = None, path: Path | str | None = None, cwd: Path | None = None, client_id: UUID | None = None) -> tuple[int, bytes, bytes]:
     args = ["init", "127.0.0.1"]
     if path is not None:
         args.extend(("--path", str(path)))
+    if client_id is not None:
+        args.extend(("--uuid", str(client_id)))
     if skip_ssh:
         args.append("--skip-ssh")
         input_data = b"Y\n"
@@ -2952,10 +2954,10 @@ def test_init_path_uses_backupset_for_a_trailing_parent_component(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("matched", "custom", "quick_start"),
-    [(True, False, False), (False, False, False), (True, True, False), (True, False, True)],
+    ("matched", "custom", "quick_start", "client_id"),
+    [(True, False, False, None), (False, False, False, None), (True, True, False, None), (True, False, True, None), pytest.param(True, False, False, UUID(int=123), id="explicit-client-uuid")],
 )
-def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, custom: bool, quick_start: bool) -> None:
+def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environment: dict[str, str], matched: bool, custom: bool, quick_start: bool, client_id: UUID | None) -> None:
     keygen = which("ssh-keygen")
     if keygen is None:
         pytest.skip("OpenSSH keygen is unavailable")
@@ -3017,7 +3019,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            status, stdout, stderr = await _run_init(init_environment, ssh_config=ssh_config, path=source)
+            status, stdout, stderr = await _run_init(init_environment, ssh_config=ssh_config, path=source, client_id=client_id)
             if source is None:
                 assert stdout.startswith(b"Use a managed key pair [M] or your own SSH config [C]? [M] ")
             else:
@@ -3036,7 +3038,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage).decode())
                 (state_path,) = state_root.glob("*.toml")
-                assert await _run_init(init_environment, ssh_config=ssh_config, path=source) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
+                assert await _run_init(init_environment, ssh_config=ssh_config, path=source, client_id=client_id) == (1, b"", f"ERROR Init failed: Client state already exists: {state_path}\n".encode())
                 if quick_start:
                     assert set(state["backup_sets"]) == {"documents"}
                     now = datetime(2026, 1, 1, tzinfo=UTC)
@@ -3062,6 +3064,9 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 client = state["client"]["client_id"]
+                if client_id is not None:
+                    assert client == str(client_id)
+                assert f'restrict,command="8472backup-connector {client}" '.encode() in stdout
                 assert known_hosts.read_bytes() == f"127.0.0.1,8472backup-server-{client} ".encode() + key + b"\n"
             else:
                 assert (status, stderr) == (1, b"ERROR Init failed: Repository initialization failed\n")

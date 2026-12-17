@@ -28,7 +28,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None) -> None:
+    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None, client_id: UUID | None = None) -> None:
         """Create client state and publish it after repository registration."""
         if not unattended:
             uid = geteuid()
@@ -59,11 +59,10 @@ class RepositoryOperations:
                 raise FileExistsError(f"Backup set configuration already exists: {set_file}")
 
         ssh_preconfigured = skip_ssh or unattended
-        client_id = None
-        if ssh_preconfigured:
+        if ssh_preconfigured and client_id is None:
             client_id_text = getenv("P8472BACKUP_CLIENT_ID")
             if not client_id_text:
-                raise ValueError("Set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
+                raise ValueError("Specify --uuid or set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
             client_id = UUID(client_id_text)
 
         with prepare_client_state(server, sets, passphrase, client_id=client_id, id_hash=id_hash, ssh_preconfigured=ssh_preconfigured) as (state_path, state, directory_fd), asyncio.Runner() as runner:

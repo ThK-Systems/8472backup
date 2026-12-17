@@ -20,7 +20,7 @@ _8472backup()
             start=1
             ;;
         init)
-            options+=' --sets --path --hash --passphrase --skip-ssh --unattended'
+            options+=' --sets --path --hash --passphrase --uuid --skip-ssh --unattended'
             ;;
         add-set)
             options+=' --server --hash --key-domain --new-key-domain'
@@ -53,7 +53,7 @@ _8472backup()
         backup|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
-    local value_options='--server --sets --path --hash --passphrase --key-domain --set --newest --snapshot --strip-components -o'
+    local value_options='--server --sets --path --hash --passphrase --uuid --key-domain --set --newest --snapshot --strip-components -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"

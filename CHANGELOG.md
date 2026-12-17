@@ -1,3 +1,7 @@
+### [Unreleased]
+
+- Add `init --uuid` to supply the client UUID for SSH setup and repository registration.
+
 ### [1.0.0-beta.2]
 - Update the Quick Start to reflect that `init --path` is available in the beta release.
 - Add an optional Prometheus endpoint on port 8472 for backup, repository, maintenance, and trusted-time metrics. The endpoint is disabled by default.
