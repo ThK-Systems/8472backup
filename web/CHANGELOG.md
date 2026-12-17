@@ -1,3 +1,7 @@
+### [17.12.2026]
+- Release `0.2.1`
+- Remove the development-version notice from the Quick Start.
+
 ### [16.12.2026]
 - List Fedora 45 alongside Debian Forky as a target platform for the client and server.
 - Release `0.2.0`
