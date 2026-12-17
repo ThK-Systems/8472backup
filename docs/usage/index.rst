@@ -118,6 +118,9 @@ before running ``init --unattended``. Authorize the client key in the server's
 that command with ``--uuid``. Use ``--skip-ssh`` for interactive registration
 with the same prepared SSH settings.
 
+See :doc:`../integrations/ansible` for the collection and a playbook that
+prepares SSH access for multiple backup servers.
+
 add-set
 ^^^^^^^
 

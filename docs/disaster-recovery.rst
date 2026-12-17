@@ -55,7 +55,9 @@ from the encrypted files so your playbook can restore them on a replacement
 client. See the `Ansible Vault documentation
 <https://docs.ansible.com/projects/ansible/latest/vault_guide/index.html>`_.
 
-We plan to develop an Ansible role to set up and maintain 8472backup.
+The :doc:`integrations/ansible` collection saves client state automatically
+after registration and backup-set changes. It also provides a task to save
+state after manual changes.
 
 Prepare the replacement client
 ------------------------------

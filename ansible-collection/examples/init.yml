@@ -1,0 +1,89 @@
+---
+- name: Provision 8472backup clients
+  hosts: backup_clients
+  become: true
+  gather_facts: false
+  serial: 1
+  vars:
+    p8472backup_config_dir: /root/.config/8472backup
+    p8472backup_ssh_dir: /root/.ssh
+    p8472backup_ssh_key: "{{ p8472backup_ssh_dir }}/8472backup-ansible"
+    p8472backup_known_hosts: "{{ p8472backup_ssh_dir }}/8472backup-ansible-known-hosts"
+    p8472backup_ssh_config: "{{ p8472backup_ssh_dir }}/8472backup-ansible.conf"
+
+  tasks:
+    - name: Create the client SSH directory
+      ansible.builtin.file:
+        path: "{{ p8472backup_ssh_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Generate the dedicated client SSH key
+      ansible.builtin.command:
+        argv: [ssh-keygen, -t, ed25519, -N, "", -f, "{{ p8472backup_ssh_key }}"]
+        creates: "{{ p8472backup_ssh_key }}"
+
+    - name: Read the client public key
+      ansible.builtin.slurp:
+        src: "{{ p8472backup_ssh_key }}.pub"
+      register: p8472backup_client_key
+
+    - name: Read each server's host key over the trusted admin connection
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      delegate_to: "{{ item }}"
+      loop: "{{ p8472backup_servers }}"
+      register: p8472backup_host_keys
+
+    - name: Pin each host key on the client
+      ansible.builtin.known_hosts:
+        name: "{{ item.item }}"
+        key: "{{ item.item }} {{ (item.content | b64decode).split()[:2] | join(' ') }}"
+        path: "{{ p8472backup_known_hosts }}"
+      loop: "{{ p8472backup_host_keys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Authorize the client key for the restricted connector
+      ansible.posix.authorized_key:
+        user: backup
+        key: "{{ p8472backup_client_key.content | b64decode }}"
+        key_options: 'restrict,command="8472backup-connector {{ (inventory_hostname ~ "/" ~ item) | ansible.builtin.to_uuid }}"'
+      delegate_to: "{{ item }}"
+      loop: "{{ p8472backup_servers }}"
+
+    - name: Configure SSH for the backup client
+      ansible.builtin.copy:
+        dest: "{{ p8472backup_ssh_config }}"
+        mode: "0600"
+        content: |
+          Host *
+              Port 22
+              IdentityFile {{ p8472backup_ssh_key }}
+              IdentitiesOnly yes
+              UserKnownHostsFile {{ p8472backup_known_hosts }}
+              GlobalKnownHostsFile none
+              HostKeyAlgorithms ssh-ed25519
+
+    - name: Create the client configuration directory
+      ansible.builtin.file:
+        path: "{{ p8472backup_config_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Install Linux filesystem exclusions
+      ansible.builtin.copy:
+        src: linux-default.ignore
+        dest: "{{ p8472backup_config_dir }}/linux-default.ignore"
+        mode: "0600"
+
+    - name: Initialize the system backup set on each server
+      thksystems.p8472backup.init:
+        server: "{{ item }}"
+        uuid: '{{ (inventory_hostname ~ "/" ~ item) | ansible.builtin.to_uuid }}'
+        config_template: "{{ p8472backup_config }}"
+        sets:
+          system: "{{ p8472backup_sets.system }}"
+        config_dir: "{{ p8472backup_config_dir }}"
+        vault_file: "{{ p8472backup_vault_file }}"
+      loop: "{{ p8472backup_servers }}"

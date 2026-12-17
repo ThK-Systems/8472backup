@@ -113,6 +113,7 @@ def test_read_session_reuses_only_the_last_cipher_and_authenticates_every_object
                 reader.decrypt(_HEADER, tampered, session_id=writer.session_id, nonce=nonce)
 
     assert [call.args[1] for call in derive.call_args_list] == [first.session_id, second.session_id, first.session_id]
+    nonce, ciphertext = first.encrypt(_HEADER, _PLAINTEXT)
     with pytest.raises(InvalidTag):
         wrong_scope = ReadSession(_ENCRYPTION_KEY, client_id=UUID(int=3), key_id=_KEY_ID)
         wrong_scope.decrypt(_HEADER, ciphertext, session_id=first.session_id, nonce=nonce)

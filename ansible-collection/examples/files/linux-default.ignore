@@ -1,0 +1,5 @@
+# Exclude these paths when backing up the filesystem root.
+/dev/
+/proc/
+/sys/
+/run/

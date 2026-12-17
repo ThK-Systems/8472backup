@@ -1,0 +1,18 @@
+all:
+  vars:
+    ansible_user: root
+  children:
+    backup_clients:
+      hosts:
+        client.example.net:
+      vars:
+        p8472backup_servers: "{{ groups['backup_servers'] }}"
+        p8472backup_config: "{{ playbook_dir }}/templates/client.toml.j2"
+        p8472backup_sets:
+          system: "{{ playbook_dir }}/templates/system.toml.j2"
+          logs: "{{ playbook_dir }}/templates/logs.toml.j2"
+        p8472backup_vault_file: "{{ playbook_dir }}/vault/{{ inventory_hostname }}.yml"
+    backup_servers:
+      hosts:
+        backup.example.net:
+        backup-dr.example.net:

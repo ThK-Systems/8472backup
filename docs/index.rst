@@ -130,6 +130,7 @@ production. Testers and feedback are welcome.
    server-config
    disaster-recovery
    monitoring
+   integrations/index
    concepts
 
 .. only:: not latex
