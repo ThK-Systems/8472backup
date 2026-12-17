@@ -84,6 +84,18 @@ UUID and initial sets the task updates the templates and refreshes the Vault.
        ``~/.config/8472backup``. Set this explicitly for a client with an
        existing configuration in a different directory.
 
+.. code-block:: yaml
+
+   - name: Register the client on each backup server
+     thksystems.p8472backup.init:
+       server: "{{ item }}"
+       uuid: "{{ (inventory_hostname ~ '/' ~ item) | ansible.builtin.to_uuid }}"
+       config_template: "{{ p8472backup_config }}"
+       sets:
+         system: "{{ p8472backup_sets.system }}"
+       vault_file: "{{ p8472backup_vault_file }}"
+     loop: "{{ p8472backup_servers }}"
+
 Add a backup set
 ----------------
 
@@ -173,10 +185,12 @@ Keep the filenames and relative directories shown here. The supplied client
 template includes the exclusion file, which excludes ``/dev/``, ``/proc/``,
 ``/sys/``, and ``/run/`` when backing up the filesystem root.
 
+**inventory.yml**
+
 .. literalinclude:: ../../ansible-collection/examples/inventory.yml
    :language: yaml
-   :caption: inventory.yml
+
+**init.yml**
 
 .. literalinclude:: ../../ansible-collection/examples/init.yml
    :language: yaml
-   :caption: init.yml
