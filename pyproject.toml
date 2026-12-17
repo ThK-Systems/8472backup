@@ -57,7 +57,13 @@ known-first-party = ["p8472backup"]
 
 [tool.mypy]
 python_version = "3.14"
-mypy_path = "$MYPY_CONFIG_FILE_DIR/src"
+mypy_path = [
+    "$MYPY_CONFIG_FILE_DIR/src",
+    "$MYPY_CONFIG_FILE_DIR/ansible-collection",
+    "$MYPY_CONFIG_FILE_DIR/test/p8472backup/benchmark", # Benchmark scripts import sibling modules.
+]
+explicit_package_bases = true
+untyped_calls_exclude = ["ansible"]
 strict = true
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
@@ -68,6 +74,11 @@ warn_unreachable = true
 strict_optional = true
 no_implicit_optional = true
 exclude = '(^tests/|^tests_.*|^test_.*|^/tests/|^/tests_.*|^ansible-collection/)'
+
+[[tool.mypy.overrides]]
+module = ["ansible", "ansible.*"]
+follow_untyped_imports = true
+follow_imports = "silent"
 
 [tool.pyright]
 pythonVersion = "3.14"

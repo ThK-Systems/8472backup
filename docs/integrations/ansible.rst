@@ -131,6 +131,42 @@ registrations if a later server fails.
        servers: "{{ p8472backup_servers }}"
        vault_file: "{{ p8472backup_vault_file }}"
 
+Remove a backup set
+-------------------
+
+``thksystems.p8472backup.remove_set`` runs ``8472backup remove-set`` for
+each selected server. The server retires the set, removes unprotected
+snapshots, and enforces the existing protection deadlines for protected
+snapshots. The task saves the complete client state after each successful
+call. For sets already marked as deleted in client state, it refreshes the
+Vault directly. A single set configuration can serve registrations on
+multiple servers.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Argument
+     - Value
+   * - ``name``
+     - Registered backup set name used by the client.
+   * - ``servers``
+     - Non-empty list of registered server FQDNs or IP addresses.
+   * - ``vault_file``
+     - Path to the per-client Vault file on the controller.
+   * - ``config_dir``
+     - Configuration directory on the client. Optional, defaults to
+       ``~/.config/8472backup``. Use the same directory as for ``init``.
+
+.. code-block:: yaml
+
+   - name: Retire the logs set on the off-site server
+     thksystems.p8472backup.remove_set:
+       name: logs
+       servers:
+         - backup-dr.example.net
+       vault_file: "{{ p8472backup_vault_file }}"
+
 Save client state
 -----------------
 
@@ -144,7 +180,7 @@ Use it after changes outside Ansible, such as a manual set registration.
      thksystems.p8472backup.savestate:
        vault_file: "{{ p8472backup_vault_file }}"
 
-All three tasks save the completed ``*.toml`` files in
+Each task saves the completed ``*.toml`` files in
 ``/var/lib/8472backup/state/`` as ``p8472backup_state``. This Vault variable maps
 each original filename to the complete TOML text. Supply the Ansible Vault
 password to ``ansible-playbook`` with ``--ask-vault-pass``,

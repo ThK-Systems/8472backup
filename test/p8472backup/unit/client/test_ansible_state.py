@@ -1,4 +1,5 @@
 import json
+from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -60,3 +61,68 @@ def test_vault_refuses_to_replace_other_variables(collection_client: ModuleType,
     with pytest.raises(collection_client.AnsibleActionFail, match="dedicated p8472backup_state"):
         collection_client.save_state(action, {}, path)
     assert path.read_bytes() == previous
+
+
+@pytest.fixture
+def remove_set(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "ansible-collection"))
+    plugin = import_module("plugins.action.remove_set")
+    client = import_module("plugins.module_utils.client")
+    servers = ["backup.example.net", "backup-dr.example.net"]
+    state = {f"{server}.toml": f'[server]\nfqdn = "{server}"\n[backup_sets.logs]\n' for server in servers}
+    calls: list[str] = []
+    unavailable: set[str] = set()
+    path = tmp_path / "client.yml"
+    vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
+    task = SimpleNamespace(args={"name": "logs", "servers": servers, "vault_file": str(path), "config_dir": "/etc/8472backup"}, async_val=0, check_mode=False)
+    action = plugin.ActionModule(task, SimpleNamespace(_shell=SimpleNamespace(tmpdir=str(tmp_path))), None, SimpleNamespace(_vault=vault, path_dwim=Path), None)
+
+    def retire(_action: object, _variables: object, config_dir: str, argv: list[str]) -> None:
+        server = argv[1].removeprefix("--server=")
+        assert argv == ["remove-set", f"--server={server}", "--", "logs"]
+        assert config_dir == "/etc/8472backup"
+        calls.append(server)
+        if server in unavailable:
+            raise plugin.AnsibleActionFail("Server unavailable")
+        state[f"{server}.toml"] += "deleted = true\n"
+
+    monkeypatch.setattr(plugin, "run_client", retire)
+    monkeypatch.setattr(plugin, "read_state", lambda *_: state.copy())
+    monkeypatch.setattr(client, "read_state", lambda *_: state.copy())
+    return SimpleNamespace(action=action, servers=servers, calls=calls, unavailable=unavailable, path=path, vault=vault, state=state, error=plugin.AnsibleActionFail)
+
+
+def test_remove_set_is_idempotent_and_can_refresh_the_vault(remove_set: SimpleNamespace) -> None:
+    assert remove_set.action.run() == {"changed": True}
+    saved = remove_set.path.read_bytes()
+    assert json.loads(remove_set.vault.decrypt(saved)) == {"p8472backup_state": remove_set.state}
+
+    assert remove_set.action.run() == {"changed": False}
+    assert remove_set.path.read_bytes() == saved
+    remove_set.path.unlink()
+    assert remove_set.action.run() == {"changed": True}
+    assert json.loads(remove_set.vault.decrypt(remove_set.path.read_bytes())) == {"p8472backup_state": remove_set.state}
+    assert remove_set.calls == remove_set.servers
+
+
+def test_remove_set_saves_each_success_before_trying_the_next_server(remove_set: SimpleNamespace) -> None:
+    remove_set.unavailable.add("backup-dr.example.net")
+    with pytest.raises(remove_set.error, match="Server unavailable"):
+        remove_set.action.run()
+    saved = json.loads(remove_set.vault.decrypt(remove_set.path.read_bytes()))["p8472backup_state"]
+    assert saved == remove_set.state
+    assert "deleted = true" in saved["backup.example.net.toml"]
+    assert "deleted = true" not in saved["backup-dr.example.net.toml"]
+
+    remove_set.unavailable.clear()
+    assert remove_set.action.run() == {"changed": True}
+    assert remove_set.calls == [*remove_set.servers, "backup-dr.example.net"]
+    assert json.loads(remove_set.vault.decrypt(remove_set.path.read_bytes())) == {"p8472backup_state": remove_set.state}
+
+
+def test_remove_set_requires_a_deletion_record_in_client_state(remove_set: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = import_module("plugins.action.remove_set")
+    monkeypatch.setattr(plugin, "run_client", lambda *_: None)
+
+    with pytest.raises(remove_set.error, match="Client state has no deletion record"):
+        remove_set.action.run()
