@@ -1,4 +1,6 @@
 ### [17.12.2026]
+- Add spacing before the recovery guide link.
+- Open the recently added documentation links in a new tab and mark them with the standard external-link arrow.
 - Release `0.2.2`
 - Link the Ansible integration guide and keep the Ansible Vault recommendation in Disaster Recovery.
 - Release `0.2.1`

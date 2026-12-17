@@ -577,7 +577,7 @@ figcaption {
 .restore-list {
   list-style:none;
   padding:0;
-  margin:25px 0 0
+  margin:25px 0 20px
 }
 .restore-list li {
   position:relative;

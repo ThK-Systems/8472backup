@@ -134,7 +134,7 @@
           <p>A <strong>key domain</strong> defines which backup sets share encryption key material and can deduplicate data with one another. A client can use one key domain for all its sets or separate key domains for individual sets. The server manages the stored backups while the data decryption keys remain on the client side.</p>
           <p>File contents and filesystem metadata, including file names and directory structure, are encrypted on the client. The server retains the management metadata it needs for snapshots, object references, and storage cleanup. Deduplication stays within a client's key domain; data is not shared across different clients.</p>
           <p>The server stores retention rules for each backup set. Those rules determine which snapshots are kept once their minimum protection period ends.</p>
-          <p>Preview which snapshots the current rules would remove with <code>8472backup prune --dry-run</code>. See <a href="https://8472backup.readthedocs.io/en/latest/#retention">Encryption and retention in the documentation</a>.</p>
+          <p>Preview which snapshots the current rules would remove with <code>8472backup prune --dry-run</code>. See <a href="https://8472backup.readthedocs.io/en/latest/#retention" target="_blank" rel="noopener noreferrer">Encryption and retention in the documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
           <div class="principle"><p><strong>Obfuscation: optional size padding.</strong><br>Padm&eacute; padding can make encrypted object sizes less revealing by rounding them to size classes. It is configurable per backup set and disabled by default; deduplication identities stay unchanged.</p></div>
           <figure class="encryption-figure"><img src="assets/encryption-retention-color.webp" width="960" height="640" alt="The decryption key stays beside the client laptop; encrypted documents are sent to stored snapshots with a clock representing server-managed retention." loading="lazy"></figure>
         </section>
@@ -167,7 +167,7 @@ fusermount3 -u /mnt/backup</code></pre>
           </div>
           <p>You can also list published snapshots, inspect their contents, or compare two snapshots of the same backup set. Recover a file or directory using the path shown in the mount, or restore all source locations from a snapshot.</p>
           <ul class="restore-list"><li><strong>Mount and browse snapshots through a read-only filesystem</strong></li><li>Recover individual files and directories</li><li>Restore all source locations from a snapshot</li></ul>
-          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/recovery.html">recovery guide</a> for the available commands.</p>
+          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/recovery.html" target="_blank" rel="noopener noreferrer">recovery guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for the available commands.</p>
         </section>
 
         <section id="installation">
@@ -177,8 +177,8 @@ fusermount3 -u /mnt/backup</code></pre>
           <p>Both client packages include Bash and Zsh tab completion.</p>
           <p>On first installation, the Debian server package asks where to store backups and creates the selected directory if needed. The default is <code>/srv/8472backup</code>. Both packages prepare the service account and install and start the systemd service. Example configuration files are included.</p>
           <p>After installation, configure your source paths and SSH access, then register the client with the server. Installing the packages and configuring your backups are separate steps.</p>
-          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/installation.html">installation guide</a> for package downloads and commands.</p>
-          <p>We recommend using Ansible to manage 8472backup clients. See the <a href="https://8472backup.readthedocs.io/en/latest/integrations/ansible.html">Ansible integration guide</a>.</p>
+          <p>See the <a href="https://8472backup.readthedocs.io/en/latest/installation.html" target="_blank" rel="noopener noreferrer">installation guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for package downloads and commands.</p>
+          <p>We recommend using Ansible to manage 8472backup clients. See the <a href="https://8472backup.readthedocs.io/en/latest/integrations/ansible.html" target="_blank" rel="noopener noreferrer">Ansible integration guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
         </section>
 
         <section id="quick-start">
@@ -193,7 +193,7 @@ fusermount3 -u /mnt/backup</code></pre>
           <h3>2. Run the backup</h3>
           <pre><code>8472backup backup</code></pre>
           <p>The client backs up all active backup-sets on the selected server. In this example, it encrypts and transfers the data from <code>Documents</code>. Deduplication avoids uploading chunks already stored in the same key domain. The server then publishes the completed snapshot.</p>
-          <p>For the full setup and SSH prerequisites, see the <a href="https://8472backup.readthedocs.io/en/latest/quick-start.html">Quick Start guide</a>.</p>
+          <p>For the full setup and SSH prerequisites, see the <a href="https://8472backup.readthedocs.io/en/latest/quick-start.html" target="_blank" rel="noopener noreferrer">Quick Start guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
         </section>
 
         <section id="platform">
