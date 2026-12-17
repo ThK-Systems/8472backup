@@ -4,6 +4,7 @@ from pathlib import Path
 from socket import getfqdn
 from stat import S_IMODE
 from struct import pack
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest.mock import patch
 from uuid import UUID
 
@@ -240,6 +241,17 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
         ssh.registered_ssh_command(state, server=state.ip)
 
 
+def test_registered_ssh_command_rejects_uuid_pin_without_destination(tmp_path: Path, pinned_state: ClientState) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    pin_alias = f"8472backup-server-{pinned_state.client_id}"
+    store.write_bytes(pin_alias.encode() + b" " + _KEY + b"\nbackup.example.net " + _KEY + b"\n")
+
+    with patch.object(ssh, "run") as run, pytest.raises(ValueError, match=f"No valid pinned SSH host key for {pin_alias}"):
+        ssh.registered_ssh_command(pinned_state)
+
+    run.assert_not_called()
+
+
 @pytest.mark.parametrize(("port", "endpoint"), ((22, "backup.example.net"), (2222, "[backup.example.net]:2222")))
 def test_registered_ssh_command_uses_endpoint_pin(tmp_path: Path, pinned_state: ClientState, port: int, endpoint: str) -> None:
     store = tmp_path / ".ssh" / "known_hosts"
@@ -255,6 +267,24 @@ def test_registered_ssh_command_uses_endpoint_pin(tmp_path: Path, pinned_state: 
     assert "StrictHostKeyChecking=yes" in command
     assert f'UserKnownHostsFile="{store}"' in command
     assert {"GlobalKnownHostsFile=none", "KnownHostsCommand=none", "VerifyHostKeyDNS=no"} <= set(command)
+
+
+@pytest.mark.parametrize(
+    "result",
+    (
+        pytest.param(TimeoutExpired("ssh -G", 5), id="timeout"),
+        pytest.param(CompletedProcess("ssh -G", 0, b"hostname backup.example.net\n", b""), id="missing-port"),
+    ),
+)
+def test_registered_ssh_command_requires_a_resolved_port(tmp_path: Path, pinned_state: ClientState, result: CompletedProcess[bytes] | TimeoutExpired) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    store.write_bytes(b"backup.example.net " + _KEY + b"\n")
+
+    with patch.object(ssh, "run", side_effect=[result]) as run, pytest.raises(ValueError, match="Unable to determine the SSH server port"):
+        ssh.registered_ssh_command(pinned_state)
+
+    run.assert_called_once()
+    assert run.call_args.args[0][-3:] == ["-G", "--", "backup.example.net"]
 
 
 @pytest.mark.parametrize(("name", "port", "message"), (("backup.example.net", 2222, "No pinned SSH host key"), ("*.example.net", 22, "Conflicting SSH host keys")))
