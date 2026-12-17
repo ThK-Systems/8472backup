@@ -9,6 +9,7 @@ from hashlib import sha256
 from ipaddress import ip_address
 from pathlib import Path
 from socket import getfqdn
+from subprocess import DEVNULL, TimeoutExpired, run
 
 from p8472backup.client.state import ClientState
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_command, ssh_directory
@@ -32,8 +33,18 @@ def local_host_public_key() -> bytes:
 async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path | None = None) -> tuple[str, list[str], bytes]:
     """Verify the host before preparing the client identity for registration."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
-    pin_alias = None if state.ssh_preconfigured else f"8472backup-server-{state.client_id}"
-    command, diagnostic = await _verify_host_key(server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, ssh_config=ssh_config)
+    pinned = not state.ssh_preconfigured and host_alias != server
+    port = None
+    pin_alias = None
+    if not state.ssh_preconfigured and not pinned:
+        if server.lower() == (state.fqdn or state.ip).lower():
+            host_alias, port, pinned = await asyncio.to_thread(_endpoint_pin, server, state.ip, known_hosts, ssh_config)
+            if not pinned:
+                pin_alias = host_alias
+        else:
+            # Retain the SSH destination when the supplied name differs from the saved server name.
+            pin_alias = f"8472backup-server-{state.client_id}"
+    command, diagnostic = await _verify_host_key(server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, ssh_config=ssh_config, pinned=pinned, port=port)
     return server, command, diagnostic
 
 
@@ -74,10 +85,13 @@ async def prepare_ssh_connection(server: str, state: ClientState, command: list[
 
 def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh_config: Path | None = None) -> list[str]:
     """Use the registered identity and existing host trust for an SSH request."""
-    server, host_alias, known_hosts = _server_host(state, server)
+    server, host_alias, known_hosts = _server_host(state, server if state.ssh_preconfigured else None)
+    port = None
     if not state.ssh_preconfigured and host_alias == server:
-        raise ValueError(f"No pinned SSH host key for {server}")
-    command = ssh_command(host_alias, state.ip, ssh_config=ssh_config, pinned_hosts=None if state.ssh_preconfigured else known_hosts)
+        host_alias, port, pinned = _endpoint_pin(server, state.ip, known_hosts, ssh_config)
+        if not pinned:
+            raise ValueError(f"No pinned SSH host key for {host_alias}")
+    command = ssh_command(host_alias, state.ip, ssh_config=ssh_config, pinned_hosts=None if state.ssh_preconfigured else known_hosts, port=port)
     if ssh_config is None and not state.ssh_preconfigured:
         identity = known_hosts.parent / CLIENT_SSH_IDENTITY
         if identity.exists(follow_symlinks=False):
@@ -102,7 +116,29 @@ def _server_host(state: ClientState, server: str | None) -> tuple[str, str, Path
             if any(other.startswith(b"@") or other.split()[1:3] != fields[1:3] for other in entries):
                 raise ValueError(f"Conflicting SSH host keys for {pin_alias}")
             return names[0], pin_alias, known_hosts
+    if entries:
+        raise ValueError(f"No valid pinned SSH host key for {pin_alias}")
     return server, server, known_hosts
+
+
+def _endpoint_pin(server: str, ip: str, known_hosts: Path, ssh_config: Path | None) -> tuple[str, int, bool]:
+    """Resolve the SSH port and check for an exact pin for that endpoint."""
+    command = ssh_command(server, ip, ssh_config=ssh_config)
+    try:
+        settings = run([*command, "-G", "--", server], stdin=DEVNULL, capture_output=True, timeout=5, check=False)  # noqa: S603
+    except TimeoutExpired as error:
+        raise ValueError("Unable to determine the SSH server port") from error
+    value = re.search(rb"^port ([0-9]+)$", settings.stdout, re.MULTILINE)
+    if settings.returncode != 0 or value is None:
+        raise ValueError("Unable to determine the SSH server port")
+    port = int(value[1])
+    endpoint = server.lower() if port == 22 else f"[{server.lower()}]:{port}"
+    entries = known_host_entries(known_hosts, endpoint)
+    for entry in entries:
+        names = entry.split()[0].lower()
+        if not names.startswith(b"|1|") and endpoint.encode("ascii") not in names.split(b","):
+            raise ValueError(f"Conflicting SSH host keys for {endpoint}")
+    return endpoint, port, bool(entries)
 
 
 async def _verify_host_key(
@@ -113,12 +149,14 @@ async def _verify_host_key(
     *,
     pin_alias: str | None,
     ssh_config: Path | None = None,
+    pinned: bool = False,
+    port: int | None = None,
 ) -> tuple[list[str], bytes]:
     fingerprint: str | None = None
-    command = ssh_command(alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts if alias == pin_alias else None)
+    command = ssh_command(alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts if pinned else None, port=port)
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
-    if pin_alias is not None and alias != pin_alias:
+    if pin_alias is not None:
         if b"SSH2_MSG_SERVICE_ACCEPT received" in diagnostic:
             offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
             if offered is None:
@@ -144,19 +182,22 @@ async def _verify_host_key(
             if not confirmed:
                 raise ValueError("SSH host key fingerprint was not confirmed")
 
-        status, settings, _ = await _command_output(*command, "-G", "--", server)
-        port = re.search(rb"^port ([0-9]+)$", settings, re.MULTILINE)
-        if status != 0 or port is None:
-            raise ValueError("Unable to determine the SSH server port")
-        _, keys, _ = await _command_output("ssh-keyscan", "-T", "5", "-p", port[1].decode("ascii"), "--", ip)
+        if port is None:
+            status, settings, _ = await _command_output(*command, "-G", "--", server)
+            value = re.search(rb"^port ([0-9]+)$", settings, re.MULTILINE)
+            if status != 0 or value is None:
+                raise ValueError("Unable to determine the SSH server port")
+            port = int(value[1])
+        _, keys, _ = await _command_output("ssh-keyscan", "-T", "5", "-p", str(port), "--", ip)
+        aliases = (alias,) if alias == pin_alias else (alias, pin_alias)
         for line in keys.splitlines():
             fields = line.split()
             if len(fields) == 3 and not fields[0].startswith(b"#") and _fingerprint(fields[2]) == fingerprint:
-                await asyncio.to_thread(pin_known_host, known_hosts, (alias, pin_alias), b" ".join(fields[1:]))
+                await asyncio.to_thread(pin_known_host, known_hosts, aliases, b" ".join(fields[1:]))
                 break
         else:
             raise ValueError("The SSH server did not present a host key matching the trusted fingerprint")
-        command = ssh_command(pin_alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts)
+        command = ssh_command(pin_alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts, port=port)
         _, _, diagnostic = await _command_output(*command, *probe_args)
 
     if b"SSH2_MSG_SERVICE_ACCEPT received" not in diagnostic:

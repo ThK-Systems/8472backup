@@ -2967,6 +2967,7 @@ def test_ssh_init_uses_forced_connector_identity(tmp_path: Path, init_environmen
         ssh_config.write_text("Host 127.0.0.1\n    Port 2222\n", encoding="utf-8")
     key = _ed25519_key(bytes(range(32)))
     fingerprint = b64encode(sha256(b64decode(key.split()[1])).digest()).rstrip(b"=").decode("ascii")
+    endpoint = "[127.0.0.1]:2222" if custom else "127.0.0.1"
     keyscan = tmp_path / "ssh-keyscan"
     keyscan.write_text(f"#!{sys.executable}\nprint({('127.0.0.1 ' + key.decode())!r})\n", encoding="utf-8")
     keyscan.chmod(0o700)
@@ -2999,7 +3000,8 @@ state_root = Path(os.environ["TEST_STATE_ROOT"])
 state_path, = tuple(state_root.glob("*.toml")) or tuple(state_root.glob("*.toml.pending"))
 with state_path.open("rb") as stream:
     client_id = tomllib.load(stream)["client"]["client_id"]
-assert "HostKeyAlias=8472backup-server-" + client_id in sys.argv
+assert "HostKeyAlias=" + {endpoint!r} in sys.argv
+assert "Port=" + ("2222" if {custom!r} else "22") in sys.argv
 assert "GlobalKnownHostsFile=none" in sys.argv and "KnownHostsCommand=none" in sys.argv
 os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", client_id if {matched!r} else {str(uuid4())!r}])
 """,
@@ -3067,7 +3069,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 if client_id is not None:
                     assert client == str(client_id)
                 assert f'restrict,command="8472backup-connector {client}" '.encode() in stdout
-                assert known_hosts.read_bytes() == f"127.0.0.1,8472backup-server-{client} ".encode() + key + b"\n"
+                assert known_hosts.read_bytes() == endpoint.encode() + b" " + key + b"\n"
             else:
                 assert (status, stderr) == (1, b"ERROR Init failed: Repository initialization failed\n")
                 assert b"Back up the contents of" not in stdout

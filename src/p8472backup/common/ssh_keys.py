@@ -16,12 +16,13 @@ from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
+_HOST_KEY_ALIAS = re.compile(r"[a-zA-Z0-9._:%-]+|\[[a-zA-Z0-9._:%-]+\]:[0-9]+")
 CLIENT_SSH_IDENTITY = "8472backup-client"
 
 
-def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None) -> list[str]:
+def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None, port: int | None = None) -> list[str]:
     """Build the common OpenSSH options for a restricted connection."""
-    if not re.fullmatch(r"[a-zA-Z0-9._:%-]+", host_alias):
+    if not _HOST_KEY_ALIAS.fullmatch(host_alias):
         raise ValueError("Invalid SSH host key alias")
     command = ["ssh", "-l", "backup"]
     if ssh_config is not None:
@@ -46,6 +47,8 @@ def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pin
         )
     )
     command.extend(("-o", f"HostName={ip}", "-o", f"HostKeyAlias={host_alias}"))
+    if port is not None:
+        command.extend(("-o", f"Port={port}"))
     if pinned_hosts is not None:
         command.extend(
             (
@@ -188,7 +191,7 @@ def known_host_entries(path: Path, alias: str) -> list[bytes]:
 def pin_known_host(path: Path, aliases: tuple[str, ...], key: bytes) -> None:
     """Append a verified host key without overwriting existing SSH trust."""
     key_fields = key.split()
-    if not aliases or any(not re.fullmatch(r"[a-zA-Z0-9._:%-]+", alias) for alias in aliases) or len(key_fields) != 2 or b"\n" in key or b"\r" in key:
+    if not aliases or any(not _HOST_KEY_ALIAS.fullmatch(alias) for alias in aliases) or len(key_fields) != 2 or b"\n" in key or b"\r" in key:
         raise ValueError("Invalid SSH host key entry")
     hosts = ",".join(aliases).encode("ascii")
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)

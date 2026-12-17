@@ -25,8 +25,8 @@ Save the recovery material
 
   If you lose the SSH identity, ask your backup administrator to authorize a
   replacement public key for the same client UUID using the existing restricted
-  connector command. Retain the verified ``known_hosts`` entry, including its
-  ``8472backup-server-<client-uuid>`` alias.
+  connector command. Retain the verified ``known_hosts`` entry for the SSH
+  endpoint. Preserve its ``8472backup-server-<client-uuid>`` alias if present.
 
 * If you use custom or preconfigured SSH, save the configuration, identity
   files, and verified host-key entries used for the connection. Include files

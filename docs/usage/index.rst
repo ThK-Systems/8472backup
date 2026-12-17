@@ -100,6 +100,24 @@ See :doc:`/quick-start` for the setup steps.
    $ 8472backup init backup.example.net --path "$HOME/Documents"
    $ 8472backup init backup.example.net --sets Documents,Photos
 
+.. _client-init-ssh:
+
+SSH setup and automation
+""""""""""""""""""""""""
+
+For managed SSH, ``init`` pins the confirmed host key in
+``~/.ssh/known_hosts`` under the server name on port 22 or
+``[hostname]:port`` on other ports. If the SSH destination differs from the
+saved server name, the client uses a registration-specific UUID alias to
+retain the original destination. An existing UUID alias takes precedence
+over the server and port entry.
+
+For scripted initialization, provision the client SSH identity and host trust
+before running ``init --unattended``. Authorize the client key in the server's
+``backup`` account with the restricted connector command. Pass the UUID from
+that command with ``--uuid``. Use ``--skip-ssh`` for interactive registration
+with the same prepared SSH settings.
+
 add-set
 ^^^^^^^
 

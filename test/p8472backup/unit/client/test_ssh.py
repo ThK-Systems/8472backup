@@ -216,7 +216,8 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     identity.touch(mode=0o600)
     shared = identity.parent / "known_hosts"
     pin_alias = f"8472backup-server-{state.client_id}"
-    shared.write_bytes(f"backup,{pin_alias} ".encode() + _KEY + b"\n")
+    other_blob = b64encode(b64decode(_BLOB)[:-1] + b"\x00")
+    shared.write_bytes(f"backup,{pin_alias} ".encode() + _KEY + b"\nbackup.example.net ssh-ed25519 " + other_blob + b"\n")
     shared.chmod(0o600)
 
     command = ssh.registered_ssh_command(state, server=state.ip)
@@ -229,7 +230,6 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     assert {"GlobalKnownHostsFile=none", "KnownHostsCommand=none", "VerifyHostKeyDNS=no"} <= set(command)
     assert ssh.registered_ssh_command(state) == command
 
-    other_blob = b64encode(b64decode(_BLOB)[:-1] + b"\x00")
     with shared.open("ab") as stream:
         stream.write(b"8472backup-server-* ssh-ed25519 " + other_blob + b"\n")
     with pytest.raises(ValueError, match="Conflicting SSH host keys"):
@@ -238,6 +238,64 @@ def test_registered_ssh_command_reuses_managed_alias(tmp_path: Path, monkeypatch
     shared.unlink()
     with pytest.raises(ValueError, match="No pinned SSH host key"):
         ssh.registered_ssh_command(state, server=state.ip)
+
+
+@pytest.mark.parametrize(("port", "endpoint"), ((22, "backup.example.net"), (2222, "[backup.example.net]:2222")))
+def test_registered_ssh_command_uses_endpoint_pin(tmp_path: Path, pinned_state: ClientState, port: int, endpoint: str) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    store.write_bytes(endpoint.encode() + b" " + _KEY + b"\n")
+    config = tmp_path / "ssh_config"
+    config.write_text(f"Host backup.example.net\n    Port {port}\n", encoding="utf-8")
+
+    command = ssh.registered_ssh_command(pinned_state, server=pinned_state.ip, ssh_config=config)
+
+    assert f"HostKeyAlias={endpoint}" in command
+    assert f"Port={port}" in command
+    assert command[-3:] == ["--", "backup.example.net", "8472backup-connector"]
+    assert "StrictHostKeyChecking=yes" in command
+    assert f'UserKnownHostsFile="{store}"' in command
+    assert {"GlobalKnownHostsFile=none", "KnownHostsCommand=none", "VerifyHostKeyDNS=no"} <= set(command)
+
+
+@pytest.mark.parametrize(("name", "port", "message"), (("backup.example.net", 2222, "No pinned SSH host key"), ("*.example.net", 22, "Conflicting SSH host keys")))
+def test_registered_ssh_command_requires_an_exact_endpoint_pin(tmp_path: Path, pinned_state: ClientState, name: str, port: int, message: str) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    store.write_bytes(name.encode() + b" " + _KEY + b"\n")
+    config = tmp_path / "ssh_config"
+    config.write_text(f"Host backup.example.net\n    Port {port}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match=message):
+        ssh.registered_ssh_command(pinned_state, ssh_config=config)
+
+
+def test_existing_endpoint_pin_rejects_a_changed_host_key(tmp_path: Path, pinned_state: ClientState) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    original = b"[backup.example.net]:2222 " + _KEY + b"\n"
+    store.write_bytes(original)
+    config = tmp_path / "ssh_config"
+    config.write_text("Host backup.example.net\n    Port 2222\n", encoding="utf-8")
+
+    with patch.object(ssh, "_command_output", return_value=(255, b"", _HOST_CHANGED)) as run, pytest.raises(ValueError, match="SSH host verification failed"):
+        asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
+
+    run.assert_awaited_once()
+    assert f'UserKnownHostsFile="{store}"' in run.call_args.args
+    assert store.read_bytes() == original
+
+
+def test_enrollment_preserves_an_alternate_ssh_destination(tmp_path: Path, pinned_state: ClientState) -> None:
+    store = tmp_path / ".ssh" / "known_hosts"
+    store.unlink()
+    scan = b"192.0.2.42 " + _KEY + b"\n"
+    pin_alias = f"8472backup-server-{pinned_state.client_id}"
+
+    with patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"port 2222\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]):
+        server, command, _ = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
+
+    assert server == "backup"
+    assert f"HostKeyAlias={pin_alias}" in command
+    assert store.read_bytes() == f"backup,{pin_alias} ".encode() + _KEY + b"\n"
+    assert ssh.registered_ssh_command(pinned_state)[-3:] == ["--", "backup", "8472backup-connector"]
 
 
 @pytest.mark.parametrize("mode", (0o400, 0o640))
