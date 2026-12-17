@@ -1,4 +1,6 @@
 ### [17.12.2026]
+- Release `0.2.2`
+- Link the Ansible integration guide and keep the Ansible Vault recommendation in Disaster Recovery.
 - Release `0.2.1`
 - Remove the development-version notice from the Quick Start.
 
