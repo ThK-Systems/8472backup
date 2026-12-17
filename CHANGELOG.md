@@ -1,6 +1,6 @@
-### [Unreleased]
+### [1.0.0-beta.2]
 - Update the Quick Start to reflect that `init --path` is available in the beta release.
-- Add an optional Prometheus endpoint on port 8472 for backup, repository, maintenance, and trusted-time metrics.
+- Add an optional Prometheus endpoint on port 8472 for backup, repository, maintenance, and trusted-time metrics. The endpoint is disabled by default.
 - Explain Python, Cython, and performance, show how to monitor scheduled backups, and document recovery after server loss in Read the Docs.
 - Document chunking, object hashing, restore fidelity, and source selection in Read the Docs.
 - Explain backup consistency, backup topology, integrity checks, and repository internals in Read the Docs.
