@@ -45,6 +45,9 @@ systemd service. Example configuration files are included.
 After installation, configure your source paths and SSH access, then register
 the client with the server. See the [installation guide on Read the Docs](https://8472backup.readthedocs.io/en/latest/installation.html).
 
+We recommend using Ansible to manage 8472backup clients.
+See the [Ansible integration guide](https://8472backup.readthedocs.io/en/latest/integrations/ansible.html).
+
 ## ⚡ Quick Start
 
 See the [Quick Start on Read the Docs](https://8472backup.readthedocs.io/en/latest/quick-start.html) for the full setup.

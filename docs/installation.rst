@@ -92,3 +92,6 @@ through ``bash-completion``, and Zsh loads it when ``compinit`` is enabled.
 Run client commands as the account that will perform the backups. Continue
 with the :doc:`quick-start` to configure the first backup set and register it
 with the server.
+
+We recommend using Ansible to manage 8472backup clients. See the
+:doc:`Ansible integration guide <integrations/ansible>`.

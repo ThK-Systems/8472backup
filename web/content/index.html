@@ -178,6 +178,7 @@ fusermount3 -u /mnt/backup</code></pre>
           <p>On first installation, the Debian server package asks where to store backups and creates the selected directory if needed. The default is <code>/srv/8472backup</code>. Both packages prepare the service account and install and start the systemd service. Example configuration files are included.</p>
           <p>After installation, configure your source paths and SSH access, then register the client with the server. Installing the packages and configuring your backups are separate steps.</p>
           <p>See the <a href="https://8472backup.readthedocs.io/en/latest/installation.html">installation guide</a> for package downloads and commands.</p>
+          <p>We recommend using Ansible to manage 8472backup clients. See the <a href="https://8472backup.readthedocs.io/en/latest/integrations/ansible.html">Ansible integration guide</a>.</p>
         </section>
 
         <section id="quick-start">
@@ -225,7 +226,7 @@ fusermount3 -u /mnt/backup</code></pre>
         <section id="disaster-recovery">
           <h2>Disaster Recovery</h2>
           <p>To recover your backups from a replacement client, keep an <strong>encrypted copy of the complete client state, including the original passphrase</strong>, somewhere you can access independently of the client and the backup repository. Without that passphrase, the protected keys remain locked.</p>
-          <p>We recommend Ansible for provisioning and Ansible Vault to protect your recovery material. We are working on an Ansible role for setup and maintenance.</p>
+          <p>We recommend using Ansible Vault to protect your recovery material.</p>
           <p>See <a href="https://8472backup.readthedocs.io/en/latest/disaster-recovery.html" target="_blank" rel="noopener noreferrer">Disaster Recovery on Read the Docs <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
         </section>
 
