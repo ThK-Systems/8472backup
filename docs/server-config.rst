@@ -1,7 +1,8 @@
-Server (Config)
-===============
+Server
+======
 
-Configure the backup server and its systemd service on the backup host.
+Configure the backup server and run local administration commands on the backup
+host.
 See :doc:`installation` to install the server package.
 
 .. toctree::
@@ -9,3 +10,4 @@ See :doc:`installation` to install the server package.
 
    server-config/common
    server-config/config-file
+   server-config/administration

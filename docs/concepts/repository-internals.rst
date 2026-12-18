@@ -29,12 +29,11 @@ follows references to file metadata and data chunks. See :doc:`recovery`.
 Rebuilding a location index
 ---------------------------
 
-``8472backup-admin rebuild-index CLIENT-UUID`` reconstructs the repository's
-location indexes from the headers in its finalized packs. Run it on the server
-as the service account with the same server configuration. The rebuild checks
-the published catalogues against the reconstructed locations and verifies that
-the snapshot roots have the expected headers before saving the index for a key
-domain. See :doc:`/server-config/common`.
+The :ref:`rebuild-index command <admin-command-rebuild-index>` reconstructs the
+repository's location indexes from the headers in its finalized packs. It
+checks the published catalogues against the reconstructed locations and
+verifies that the snapshot roots have the expected headers before saving the
+index for each key domain.
 
 An index rebuild needs the published snapshot records, catalogues, and pack
 data. Recovery of lost snapshot metadata or missing packs depends on surviving
