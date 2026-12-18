@@ -7,7 +7,7 @@ _8472backup()
     local command="${words[1]-}" options='-h --help' start=2
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
-            version show-set-config init add-set list-state repo-info
+            server-version show-set-config init add-set list-state repo-info
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -44,7 +44,7 @@ _8472backup()
         mount)
             options+=' --server --set --snapshot --absolute-path --foreground -o'
             ;;
-        version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
+        server-version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
             options+=' --server'
             ;;
         *) return ;;

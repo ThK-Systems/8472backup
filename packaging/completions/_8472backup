@@ -4,7 +4,7 @@ local context state line
 local -A opt_args
 local -a subcommands completion_options
 subcommands=(
-    'version:Show the server version'
+    'server-version:Show the server version'
     'show-set-config:Print the merged backup set configuration'
     'init:Initialize a backup repository'
     'add-set:Register a backup set'
@@ -110,7 +110,7 @@ case "$state" in
             show-set-config|backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
             remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
-            version|list-state|remove-repo|compact) ;;
+            server-version|list-state|remove-repo|compact) ;;
             *) return 1 ;;
         esac
         _arguments -S "$completion_options[@]"

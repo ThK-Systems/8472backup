@@ -36,7 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     quiet_help = "Only report errors (for scheduled runs)"
-    commands.add_parser("version", parents=[server_options], help="Show the server version")
+    commands.add_parser("server-version", parents=[server_options], help="Show the server version")
     show_set_config = commands.add_parser("show-set-config", help="Print the merged backup set configuration as TOML")
     show_set_config.add_argument("name", metavar="SET", help="Backup-set config name (without .toml)")
     show_set_config.add_argument("--server", metavar="SERVER", help="Apply local overrides for this server name or IP address")
@@ -175,17 +175,17 @@ def main(argv: list[str] | None = None) -> None:
                         raise ValueError("Install python3-pyfuse3 to mount snapshots") from error
 
                     run_mount(args.mountpoint, server=args.server, name=args.set_name, snapshot_id=args.snapshot, foreground=args.foreground, absolute_path=args.absolute_path)
-                case "version":
-                    _run_version(args)
+                case "server-version":
+                    _run_server_version(args)
     except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
-        operation = "Version request" if args.command == "version" else args.command.capitalize()
+        operation = "Server version request" if args.command == "server-version" else args.command.capitalize()
         Log.error("%s failed: %s", operation, str(error) or type(error).__name__)
         raise SystemExit(1) from error
     except KeyboardInterrupt:
         raise SystemExit(130) from None
 
 
-def _run_version(args: argparse.Namespace) -> None:
+def _run_server_version(args: argparse.Namespace) -> None:
     """Print the version retrieved over SSH from the selected server."""
     with locked_client_state(args.server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state)

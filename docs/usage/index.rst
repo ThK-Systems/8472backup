@@ -12,7 +12,7 @@ Square brackets mark optional arguments. A vertical bar separates alternatives.
 
 * ``-h``, ``--help`` shows the available commands. Run
   ``8472backup COMMAND --help`` for the syntax of one command.
-* ``--version`` prints the local client version. Use :ref:`version <client-command-version>`
+* ``--version`` prints the local client version. Use :ref:`server-version <client-command-server-version>`
   to query the server version.
 
 Commands that connect to a registered server use ``--server`` to select it by
@@ -27,24 +27,24 @@ codes stay the same.
 Use your own server address, backup-set names, and snapshot UUIDs in the
 examples below. To find snapshot UUIDs, use :ref:`list <client-command-list>`.
 
-.. _client-command-version:
+.. _client-command-server-version:
 
-version
-^^^^^^^
+server-version
+^^^^^^^^^^^^^^
 
-Print the version of the selected backup server.
+Print the version of the selected backup server over SSH.
 
 .. code-block:: text
 
-   8472backup version [--server SERVER] [--help]
+   8472backup server-version [--server SERVER] [--help]
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
 
-   $ 8472backup version
-   $ 8472backup version --server backup.example.net
+   $ 8472backup server-version
+   $ 8472backup server-version --server backup.example.net
 
 show-set-config
 ^^^^^^^^^^^^^^^

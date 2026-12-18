@@ -106,7 +106,7 @@ Use the saved server name or IP from the restored state.
 
 .. code-block:: console
 
-   $ 8472backup version --server backup.example.net
+   $ 8472backup server-version --server backup.example.net
    $ 8472backup list --server backup.example.net --set Documents
    $ 8472backup list-paths 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 \
        --server backup.example.net --set Documents

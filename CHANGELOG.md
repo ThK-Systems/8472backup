@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Rename the server version query from `8472backup version` to `8472backup server-version`. Update scripts that query the server version.
 - Add `8472backup-admin test` to validate the local server configuration before restarting the service.
 - Add an Ansible task to retire backup sets on selected servers and save client state to Ansible Vault.
 - Build and release the Ansible collection as Debian, Fedora RPM, and Galaxy packages.

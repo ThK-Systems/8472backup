@@ -493,13 +493,13 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
-            assert await _run_client(version_environment | {"P8472BACKUP_ENV": "invalid"}, "version") == result
+            assert await _run_client(version_environment | {"P8472BACKUP_ENV": "invalid"}, "server-version") == result
             other_state = ClientState("other.example.net", "192.0.2.43", uuid4(), uuid4(), "test", {"first": uuid4()}, backup_set_hashes={"first": ObjectIdHash.BLAKE3}, ssh_preconfigured=True)
             other_path = state_root / "other.example.net.toml"
             other_path.write_text(other_state.to_toml(), encoding="utf-8")
             other_path.chmod(0o600)
-            assert await _run_client(version_environment, "version") == (1, b"", b"ERROR Version request failed: Multiple client state files found; specify --server\n")
-            assert await _run_client(version_environment, "version", "--server", "192.0.2.42") == result
+            assert await _run_client(version_environment, "server-version") == (1, b"", b"ERROR Server version request failed: Multiple client state files found; specify --server\n")
+            assert await _run_client(version_environment, "server-version", "--server", "192.0.2.42") == result
 
     asyncio.run(check())
     assert len(caplog.record_tuples) == 2
@@ -2252,7 +2252,7 @@ def test_exchange_uses_error_status_regardless_of_action(tmp_path: Path, connect
 
 
 def test_client_reports_unavailable_server_once(tmp_path: Path, version_environment: dict[str, str]) -> None:
-    status, stdout, stderr = asyncio.run(_run_client(version_environment, "version"))
+    status, stdout, stderr = asyncio.run(_run_client(version_environment, "server-version"))
 
     assert status == 1
     assert stdout == b""
