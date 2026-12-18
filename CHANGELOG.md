@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add `8472backup-admin test` to validate the local server configuration before restarting the service.
 - Add an Ansible task to retire backup sets on selected servers and save client state to Ansible Vault.
 - Build and release the Ansible collection as Debian, Fedora RPM, and Galaxy packages.
 - Add the `thksystems.p8472backup` Ansible collection for client registration, backup sets, and encrypted recovery state.

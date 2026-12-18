@@ -39,11 +39,7 @@ class TrustedTime:
     """Establish a UTC reference and refresh it in the server's event loop."""
 
     def __init__(self, sources: Sequence[str] = DEFAULT_SOURCES, *, refresh_interval: float = DEFAULT_REFRESH_INTERVAL) -> None:
-        self._sources = tuple(_nts.source_host(source) for source in sources)
-        if not self._sources:
-            raise ValueError("At least one trusted time source is required")
-        if len(set(self._sources)) != len(self._sources):
-            raise ValueError("Duplicate trusted time source host")
+        self._sources = self.validate_sources(sources)
         if not math.isfinite(refresh_interval) or refresh_interval <= 0:
             raise ValueError("Trusted time refresh interval must be finite and positive")
 
@@ -56,6 +52,16 @@ class TrustedTime:
             self._boot_offset = _boot_offset()
         except OSError as error:
             raise TrustedTimeError(f"Cannot establish trusted time: {error}") from error
+
+    @staticmethod
+    def validate_sources(sources: Sequence[str]) -> tuple[str, ...]:
+        """Normalize NTS hosts and reject an empty list or duplicates."""
+        hosts = tuple(_nts.source_host(source) for source in sources)
+        if not hosts:
+            raise ValueError("At least one trusted time source is required")
+        if len(set(hosts)) != len(hosts):
+            raise ValueError("Duplicate trusted time source host")
+        return hosts
 
     def now(self) -> datetime:
         """Return the current UTC estimate or raise if the clock is invalid."""

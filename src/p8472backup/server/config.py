@@ -2,7 +2,7 @@
 
 import re
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import time, timedelta
 from ipaddress import ip_address
 from pathlib import Path
@@ -50,15 +50,16 @@ class ServerConfig:
     metrics_enabled: bool = False
     metrics_address: str = "127.0.0.1"
     metrics_port: int = 8472
+    source_path: Path | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def load(cls) -> ServerConfig:
         """Read the first available server.toml or use the defaults."""
         for directory in config_directories():
-            path = directory / "server.toml"
+            path = (directory / "server.toml").absolute()
             try:
                 with path.open("rb") as stream:
-                    return cls._parse(tomllib.load(stream), directory)
+                    return cls._parse(tomllib.load(stream), path)
             except FileNotFoundError, NotADirectoryError:
                 continue
             except (ValueError, OverflowError) as error:
@@ -66,7 +67,7 @@ class ServerConfig:
         return cls()
 
     @classmethod
-    def _parse(cls, data: dict[str, object], directory: Path) -> ServerConfig:
+    def _parse(cls, data: dict[str, object], source_path: Path) -> ServerConfig:
         values: dict[str, object] = {}
         for section, table in data.items():
             if section not in _OPTIONS:
@@ -84,7 +85,7 @@ class ServerConfig:
             value = values[key]
             if not isinstance(value, str) or not value.strip() or "\0" in value:
                 raise ValueError(f"{key} must be a path string")
-            return (directory / Path(value).expanduser()).absolute()
+            return source_path.parent / Path(value).expanduser()
 
         def integer(key: str, default: int, *, minimum: int = 1, maximum: int | None = None) -> int:
             value = values.get(key, default)
@@ -155,4 +156,5 @@ class ServerConfig:
             metrics_enabled=metrics_enabled,
             metrics_address=metrics_address,
             metrics_port=integer("metrics.port", 8472, maximum=65535),
+            source_path=source_path,
         )

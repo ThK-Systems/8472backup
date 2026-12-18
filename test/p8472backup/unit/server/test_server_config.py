@@ -1,3 +1,4 @@
+import logging
 from datetime import time, timedelta
 from pathlib import Path
 from shutil import copyfile
@@ -8,7 +9,7 @@ import pytest
 
 from p8472backup.common import config as common_config
 from p8472backup.common.log import Log
-from p8472backup.server import main
+from p8472backup.server import admin, main
 from p8472backup.server.config import ServerConfig
 from p8472backup.server.trusted_time import DEFAULT_SOURCES
 
@@ -103,3 +104,75 @@ def test_unknown_config_option_stops_server_before_time_sync(config_dir: Path, m
     assert failure.value.code == 1
     assert caplog.messages == [f"Server stopped: {path}: Unsupported server config option: socket.socketpath"]
     clock.assert_not_called()
+
+
+@pytest.fixture
+def admin_config_dir(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.admin.config"))
+    return config_dir
+
+
+def test_admin_config_reports_the_selected_file(admin_config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    (admin_config_dir / "repositories").mkdir()
+    user_config = admin_config_dir / ".config" / "8472backup"
+    user_config.mkdir(parents=True)
+    (user_config / "server.toml").write_text("invalid TOML", encoding="utf-8")
+    path = admin_config_dir / "server.toml"
+    path.write_text('[storage]\nstorage_root = "repositories"\n[socket]\nsocket_path = "server.sock"\n[trusted_time]\nsources = ["nts.example.net"]\n', encoding="utf-8")
+    socket_path = admin_config_dir / "server.sock"
+    socket_path.touch()
+
+    admin.main(["test"])
+
+    assert capsys.readouterr() == (f"Configuration OK ({path})\n", "")
+    assert socket_path.is_file()
+    assert not list((admin_config_dir / "repositories").iterdir())
+
+
+@pytest.mark.usefixtures("admin_config_dir")
+def test_admin_config_reports_when_using_defaults(capsys: pytest.CaptureFixture[str]) -> None:
+    admin.main(["test"])
+
+    assert capsys.readouterr() == ("Configuration OK (defaults)\n", "")
+
+
+@pytest.mark.parametrize(
+    ("contents", "message"),
+    (
+        ("[storage]\nstorage_root =\n", "Invalid value"),
+        ("[storage]\nroot = 'repositories'\n", "Unsupported server config option: storage.root"),
+        ('[trusted_time]\nsources = ["nts.example.net", "NTS.EXAMPLE.NET."]\n', "Duplicate trusted time source host"),
+        ('[trusted_time]\nsources = ["https://nts.example.net"]\n', "Trusted time sources must be NTS hostnames or IP addresses"),
+    ),
+)
+def test_admin_config_reports_invalid_settings(admin_config_dir: Path, capsys: pytest.CaptureFixture[str], contents: str, message: str) -> None:
+    (admin_config_dir / "server.toml").write_text(contents, encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failure:
+        admin.main(["test"])
+
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.startswith("ERROR Configuration test failed: ")
+    assert message in output.err
+
+
+@pytest.mark.parametrize(("kind", "message"), (("missing", "No such file or directory"), ("file", "is not a directory"), ("denied", "requires read, write, and search access")))
+def test_admin_config_reports_unusable_storage_root(admin_config_dir: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, kind: str, message: str) -> None:
+    (admin_config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\n', encoding="utf-8")
+    storage_root = admin_config_dir / "repositories"
+    if kind == "file":
+        storage_root.touch()
+    elif kind == "denied":
+        storage_root.mkdir()
+        monkeypatch.setattr(admin, "access", Mock(return_value=False))
+
+    with pytest.raises(SystemExit) as failure:
+        admin.main(["test"])
+
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert str(storage_root) in output.err
+    assert message in output.err

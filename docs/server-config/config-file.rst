@@ -16,9 +16,20 @@ account running the process. Relative paths start at the directory containing
 the file. The SSH connector uses this same search order to find the daemon's
 socket setting.
 
-Change the packaged file to configure the service. Restart
-``8472backupd.service`` to apply changes. See :doc:`common` when changing paths
-covered by the optional systemd drop-in.
+Run the local configuration test as the service account, using the same
+configuration environment as the service. For the packaged ``backup`` account,
+run::
+
+   sudo -u backup -H 8472backup-admin test
+
+The test validates settings and NTS source names and checks access to a
+configured storage root. On success it prints the file path or
+``Configuration OK (defaults)`` and exits with status 0. On failure it reports
+the cause on stderr and exits with status 1. The test can run while the service
+is active.
+
+Restart ``8472backupd.service`` to apply changes. See :doc:`common` when
+changing paths covered by the optional systemd drop-in.
 
 The options below distinguish values supplied by the packaged file from
 fallbacks used when an option is omitted.
@@ -27,8 +38,8 @@ fallbacks used when an option is omitted.
 ---------
 
 ``storage_root``
-   Directory containing the backup repositories. It must be writable and
-   traversable by ``backup``. The package uses ``/srv/8472backup`` by default.
+   Directory containing the backup repositories. The ``backup`` account needs
+   read, write, and search access. The package uses ``/srv/8472backup`` by default.
    Debian can save a different path selected at first installation. There is
    no built-in directory fallback. Backup operations require a configured root.
 
