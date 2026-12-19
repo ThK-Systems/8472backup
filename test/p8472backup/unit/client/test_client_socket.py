@@ -123,6 +123,24 @@ def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_e
         assert service.read_prune_rule(current, current.get_active_backup_set(set_id), lock) == "2d"
 
 
+@pytest.mark.parametrize(("comment", "error"), ((42, "Invalid snapshot comment"), ("x" * 41, "Snapshot comment must be at most 40 characters")))
+def test_backup_rejects_invalid_start_comments(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, comment: str | int, error: str) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id = uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: uuid4()})
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+    start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": False, "comment": comment}).encode("utf-8")
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connector:
+            with pytest.raises(ValueError, match=error):
+                await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+
+    asyncio.run(check())
+    assert not RepositoryService().find_by_client_id(tmp_path, client_id).snapshots
+
+
 def test_backup_rejects_an_invalid_batch_after_start(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
     client_id, set_id = uuid4(), uuid4()
@@ -468,8 +486,9 @@ def test_client_quiet_reports_only_failures(tmp_path: Path, version_environment:
 
     async def verify() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            assert await _run_client(version_environment, "backup", "first", "--quiet") == (0, b"", b"")
-            assert len(RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots) == 1
+            assert await _run_client(version_environment, "backup", "first", "--quiet", "--comment", "Before upgrade") == (0, b"", b"")
+            (snapshot,) = RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots
+            assert snapshot.comment == "Before upgrade"
             for command in ("check", "prune", "cleanup", "compact"):
                 assert await _run_client(version_environment, command, "--quiet") == (0, b"", b"")
             assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"SSH notice\nINFO Repository check passed.\n")
@@ -597,6 +616,14 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
     asyncio.run(check())
 
 
+def test_backup_rejects_a_long_comment_before_reading_state(init_environment: dict[str, str]) -> None:
+    assert asyncio.run(_run_client(init_environment | {"PATH": ""}, "backup", "--comment", "写" * 41)) == (
+        1,
+        b"",
+        b"ERROR Backup failed: Snapshot comment must be at most 40 characters\n",
+    )
+
+
 @pytest.mark.parametrize("fail_first", (False, True))
 def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
@@ -625,6 +652,7 @@ def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_
     clock.bounds.return_value = (clock.now.return_value,) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     facade.remove_backup_set(state.client_id, state.backup_sets["retired"])
+    comment = "写真" * 20
 
     directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
     for name in ("first", "second"):
@@ -636,7 +664,7 @@ def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_
         local = {key: value for key, value in version_environment.items() if not key.startswith("SSH_")}
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
             assert await _run_client(local, "backup") == (1, b"", b"ERROR Backup failed: Multiple client state files found; specify --server\n")
-            result = await _run_client(local, "backup", "--server", "backup.example.net")
+            result = await _run_client(local, "backup", "--server", "backup.example.net", "--comment", comment)
             snapshots = {entry.name: entry.snapshots for entry in facade.list(state.client_id).backup_sets}
             messages = [f"INFO Committed snapshot {snapshots[name][0].snapshot_id} for backup set {name!r}.".encode() for name in ("first", "second") if snapshots[name]]
             if fail_first:
@@ -645,12 +673,16 @@ def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_
                 assert result[2].splitlines()[1:] == messages
             else:
                 assert result == (0, b"", b"\n".join(messages) + b"\n")
+            code, listing, error = await _run_client(local, "list", "--server", "backup.example.net")
+            assert (code, error) == (0, b"")
+            assert listing.count(comment.encode()) == len(messages)
 
     asyncio.run(check())
     listed = {backup_set.name: backup_set.snapshots for backup_set in facade.list(state.client_id).backup_sets}
     assert {name: len(snapshots) for name, snapshots in listed.items()} == {"first": int(not fail_first), "second": 1, "retired": 0}
     for name in ("first", "second"):
         if listed[name]:
+            assert listed[name][0].comment == comment
             backup_set_id = state.backup_sets[name]
             snapshot_id = listed[name][0].snapshot_id
             with facade.restore(state.client_id, backup_set_id, snapshot_id) as snapshot:

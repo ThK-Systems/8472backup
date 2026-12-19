@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add `backup --comment TEXT` to record a comment of up to 40 characters on each snapshot created by the command.
 - Show unquoted backup set names in `list-state` and align Unicode snapshot comments in `list` by terminal width.
 - Add `8472backup server-list` to list locally registered backup servers by FQDN or IP address.
 - Document the `8472backup-admin` commands and link to them from the server configuration and repository internals pages on Read the Docs.

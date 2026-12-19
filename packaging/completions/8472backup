@@ -26,6 +26,9 @@ _8472backup()
         add-set)
             options+=' --server --hash --key-domain --new-key-domain'
             ;;
+        backup)
+            options+=' --server --comment'
+            ;;
         repo-info|list-paths|cleanup)
             options+=' --server --set'
             ;;
@@ -45,7 +48,7 @@ _8472backup()
         mount)
             options+=' --server --set --snapshot --absolute-path --foreground -o'
             ;;
-        server-version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|backup|snapshot-diff|compact)
+        server-version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|snapshot-diff|compact)
             options+=' --server'
             ;;
         *) return ;;
@@ -54,7 +57,7 @@ _8472backup()
         backup|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
-    local value_options='--server --sets --path --hash --passphrase --uuid --key-domain --set --newest --snapshot --strip-components -o'
+    local value_options='--server --sets --path --hash --passphrase --uuid --key-domain --comment --set --newest --snapshot --strip-components -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"

@@ -17,6 +17,7 @@ from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJEC
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest, parse_prune_rule
+from p8472backup.protocol.backup import MAX_SNAPSHOT_COMMENT_CHARS
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, read_json_file, sync_directory, write_json
@@ -130,8 +131,8 @@ class SnapshotService:
             return None
         if not isinstance(comment, str):
             raise ValueError("Invalid snapshot comment")
-        if len(comment) > 40:
-            raise ValueError("Snapshot comment must be at most 40 characters")
+        if len(comment) > MAX_SNAPSHOT_COMMENT_CHARS:
+            raise ValueError(f"Snapshot comment must be at most {MAX_SNAPSHOT_COMMENT_CHARS} characters")
         return comment
 
     @contextmanager

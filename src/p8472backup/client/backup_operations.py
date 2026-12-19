@@ -30,7 +30,7 @@ from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
-from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
+from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_SNAPSHOT_COMMENT_CHARS, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.header import MAINTENANCE_REPORT, MAX_LIST_BYTES, MAX_MAINTENANCE_REPORT_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, MAX_VERSION_BYTES, UUID_BYTES, Action, BackupSubAction, FrameHeader
 from p8472backup.protocol.protected_key import ProtectedKey
 
@@ -82,8 +82,12 @@ def _entry_metadata(path: Path, info: os.stat_result, entry_type: str, *, fd: in
     return metadata
 
 
-def _backup_start(backup_set_id: UUID, prune: str, auto_cleanup: bool) -> bytes:
-    payload = dumps({"backup_set_id": str(backup_set_id), "prune": prune, "auto_cleanup": auto_cleanup}).encode("utf-8")
+def _backup_start(backup_set_id: UUID, prune: str, auto_cleanup: bool, *, comment: str | None = None) -> bytes:
+    """Encode the backup start options, including the optional comment."""
+    options = {"backup_set_id": str(backup_set_id), "prune": prune, "auto_cleanup": auto_cleanup}
+    if comment is not None:
+        options["comment"] = comment
+    payload = dumps(options).encode("utf-8")
     if len(payload) > MAX_SET_REQUEST_BYTES:
         raise ValueError("Backup start request exceeds the maximum size")
     return payload
@@ -268,18 +272,20 @@ class BackupOperations:
         yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(roots)))
 
     @staticmethod
-    async def push(name: str | None = None, *, server: str | None) -> UUID | None:
+    async def push(name: str | None = None, *, server: str | None, comment: str | None = None) -> UUID | None:
         """Back up one push set or run all active sets sequentially."""
+        if comment is not None and len(comment) > MAX_SNAPSHOT_COMMENT_CHARS:
+            raise ValueError(f"Snapshot comment must be at most {MAX_SNAPSHOT_COMMENT_CHARS} characters")
         with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
         if name is not None:
-            return await BackupOperations._backup_set(name, state, server=server)
-        await BackupOperations._backup_sets(state, server=server)
+            return await BackupOperations._backup_set(name, state, server=server, comment=comment)
+        await BackupOperations._backup_sets(state, server=server, comment=comment)
         return None
 
     @staticmethod
-    async def _backup_sets(state: ClientState, *, server: str | None) -> None:
+    async def _backup_sets(state: ClientState, *, server: str | None, comment: str | None) -> None:
         """Try each active set and report failure if any backup fails."""
         names = sorted(state.backup_sets.keys() - state.deleted_backup_sets)
         if not names:
@@ -287,7 +293,7 @@ class BackupOperations:
         failed = False
         for name in names:
             try:
-                await BackupOperations._backup_set(name, state, server=server)
+                await BackupOperations._backup_set(name, state, server=server, comment=comment)
             except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError, SystemExit) as error:
                 Log.error("Push backup failed server=%s set=%s reason=%s", server or state.fqdn or state.ip, name, str(error) or type(error).__name__)
                 failed = True
@@ -295,7 +301,7 @@ class BackupOperations:
             raise SystemExit(1)
 
     @staticmethod
-    async def _backup_set(name: str, state: ClientState, *, server: str | None) -> UUID:
+    async def _backup_set(name: str, state: ClientState, *, server: str | None, comment: str | None) -> UUID:
         """Back up one set using the common client upload path."""
         set_id = state.backup_sets.get(name)
         if set_id is None or name in state.deleted_backup_sets:
@@ -325,6 +331,7 @@ class BackupOperations:
                 command=command,
                 settings=settings,
                 batch_window=window,
+                comment=comment,
             )
             return snapshot_id
         except BackupCleanupRequiredError as blocked:
@@ -356,6 +363,7 @@ class BackupOperations:
         command: list[str],
         settings: dict[str, object] | None = None,
         batch_window: int | None = None,
+        comment: str | None = None,
     ) -> UUID:
         """Announce plaintext IDs, upload requested bodies and wait for the commit."""
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
@@ -371,7 +379,7 @@ class BackupOperations:
         retention = cast("dict[str, int]", settings.get("retention", {}))
         prune = "".join(f"{count}{RETENTION_SUFFIXES[unit]}" for unit, count in retention.items() if count)
         auto_cleanup = cast("dict[str, bool]", settings.get("cleanup", {})).get("auto-cleanup", False)
-        start = _backup_start(backup_set_id, prune, auto_cleanup)
+        start = _backup_start(backup_set_id, prune, auto_cleanup, comment=comment)
         id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id, id_hash=id_hash)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
 

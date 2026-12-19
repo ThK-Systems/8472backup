@@ -108,7 +108,8 @@ case "$state" in
                     '(--repository-only)--verify-data[Verify all referenced file chunks]'
                 )
                 ;;
-            show-set-config|backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
+            backup) completion_options+=('--comment=[Add a snapshot comment]:comment:_nothing' '1:backup set:_nothing') ;;
+            show-set-config|remove-set) completion_options+=('1:backup set:_nothing') ;;
             remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
             server-list|server-version|list-state|remove-repo|compact) ;;

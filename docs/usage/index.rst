@@ -268,10 +268,13 @@ blocks a backup, the error shows the cleanup command for that set and server.
 
 .. code-block:: text
 
-   8472backup backup [NAME] [--server SERVER] [--quiet] [--help]
+   8472backup backup [NAME] [--server SERVER] [--comment TEXT] [--quiet] [--help]
 
 * ``NAME`` selects a registered backup set. Omit it to back up all active sets.
 * ``--server SERVER`` selects a registered server by name or IP address.
+* ``--comment TEXT`` stores a comment of up to 40 characters in each snapshot
+  created by the command. The backup server can read the comment and displays
+  it in ``list``.
 * ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
@@ -279,6 +282,7 @@ blocks a backup, the error shows the cleanup command for that set and server.
 
    $ 8472backup backup
    $ 8472backup backup Documents --server backup.example.net
+   $ 8472backup backup --comment "Before upgrade"
    $ 8472backup backup --quiet
 
 .. _client-command-list:

@@ -672,6 +672,9 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
             options = json.loads(await reader.readexactly(request.payload_length))
         if not is_json_object(options) or not isinstance(set_id := options.get("backup_set_id"), str) or not isinstance(prune := options.get("prune"), str) or not isinstance(auto_cleanup := options.get("auto_cleanup"), bool):
             raise ValueError("Invalid backup start options")
+        comment = options.get("comment")
+        if comment is not None and not isinstance(comment, str):
+            raise ValueError("Invalid snapshot comment")
         loop = asyncio.get_running_loop()
 
         def read(length: int) -> bytes:
@@ -728,7 +731,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 asyncio.run_coroutine_threadsafe(_backup_error(writer, current, error), loop).result()
                 raise BackupInputClosedError() from error
 
-        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, auto_cleanup=auto_cleanup)
+        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, comment=comment, auto_cleanup=auto_cleanup)
         succeeded = True
         await _reply(writer, current, current.sub_action, snapshot.snapshot_id.bytes)
     except BackupInputClosedError:
