@@ -9,7 +9,6 @@ from pathlib import Path
 from pwd import getpwuid
 from secrets import token_bytes
 from tempfile import NamedTemporaryFile
-from unicodedata import category, east_asian_width
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
@@ -21,6 +20,7 @@ from p8472backup.common.config import config_directories
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
+from p8472backup.common.terminal import display_width
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 
@@ -134,8 +134,8 @@ class RepositoryOperations:
             set_rows = []
             name_width = len("SET")
             for name, set_id in sorted(state.backup_sets.items()):
-                label = dumps(name, ensure_ascii=False)
-                label_width = sum(2 if east_asian_width(char) in ("W", "F") else 1 for char in label if category(char) not in ("Mn", "Me", "Cf"))
+                label = name if name.isprintable() else repr(name)[1:-1]
+                label_width = display_width(label)
                 name_width = max(name_width, label_width)
                 domain = state.backup_set_keys.get(name, state.default_key_id)
                 status = deletion_status if name in state.deleted_backup_sets else default_set_status

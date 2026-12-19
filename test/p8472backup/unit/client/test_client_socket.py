@@ -520,6 +520,23 @@ def test_client_server_list_rejects_insecure_state(version_environment: dict[str
     assert b"mode 0600" in stderr
 
 
+def test_client_list_state_aligns_unquoted_set_names(version_environment: dict[str, str]) -> None:
+    (path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    combining_name, escaped_name, wide_name = "Cafe\u0301", "line\nbreak", "資料管理"
+    sets = {name: uuid4() for name in (combining_name, escaped_name, wide_name)}
+    state = replace(client_state._read_state(path), backup_sets=sets, backup_set_hashes=dict.fromkeys(sets, ObjectIdHash.BLAKE3))
+    path.write_text(state.to_toml(), encoding="utf-8")
+
+    code, stdout, stderr = asyncio.run(_run_client(version_environment | {"PATH": ""}, "list-state"))
+    assert (code, stderr) == (0, b"")
+    assert stdout.decode().splitlines()[5:] == [
+        f"{'SET':11}  {'SET UUID':36}  {'KEY DOMAIN UUID':36}  STATUS",
+        f"{combining_name}         {sets[combining_name]}  {state.default_key_id}  active",
+        f"line\\nbreak  {sets[escaped_name]}  {state.default_key_id}  active",
+        f"{wide_name}     {sets[wide_name]}  {state.default_key_id}  active",
+    ]
+
+
 def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
     caplog.set_level(logging.INFO, logger="p8472backup")
@@ -2610,8 +2627,8 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             0,
             (
                 f"Server: {state.fqdn or state.ip}\nClient UUID: {state.client_id}\nDefault key domain: {state.default_key_id}\nRepository status: active\n\n"
-                "SET            SET UUID                              KEY DOMAIN UUID                       STATUS\n"
-                + "".join(f"{json.dumps(name):<13}  {set_id}  {state.key_id_for_set(set_id)}  active\n" for name, set_id in sorted(state.backup_sets.items()))
+                "SET          SET UUID                              KEY DOMAIN UUID                       STATUS\n"
+                + "".join(f"{name:<11}  {set_id}  {state.key_id_for_set(set_id)}  active\n" for name, set_id in sorted(state.backup_sets.items()))
             ).encode(),
             b"",
         )

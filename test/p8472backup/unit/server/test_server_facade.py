@@ -417,7 +417,8 @@ def test_remove_repository_retires_all_sets_before_snapshot_cleanup_and_can_retr
             snapshots.create_snapshot(current, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
 
 
-def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("comment", "display_width"), (("Before upgrade", 14), ("写真 upgrade", 12), ("Cafe\u0301 before upgrade", 19), ("\u0301", 0)))
+def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path, comment: str, display_width: int) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN, protection_duration=timedelta(days=10))
     service.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID}, backup_set_names={_FIRST_SET: "documents"})
     service.add_backup_set(_CLIENT_ID, _SECOND_SET, _KEY_ID, name="everything")
@@ -434,7 +435,7 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
                 snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment="x" * 41)
             old = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
             clock.now.return_value = started_at + timedelta(days=1)
-            latest = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment="Before upgrade")
+            latest = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment=comment)
             other = snapshots.create_snapshot(repository, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
         clock.now.return_value = started_at + timedelta(days=11)
         clock.bounds.reset_mock()
@@ -448,15 +449,17 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path) 
                 service.list(_CLIENT_ID, backup_set_id=_SECOND_SET, backup_set_name="everything")
 
     assert tuple(group.backup_set_id for group in filtered.backup_sets) == (_SECOND_SET,)
-    assert snapshots.get_snapshot(repository, _FIRST_SET, latest.snapshot_id).comment == "Before upgrade"
+    assert snapshots.get_snapshot(repository, _FIRST_SET, latest.snapshot_id).comment == comment
+    comment_width = max(len("COMMENT"), display_width)
+    padding = " " * (comment_width - display_width)
     date_header = f"{'COMMITTED AT (UTC)':25}  PROTECTED"
     assert str(listing).splitlines() == [
         f"# Repository  {_SERVER_FQDN}:8472backup/{_CLIENT_ID}",
         "",
         f"## Backup set  documents ({_FIRST_SET})",
-        f"{'SNAPSHOT ID':36}  {'COMMENT':14}  {date_header}",
-        f"{latest.snapshot_id}  Before upgrade  2026-01-02 00:00:00 (Fri)  true",
-        f"{old.snapshot_id}  {'':14}  2026-01-01 00:00:00 (Thu)  false",
+        f"{'SNAPSHOT ID':36}  {'COMMENT':{comment_width}}  {date_header}",
+        f"{latest.snapshot_id}  {comment}{padding}  2026-01-02 00:00:00 (Fri)  true",
+        f"{old.snapshot_id}  {'':{comment_width}}  2026-01-01 00:00:00 (Thu)  false",
         "",
         f"## Backup set  everything ({_SECOND_SET})",
         f"{'SNAPSHOT ID':36}  {date_header}",

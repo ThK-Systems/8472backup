@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+from p8472backup.common.terminal import display_width
+
 
 _WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
@@ -42,17 +44,17 @@ class SnapshotListing:
             label = f"{backup_set.name} ({backup_set_id})" if backup_set.name != backup_set_id else backup_set_id
             lines.append(f"## Backup set  {label}")
             comments = ["".join(character if character.isprintable() else " " for character in (snapshot.comment or "")) for snapshot in backup_set.snapshots]
-            comment_width = max(map(len, comments), default=0)
+            comment_width = 0
             header = [f"{'SNAPSHOT ID':36}"]
-            if comment_width:
-                comment_width = max(comment_width, len("COMMENT"))
+            if any(comments):
+                comment_width = max(len("COMMENT"), max(map(display_width, comments)))
                 header.append(f"{'COMMENT':{comment_width}}")
             header.extend((f"{'COMMITTED AT (UTC)':25}", "PROTECTED"))
             lines.append("  ".join(header))
             for snapshot, comment in zip(backup_set.snapshots, comments, strict=True):
                 fields = [str(snapshot.snapshot_id)]
                 if comment_width:
-                    fields.append(f"{comment:{comment_width}}")
+                    fields.append(comment + " " * (comment_width - display_width(comment)))
                 committed_at = snapshot.committed_at.astimezone(UTC)
                 fields.extend((f"{committed_at:%Y-%m-%d %H:%M:%S} ({_WEEKDAYS[committed_at.weekday()]})", str(snapshot.protected).lower()))
                 lines.append("  ".join(fields))

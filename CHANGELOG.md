@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Show unquoted backup set names in `list-state` and align Unicode snapshot comments in `list` by terminal width.
 - Add `8472backup server-list` to list locally registered backup servers by FQDN or IP address.
 - Document the `8472backup-admin` commands and link to them from the server configuration and repository internals pages on Read the Docs.
 - Rename the server version query from `8472backup version` to `8472backup server-version`. Update scripts that query the server version.
