@@ -1,4 +1,4 @@
-Usage (Client)
+Client (Usage)
 ==============
 
 Use ``8472backup`` on the client to register backup sets, run backups, and
