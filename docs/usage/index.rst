@@ -17,7 +17,8 @@ Square brackets mark optional arguments. A vertical bar separates alternatives.
 
 Commands that connect to a registered server use ``--server`` to select it by
 saved name or IP address. Omit the option when exactly one server is
-registered. ``init`` takes the server address as a positional argument.
+registered. Use :ref:`server-list <client-command-server-list>` to see the
+saved addresses. ``init`` takes the server address as a positional argument.
 
 For scheduled runs, use ``--quiet`` after ``backup``, ``check``, ``prune``,
 ``cleanup``, or ``compact``. A successful run leaves stdout and stderr empty.
@@ -26,6 +27,27 @@ codes stay the same.
 
 Use your own server address, backup-set names, and snapshot UUIDs in the
 examples below. To find snapshot UUIDs, use :ref:`list <client-command-list>`.
+
+.. _client-command-server-list:
+
+server-list
+^^^^^^^^^^^
+
+List the locally registered backup servers, including repositories marked
+for deletion. Each row shows the saved FQDN or IP address.
+
+.. code-block:: text
+
+   8472backup server-list [--help]
+
+* ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup server-list
+   SERVER  FQDN OR IP
+   1       192.0.2.42
+   2       backup.example.net
 
 .. _client-command-server-version:
 

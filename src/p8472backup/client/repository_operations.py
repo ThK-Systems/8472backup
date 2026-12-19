@@ -16,7 +16,7 @@ from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.config import backup_set_files, find_config_dir, format_backup_set, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import prepare_ssh_connection, verify_ssh_host
-from p8472backup.client.state import ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, write_client_state
+from p8472backup.client.state import ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, registered_servers, write_client_state
 from p8472backup.common.config import config_directories
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
@@ -111,6 +111,15 @@ class RepositoryOperations:
             name = "backupset"
         source.lstat()
         return directory / f"{name}.toml", format_backup_set({"common": {"paths": [str(source)]}}) + "\n"
+
+    @staticmethod
+    def server_list() -> None:
+        """Print the saved server registrations as a table."""
+        servers = registered_servers()
+        width = max(len("SERVER"), len(str(len(servers))))
+        print(f"{'SERVER':<{width}}  FQDN OR IP")
+        for number, server in enumerate(servers, start=1):
+            print(f"{number:<{width}}  {server}")
 
     def list_state(self, *, server: str | None) -> None:
         """Print the saved repository and backup-set state."""

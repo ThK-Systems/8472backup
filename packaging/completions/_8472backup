@@ -4,6 +4,7 @@ local context state line
 local -A opt_args
 local -a subcommands completion_options
 subcommands=(
+    'server-list:List locally registered backup servers'
     'server-version:Show the server version'
     'show-set-config:Print the merged backup set configuration'
     'init:Initialize a backup repository'
@@ -39,7 +40,7 @@ case "$state" in
     arguments)
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
         case "$words[1]" in
-            init) ;;
+            init|server-list) ;;
             show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
             *) completion_options+=('--server=[Select a registered server]:server:') ;;
         esac
@@ -110,7 +111,7 @@ case "$state" in
             show-set-config|backup|remove-set) completion_options+=('1:backup set:_nothing') ;;
             remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
-            server-version|list-state|remove-repo|compact) ;;
+            server-list|server-version|list-state|remove-repo|compact) ;;
             *) return 1 ;;
         esac
         _arguments -S "$completion_options[@]"

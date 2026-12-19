@@ -485,6 +485,41 @@ def test_client_quiet_reports_only_failures(tmp_path: Path, version_environment:
     asyncio.run(verify())
 
 
+def test_client_server_list_shows_all_saved_addresses(version_environment: dict[str, str]) -> None:
+    directory = Path(version_environment["TEST_STATE_ROOT"])
+    (first_file,) = directory.glob("*.toml")
+    first = client_state._read_state(first_file)
+    retired = replace(first, fqdn=None, ip="192.0.2.43", client_id=uuid4(), repository_deleted=True)
+    retired_file = directory / "192.0.2.43.toml"
+    retired_file.write_text(retired.to_toml(), encoding="utf-8")
+    retired_file.chmod(0o600)
+    pending_file = directory / "pending.example.net.toml.pending"
+    pending_file.write_text(replace(first, fqdn="pending.example.net").to_toml(), encoding="utf-8")
+    pending_file.chmod(0o600)
+
+    assert asyncio.run(_run_client(version_environment | {"PATH": ""}, "server-list")) == (0, b"SERVER  FQDN OR IP\n1       192.0.2.43\n2       backup.example.net\n", b"")
+
+
+@pytest.mark.parametrize("state_exists", (False, True))
+def test_client_server_list_prints_empty_table(init_environment: dict[str, str], state_exists: bool) -> None:
+    directory = Path(init_environment["TEST_STATE_ROOT"])
+    if state_exists:
+        directory.parent.mkdir(mode=0o700)
+        directory.mkdir(mode=0o700)
+
+    assert asyncio.run(_run_client(init_environment | {"PATH": ""}, "server-list")) == (0, b"SERVER  FQDN OR IP\n", b"")
+    assert directory.exists() == state_exists
+
+
+def test_client_server_list_rejects_insecure_state(version_environment: dict[str, str]) -> None:
+    (path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    path.chmod(0o644)
+
+    code, stdout, stderr = asyncio.run(_run_client(version_environment | {"PATH": ""}, "server-list"))
+    assert (code, stdout) == (1, b"")
+    assert b"mode 0600" in stderr
+
+
 def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(server_main, "VERSION", "0.1-test (git 1234567)")
     caplog.set_level(logging.INFO, logger="p8472backup")

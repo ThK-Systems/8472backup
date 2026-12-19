@@ -36,6 +36,7 @@ def main(argv: list[str] | None = None) -> None:
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     quiet_help = "Only report errors (for scheduled runs)"
+    commands.add_parser("server-list", help="List locally registered backup servers")
     commands.add_parser("server-version", parents=[server_options], help="Show the server version")
     show_set_config = commands.add_parser("show-set-config", help="Print the merged backup set configuration as TOML")
     show_set_config.add_argument("name", metavar="SET", help="Backup-set config name (without .toml)")
@@ -119,6 +120,8 @@ def main(argv: list[str] | None = None) -> None:
         operations = RepositoryOperations()
         with Log.quiet() if getattr(args, "quiet", False) else nullcontext():
             match args.command:
+                case "server-list":
+                    operations.server_list()
                 case "show-set-config":
                     operations.show_set_config(args.name, server=args.server)
                 case "init":

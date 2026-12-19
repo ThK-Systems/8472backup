@@ -7,7 +7,7 @@ _8472backup()
     local command="${words[1]-}" options='-h --help' start=2
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
-            server-version show-set-config init add-set list-state repo-info
+            server-list server-version show-set-config init add-set list-state repo-info
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -19,6 +19,7 @@ _8472backup()
             options+=' --version'
             start=1
             ;;
+        server-list) ;;
         init)
             options+=' --sets --path --hash --passphrase --uuid --skip-ssh --unattended'
             ;;

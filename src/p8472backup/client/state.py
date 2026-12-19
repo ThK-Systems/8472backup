@@ -182,6 +182,19 @@ def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState,
         yield path, state, directory_fd
 
 
+def registered_servers() -> list[str]:
+    """Return saved server names or IP addresses in sorted order."""
+    directory = _STATE_DIRECTORY
+    try:
+        _check_state_directory(directory.parent, directory.parent.lstat())
+        directory.lstat()
+    except FileNotFoundError:
+        return []
+    with _locked_directory(directory):
+        states = (_read_state(path) for path in directory.iterdir() if path.suffix == ".toml")
+        return sorted(state.fqdn or state.ip for state in states)
+
+
 def config_server_names(server: str | None) -> tuple[str | None, str | None]:
     """Read the saved FQDN and IP for a preview, or use the supplied override name."""
     if server is None:
