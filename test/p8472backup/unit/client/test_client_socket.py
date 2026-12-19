@@ -2919,8 +2919,8 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
             status, state_output, error = await _run_client(version_environment | {"PATH": ""}, "list-state")
             assert status == 0 and not error
             assert b"Repository status: marked for deletion\n" in state_output
-            assert f'"first"   {first}  {key_id}  inactive\n'.encode() in state_output
-            assert f'"second"  {second}  {key_id}  marked for deletion\n'.encode() in state_output
+            assert f"first   {first}  {key_id}  inactive\n".encode() in state_output
+            assert f"second  {second}  {key_id}  marked for deletion\n".encode() in state_output
             status, report, error = await _run_client(version_environment, "repo-info")
             assert status == 0 and not error
             assert b"Repository status: marked for deletion\n" in report
