@@ -1,6 +1,6 @@
 """Server operations scoped to a verified backup client."""
 
-from collections.abc import Generator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -9,6 +9,7 @@ from uuid import UUID
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
+from p8472backup.protocol.header import PruneStatus
 from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server.metrics import track_backup_run
 from p8472backup.server.repository import BackupSet, Repository
@@ -101,8 +102,8 @@ class ServerFacade:
             key_id = repository.get_backup_set(backup_set_id).key_id
             return service.read_protected_key(repository, key_id, lock)
 
-    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False) -> Snapshot:
-        """Commit records and prune, passing the open writer to a callable source."""
+    def backup(self, client_id: UUID, backup_set_id: UUID, records: BackupRecords, *, prune: str, comment: str | None = None, auto_cleanup: bool = False, report_prune_issue: Callable[[PruneStatus], None] | None = None) -> Snapshot:
+        """Commit and prune, reporting prune issues separately when requested."""
         repository_service = RepositoryService()
         snapshots = SnapshotService()
         snapshot_id: UUID | None = None
@@ -118,10 +119,15 @@ class ServerFacade:
                 try:
                     snapshots.prune(repository, backup_set, lock, prune_rule=prune, protection_duration=self._protection_duration)
                 except MemoryBusyError as error:
-                    Log.warning("Prune deferred after backup client_id=%s backup_set_id=%s snapshot_id=%s reason=%s", client_id, backup_set_id, snapshot.snapshot_id, type(error).__name__)
+                    Log.warning("Prune deferred after backup client_id=%s backup_set_id=%s snapshot_id=%s reason=%r", client_id, backup_set_id, snapshot.snapshot_id, error)
+                    if report_prune_issue is not None:
+                        report_prune_issue(PruneStatus.DEFERRED)
                 except Exception as error:
-                    error.add_note(f"Snapshot {snapshot.snapshot_id} committed before prune failed.")
-                    raise
+                    if report_prune_issue is None:
+                        error.add_note(f"Snapshot {snapshot.snapshot_id} committed before prune failed.")
+                        raise
+                    Log.warning("Prune failed after backup client_id=%s backup_set_id=%s snapshot_id=%s reason=%r", client_id, backup_set_id, snapshot.snapshot_id, error)
+                    report_prune_issue(PruneStatus.FAILED)
                 return snapshot
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             scope = f"client_id={client_id} backup_set_id={backup_set_id}"

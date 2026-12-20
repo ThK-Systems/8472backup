@@ -733,9 +733,15 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 asyncio.run_coroutine_threadsafe(_backup_error(writer, current, error), loop).result()
                 raise BackupInputClosedError() from error
 
-        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, comment=comment, auto_cleanup=auto_cleanup)
+        prune_status = header.PruneStatus.OK
+
+        def report_prune_issue(status: header.PruneStatus) -> None:
+            nonlocal prune_status
+            prune_status = status
+
+        snapshot = await asyncio.to_thread(facade.backup, client_id, UUID(set_id), records, prune=prune, comment=comment, auto_cleanup=auto_cleanup, report_prune_issue=report_prune_issue)
         succeeded = True
-        await _reply(writer, current, current.sub_action, snapshot.snapshot_id.bytes)
+        await _reply(writer, current, current.sub_action, snapshot.snapshot_id.bytes + bytes((prune_status,)))
     except BackupInputClosedError:
         return
     except ConnectionError as error:

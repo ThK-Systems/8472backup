@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Report pruning failures and deferrals separately from the committed backup snapshot. Update the client and server together for protocol version 3.
 - Retry backup key retrieval and startup when the repository is busy.
 - Reject snapshot sources below archived symbolic links and detect the conflict before a full restore writes to the destination.
 - List and resolve snapshot UUIDs for recovery even when another snapshot's metadata is damaged.

@@ -7,7 +7,7 @@ from struct import Struct
 from typing import Self
 
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 NO_SUB_ACTION = 0
 ERROR_SUB_ACTION = 3
 WAIT_SUB_ACTION = 6
@@ -31,6 +31,7 @@ MOUNT_READ_FAILED = "Mount request failed"
 BACKUP_CLEANUP_REQUIRED = "An interrupted backup run requires cleanup."
 UUID_BYTES = 16
 CLIENT_ID_BYTES = UUID_BYTES
+BACKUP_FINISH_REPLY_BYTES = UUID_BYTES + 1
 _HEADER = Struct("!HHHIQ")
 
 
@@ -72,6 +73,14 @@ class BackupSubAction(IntEnum):
     UPLOAD_OBJECTS = 4
     FINISH = 5
     WAIT = WAIT_SUB_ACTION
+
+
+class PruneStatus(IntEnum):
+    """Report the outcome of pruning after the snapshot commit."""
+
+    OK = 0
+    DEFERRED = 1
+    FAILED = 2
 
 
 class RecoverSubAction(IntEnum):

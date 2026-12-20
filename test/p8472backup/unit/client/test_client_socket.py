@@ -43,7 +43,7 @@ from p8472backup.client.state import ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
-from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, RecoverSubAction
+from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, PruneStatus, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.admission import OperationKind, operation_limits_override, reserve_operation
@@ -200,7 +200,9 @@ def test_backup_retries_admission_silently_until_a_slot_is_available(
 
             monkeypatch.setattr(asyncio, "sleep", sleep)
             async with open_unix_socket(tmp_path / "server.sock", facade=facade), asyncio.timeout(10):
-                return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+                committed, prune_status = await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+                assert prune_status == PruneStatus.OK
+                return committed
 
     limits = operation_limits_override.set((10, 1))
     metrics = ServerMetrics(backup_jobs_limit=1, memory_budget_bytes=128 * 1024**2)
@@ -306,7 +308,7 @@ def test_backup_rejects_an_early_root_without_committing(tmp_path: Path, connect
             await connector.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
             assert await connector.request(Action.BACKUP, 32, payload=data.object_id, sub_action=BackupSubAction.ANNOUNCE_OBJECTS) == data.object_id
             with pytest.raises(ValueError, match="Snapshot root arrived before all requested objects were received"):
-                await connector.request(Action.BACKUP, 16, payload=(root.to_header(), body), sub_action=BackupSubAction.FINISH, close_input=True)
+                await connector.request(Action.BACKUP, header.BACKUP_FINISH_REPLY_BYTES, payload=(root.to_header(), body), sub_action=BackupSubAction.FINISH, close_input=True)
 
     asyncio.run(check())
     assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
@@ -361,9 +363,10 @@ def test_backup_rejects_invalid_object_uploads(tmp_path: Path, connector_environ
     assert not RepositoryService.find_by_client_id(tmp_path, client_id).snapshots
 
 
-@pytest.mark.parametrize(("max_rss", "expected_window"), ((None, 2), (1, 1)))
-def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, max_rss: int | None, expected_window: int) -> None:
+@pytest.mark.parametrize(("rss_headroom", "expected_window"), ((32 * 1024**2, 2), (0, 1)), ids=("with-headroom", "without-headroom"))
+def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, rss_headroom: int, expected_window: int) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setattr(backup_client, "client_rss_headroom", Mock(return_value=rss_headroom))
     monkeypatch.setattr(backup_client, "MAX_ANNOUNCED_OBJECTS", 1)
     monkeypatch.setattr(backup_client, "MAX_UPLOAD_BATCH_BYTES", 1024)
     monkeypatch.setattr(unix_socket, "MAX_UPLOAD_BATCH_BYTES", 1024)
@@ -382,8 +385,6 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
     (source / "large").write_bytes(b"abc" * 1024)
     set_file = tmp_path / "set.toml"
     set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\npadding = true\n', encoding="utf-8")
-    if max_rss is not None:
-        (tmp_path / "client.toml").write_text(f"[common]\nmax_rss = {max_rss}\n", encoding="utf-8")
     command = [str(tmp_path / "8472backup-connector"), str(client_id)]
 
     announced: set[FrameHeader] = set()
@@ -410,7 +411,9 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
 
     async def check() -> UUID:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+            committed, prune_status = await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+            assert prune_status == PruneStatus.OK
+            return committed
 
     with patch.object(unix_socket, "TemporaryFile", wraps=TemporaryFile) as temporary_file:
         committed = asyncio.run(check())
@@ -675,6 +678,51 @@ def test_backup_rejects_a_long_comment_before_reading_state(init_environment: di
     )
 
 
+@pytest.mark.parametrize(
+    ("failure", "warning"),
+    (
+        (PermissionError("Catalogue unlink failed"), "Prune failed. To retry, run `8472backup prune --set first`."),
+        (MemoryBusyError("Prune workspace busy"), "Prune deferred because server memory was busy. To retry, run `8472backup prune --set first`."),
+        (TrustedTimeError("Trusted time reference expired"), "Prune failed. To retry, run `8472backup prune --set first`."),
+    ),
+    ids=("failed", "deferred", "trusted-time"),
+)
+def test_backup_reports_post_commit_prune_result(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failure: Exception, warning: str) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    (directory / "first.toml").write_text('[common]\npaths = ["source"]\n[scripts]\non-error = ["hook"]\n', encoding="utf-8")
+    (directory / "source").write_bytes(b"backup data")
+    hook = directory / "hook"
+    hook.write_text("#!/bin/sh\n: > backup-failed\n", encoding="utf-8")
+    hook.chmod(0o700)
+
+    async def check() -> UUID:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with patch.object(SnapshotService, "prune", side_effect=failure) as prune:
+                result = await _run_client(version_environment, "backup", "first")
+            prune.assert_called_once()
+            (snapshot,) = RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots
+            assert result == (0, b"", f"INFO Committed snapshot {snapshot.snapshot_id} for backup set 'first'.\nWARNING {warning}\n".encode())
+            assert not (directory / "backup-failed").exists()
+            code, listing, error = await _run_client(version_environment, "list", "--set", "first")
+            assert (code, error) == (0, b"")
+            assert str(snapshot.snapshot_id).encode() in listing
+            return snapshot.snapshot_id
+
+    committed = asyncio.run(check())
+    assert any(str(committed) in message and str(failure) in message for message in caplog.messages)
+
+
 @pytest.mark.parametrize("fail_first", (False, True))
 def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, fail_first: bool) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
@@ -797,7 +845,8 @@ months = 1
 
     async def observe_reply(writer: asyncio.StreamWriter, request: FrameHeader, sub_action: int, payload: bytes) -> None:
         if request.action == Action.BACKUP and sub_action == BackupSubAction.FINISH:
-            snapshot_id = UUID(bytes=payload)
+            assert len(payload) == header.BACKUP_FINISH_REPLY_BYTES and payload[header.UUID_BYTES] == PruneStatus.OK
+            snapshot_id = UUID(bytes=payload[: header.UUID_BYTES])
             registry = json.loads((repository.path / SNAPSHOT_REGISTRY_NAME).read_text(encoding="utf-8"))
             assert registry["snapshots"][str(snapshot_id)] == str(set_id)
             committed_ids.append(snapshot_id)

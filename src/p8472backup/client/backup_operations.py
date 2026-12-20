@@ -31,7 +31,20 @@ from p8472backup.common.error import BackupCleanupRequiredError, InconsistentSta
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_SNAPSHOT_COMMENT_CHARS, MAX_UPLOAD_BATCH_BYTES, read_object_ids
-from p8472backup.protocol.header import MAINTENANCE_REPORT, MAX_LIST_BYTES, MAX_MAINTENANCE_REPORT_BYTES, MAX_PROTECTED_KEY_BYTES, MAX_SET_REQUEST_BYTES, MAX_VERSION_BYTES, UUID_BYTES, Action, BackupSubAction, FrameHeader
+from p8472backup.protocol.header import (
+    BACKUP_FINISH_REPLY_BYTES,
+    MAINTENANCE_REPORT,
+    MAX_LIST_BYTES,
+    MAX_MAINTENANCE_REPORT_BYTES,
+    MAX_PROTECTED_KEY_BYTES,
+    MAX_SET_REQUEST_BYTES,
+    MAX_VERSION_BYTES,
+    UUID_BYTES,
+    Action,
+    BackupSubAction,
+    FrameHeader,
+    PruneStatus,
+)
 from p8472backup.protocol.protected_key import ProtectedKey
 
 
@@ -333,6 +346,7 @@ class BackupOperations:
         retry_seconds = backup_retry_seconds(client_config)
         scripts = cast("dict[str, list[str]]", settings.get("scripts", {}))
         snapshot_id = None
+        prune_status = PruneStatus.OK
         try:
             await _run_scripts(directory, "before-backup", scripts.get("before-backup", []))
             while True:
@@ -342,7 +356,7 @@ class BackupOperations:
                     await asyncio.sleep(retry_seconds)
                 else:
                     break
-            snapshot_id = await BackupOperations.upload_backup(
+            snapshot_id, prune_status = await BackupOperations.upload_backup(
                 set_file,
                 set_id,
                 encryption_key,
@@ -370,6 +384,12 @@ class BackupOperations:
                 Log.error("%s", cleanup_error)
             if snapshot_id is not None:
                 Log.info("Committed snapshot %s for backup set %r.", snapshot_id, name)
+                if prune_status != PruneStatus.OK:
+                    set_option = [f"--set={name}"] if name.startswith("-") else ["--set", name]
+                    target = ["--server", server] if server is not None else []
+                    retry = shlex.join(["8472backup", "prune", *set_option, *target])
+                    issue = "deferred because server memory was busy" if prune_status == PruneStatus.DEFERRED else "failed"
+                    Log.warning("Prune %s. To retry, run `%s`.", issue, retry)
 
     @staticmethod
     async def upload_backup(
@@ -385,8 +405,8 @@ class BackupOperations:
         settings: dict[str, object] | None = None,
         batch_window: int | None = None,
         comment: str | None = None,
-    ) -> UUID:
-        """Announce plaintext IDs, upload requested bodies and wait for the commit."""
+    ) -> tuple[UUID, PruneStatus]:
+        """Upload requested bodies and return the committed UUID and prune status."""
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
@@ -464,10 +484,10 @@ class BackupOperations:
                     if object_type == TYPE_SNAPSHOT:
                         await announce_batch()
                         await upload_pending()
-                        receipt = await connection.request(Action.BACKUP, UUID_BYTES, payload=seal(identity, content), sub_action=BackupSubAction.FINISH, close_input=True, timeout=None)
-                        if len(receipt) != UUID_BYTES:
-                            raise ValueError("Invalid snapshot ID in backup completion response")
-                        return UUID(bytes=receipt)
+                        receipt = await connection.request(Action.BACKUP, BACKUP_FINISH_REPLY_BYTES, payload=seal(identity, content), sub_action=BackupSubAction.FINISH, close_input=True, timeout=None)
+                        if len(receipt) != BACKUP_FINISH_REPLY_BYTES:
+                            raise ValueError("Invalid backup completion response length")
+                        return UUID(bytes=receipt[:UUID_BYTES]), PruneStatus(receipt[UUID_BYTES])
                     if object_id in batch:
                         continue
                     if pad:

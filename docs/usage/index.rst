@@ -268,6 +268,12 @@ before the upload starts, the client retries after the ``retry_timeout`` delay
 in the :doc:`client configuration <config-files>`. When an interrupted run
 blocks a backup, the error shows the cleanup command for that set and server.
 
+If pruning after commit fails or is deferred because server memory is busy,
+the client confirms the snapshot and reports a warning. A pruning issue alone
+leaves the backup exit status at 0. To retry pruning with the saved retention
+rule, use ``8472backup prune --set NAME`` on the same server. ``--quiet`` also
+suppresses this warning. The server logs the reason with the snapshot UUID.
+
 .. code-block:: text
 
    8472backup backup [NAME] [--server SERVER] [--comment TEXT] [--quiet] [--help]

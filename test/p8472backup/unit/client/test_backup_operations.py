@@ -26,7 +26,7 @@ from p8472backup.client.chunker import iter_chunks
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.state import ClientState
-from p8472backup.protocol.header import Action
+from p8472backup.protocol.header import Action, PruneStatus
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
@@ -55,12 +55,12 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
     snapshot_id = uuid4()
     state = ClientState(None, "192.0.2.42", uuid4(), uuid4(), "test", {"myset": uuid4()}, backup_set_hashes={"myset": ObjectIdHash.BLAKE3}, ssh_preconfigured=True)
 
-    async def upload(*args: object, **kwargs: object) -> UUID:
+    async def upload(*args: object, **kwargs: object) -> tuple[UUID, PruneStatus]:
         with trace.open("a", encoding="utf-8") as log:
             log.write("transfer\n")
         if failure == "transfer":
             raise OSError("Backup transfer interrupted")
-        return snapshot_id
+        return snapshot_id, PruneStatus.OK
 
     with (
         patch.object(backup_client, "locked_client_state", return_value=nullcontext((tmp_path, state, None))),
