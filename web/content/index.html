@@ -7,20 +7,20 @@
   <meta name="theme-color" content="#073b3e">
   <title>8472backup — Backup history, protected.</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/style.css?v=20">
-  <script src="assets/site.js?v=3" defer></script>
+  <link rel="stylesheet" href="assets/style.css?v=33">
+  <script src="assets/site.js?v=6" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#overview">Skip to content</a>
   <header class="header">
     <div class="header-inner">
-      <div class="header-brand"><a class="brand" href="./" aria-label="8472backup home"><img src="assets/logo.webp" width="1024" height="273" alt="8472backup"></a><span class="work-in-progress"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="warning-triangle" d="M12 3 22 21H2Z"/><path d="M12 9v5m0 3h.01"/></svg><span>Work in progress</span></span></div>
+      <div class="header-brand"><a class="brand" href="./" aria-label="8472backup home"><img src="assets/logo.webp" width="1024" height="273" alt="8472backup"></a><span class="work-in-progress"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="warning-triangle" d="M12 3 22 21H2Z"/><path d="M12 9v5m0 3h.01"/></svg><span>Beta</span></span></div>
       <nav class="header-nav" aria-label="Main navigation">
-        <a class="selected" href="#overview"><span class="overview-mark" aria-hidden="true">&#x1F9ED;</span>Overview</a>
-        <a href="#protection"><span class="protection-mark" aria-hidden="true">&#x26D3;&#xFE0F;</span>Protection</a>
-        <a href="#quick-start"><span class="quick-start-mark" aria-hidden="true">&#x1F680;</span>Quick Start</a>
+        <a href="#protection"><span class="protection-mark" aria-hidden="true">&#x26D3;&#xFE0F;</span>Ransomware Protection</a>
+        <a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer"><img class="documentation-mark" src="assets/read-the-docs-mark.svg" width="16" height="16" alt="">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
         <a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer"><img class="github-mark" src="assets/github-mark.svg" width="16" height="16" alt="">GitHub <span class="external-label">repository</span> <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
       </nav><details class="mobile-menu"><summary aria-label="Navigation menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></summary><nav aria-label="Mobile navigation">
+            <a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
             <a href="#overview">Overview</a>
             <a href="#clients">Clients and servers</a>
             <a href="#snapshots">Backup sets and snapshots</a>
@@ -35,8 +35,9 @@
             <a href="#contributions">Contributions</a>
             <a href="#support">Support</a>
             <a href="#status">Project status</a>
+            <a href="license.html">License</a>
             <a href="#dedication">Dedication (from Thomas)</a>
-          <div class="sidebar-project"><span class="small-label">THE PROJECT</span><a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Source <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="license.html">License</a></div></nav></details>
+          </nav></details>
     </div>
   </header>
 
@@ -47,7 +48,10 @@
           <p class="eyebrow">LINUX BACKUP · CLIENT / SERVER</p>
           <h1 id="hero-title">Backup history.<br><span>Built to stay.</span></h1>
           <p class="hero-description">Client-side encryption. Server-enforced protection.<br class="wide-only"> Designed to keep your files recoverable, even when a client is compromised.</p>
-          <a class="button" href="#overview">Explore the architecture</a>
+          <div class="hero-actions">
+            <a class="button" href="#installation">Installation</a>
+            <a class="button" href="#quick-start">Quick Start</a>
+          </div>
         </div>
         <div class="trust-boundary" aria-label="Client encrypts backup data; the server stores encrypted snapshots and enforces protection">
           <p class="diagram-label">SEPARATE RESPONSIBILITIES. SHARED PURPOSE.</p>
@@ -87,10 +91,10 @@
             <a href="#contributions">Contributions</a>
             <a href="#support">Support</a>
             <a href="#status">Project status</a>
+            <a href="license.html">License</a>
             <a href="#dedication">Dedication (from Thomas)</a>
           </nav>
         </details>
-        <div class="sidebar-project"><span class="small-label">THE PROJECT</span><a href="https://8472backup.readthedocs.io/en/latest/" target="_blank" rel="noopener noreferrer">Documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Source <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a><a href="license.html">License</a></div>
       </aside>
 
       <article class="article">
@@ -135,13 +139,17 @@
           <p>File contents and filesystem metadata, including file names and directory structure, are encrypted on the client. The server retains the management metadata it needs for snapshots, object references, and storage cleanup. Deduplication stays within a client's key domain; data is not shared across different clients.</p>
           <p>The server stores retention rules for each backup set. Those rules determine which snapshots are kept once their minimum protection period ends.</p>
           <p>Preview which snapshots the current rules would remove with <code>8472backup prune --dry-run</code>. See <a href="https://8472backup.readthedocs.io/en/latest/#retention" target="_blank" rel="noopener noreferrer">Encryption and retention in the documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
-          <div class="principle"><p><strong>Obfuscation: optional size padding.</strong><br>Padm&eacute; padding can make encrypted object sizes less revealing by rounding them to size classes. It is configurable per backup set and disabled by default; deduplication identities stay unchanged.</p></div>
           <figure class="encryption-figure"><img src="assets/encryption-retention-color.webp" width="960" height="640" alt="The decryption key stays beside the client laptop; encrypted documents are sent to stored snapshots with a clock representing server-managed retention." loading="lazy"></figure>
+          <div class="principle"><p><strong>Obfuscation: optional size padding.</strong><br>Padm&eacute; padding can make encrypted object sizes less revealing by rounding them to size classes. It is configurable per backup set and disabled by default; deduplication identities stay unchanged.</p></div>
         </section>
 
         <section id="protection">
           <p class="section-label">PROTECTION BY DESIGN</p>
           <h2>Automatic ransomware protection</h2>
+          <div class="ransomware-message">
+            <img class="ransomware-screen" src="assets/ransomware-screen.webp" data-animation="assets/ransomware-screen.gif?v=2" data-animation-poster="assets/ransomware-screen-start.webp" width="768" height="512" alt="A translucent prohibition sign over a monitor displaying the ransomware message Your files are encrypted." loading="lazy">
+            <p><strong>No! Resistance is never futile.</strong><br>My backups are protected by 8472backup.</p>
+          </div>
           <p>8472backup automatically protects each committed snapshot for a minimum period configured on the server. The server uses its own clock to decide when protection expires. Until then, <strong>pruning, direct deletion, and cleanup of retired backup sets or repositories cannot remove a protected snapshot.</strong> Running <code>8472backup init</code> again cannot overwrite an existing repository or reset its protection.</p>
           <p>The default minimum protection period is <strong>seven days</strong>, configurable on the server. Protection covers the data and metadata objects needed to restore a snapshot, including unchanged chunks reused from older backups.</p>
           <figure class="protection-figure"><a href="assets/ransomware-protection-color.webp" aria-label="Open the full-size snapshot protection diagram"><img src="assets/ransomware-protection-color.webp" alt="The server protects a snapshot from commit through its protection deadline. A compromised client cannot delete it during this period. After protection expires, retention rules determine what is kept." loading="lazy"></a><figcaption>The server's clock defines the protection window. Retention rules apply after it expires.</figcaption></figure>
@@ -193,6 +201,12 @@ fusermount3 -u /mnt/backup</code></pre>
           <h3>2. Run the backup</h3>
           <pre><code>8472backup backup</code></pre>
           <p>The client backs up all active backup-sets on the selected server. In this example, it encrypts and transfers the data from <code>Documents</code>. Deduplication avoids uploading chunks already stored in the same key domain. The server then publishes the completed snapshot.</p>
+
+          <h3>3. Test a restore</h3>
+          <p>After your first backup, mount your snapshots at an existing mount point, such as <code>/mnt/backup</code>.</p>
+          <pre><code>8472backup mount /mnt/backup</code></pre>
+          <p>Copy one file from the read-only mount to an empty directory and check that it opens. The <a href="https://8472backup.readthedocs.io/en/latest/recovery.html#mount-snapshots-read-only" target="_blank" rel="noopener noreferrer">recovery guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> covers mounting and unmounting.</p>
+          <p>When finished, unmount with <code>umount /mnt/backup</code> or <code>fusermount3 -u /mnt/backup</code>.</p>
           <p>For the full setup and SSH prerequisites, see the <a href="https://8472backup.readthedocs.io/en/latest/quick-start.html" target="_blank" rel="noopener noreferrer">Quick Start guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
         </section>
 
@@ -235,7 +249,7 @@ fusermount3 -u /mnt/backup</code></pre>
           <p>Contributions are welcome. Try a backup and restore on a test system, make an example easier to follow, or add a test for a case we missed. Small improvements make 8472backup easier for the next person to use.</p>
           <p>Before you start a substantial change, bring it up in <a href="https://github.com/ThK-Systems/8472backup/discussions" target="_blank" rel="noopener noreferrer">GitHub Discussions <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> so we can talk through the idea and agree on the scope early.</p>
           <p>See <a href="https://github.com/ThK-Systems/8472backup/blob/master/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer">CONTRIBUTING.md <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for the development workflow, checks to run, and what to include in a pull request.</p>
-          <p><em>Our thanks go to Thomas Waldmann and the Borg Collective for BorgBackup 2, which inspired many parts of 8472backup.</em></p>
+          <p><em>Our thanks go to Thomas Waldmann and the <span class="borg-mark">Borg Collective</span> for BorgBackup 2, which inspired many parts of 8472backup.</em></p>
         </section>
 
         <section id="support">
@@ -252,12 +266,18 @@ fusermount3 -u /mnt/backup</code></pre>
           <h2>Project status</h2>
           <p>8472backup is currently in active development. Commands, configuration, and repository formats may change during development. Treat this documentation as a guide to the current development version and keep a separate, tested backup for important data.</p>
           <p>This is beta software for testing only. Do not use it in production. Testers and feedback are welcome.</p>
-          <a class="text-link" href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Follow development on GitHub <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+          <div class="status-links">
+            <a class="text-link" href="https://github.com/ThK-Systems/8472backup/releases" target="_blank" rel="noopener noreferrer">Releases <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+            <a class="text-link" href="https://github.com/ThK-Systems/8472backup" target="_blank" rel="noopener noreferrer">Source <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>
+          </div>
         </section>
 
         <section id="dedication" class="dedication-section">
           <h2>Dedication (from Thomas)</h2>
-          <img class="dedication-image" src="assets/neva.webp" width="1275" height="1234" alt="Neva, my little plush snowy owl" loading="lazy">
+          <button type="button" class="dedication-image" aria-label="Animate the wings of Neva, my little plush snowy owl">
+            <img class="neva-rest" src="assets/neva.webp" width="264" height="256" alt="" loading="lazy">
+            <img class="neva-wings-up" src="assets/neva-wings-up.webp" width="300" height="259" alt="" loading="lazy">
+          </button>
           <p>I dedicate this project to Neva, my dear little plush snowy owl.</p>
           <p>I did most of my work on this project on my own while my team was elsewhere. You were there, sometimes on my desk, sometimes beside me in bed, sometimes on the sofa.</p>
           <p>You kept watch over me at night. When no one else was near, I could hold you close. Thank you for making those quiet nights feel a little less lonely.</p>

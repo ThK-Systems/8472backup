@@ -152,10 +152,10 @@ h3 {
   color:var(--muted);
   white-space:nowrap
 }
-.header-nav a:hover,.header-nav .selected {
+.header-nav a:hover {
   color:var(--teal)
 }
-.github-mark,.protection-mark,.overview-mark,.quick-start-mark {
+.github-mark,.protection-mark,.documentation-mark {
   display:inline-block;
   width:1em;
   height:1em;
@@ -208,6 +208,15 @@ h3 {
   color:#cfdfdf;
   margin-top:24px;
   max-width:530px
+}
+.hero-actions {
+  display:flex;
+  flex-wrap:wrap;
+  gap:12px;
+  margin-top:30px
+}
+.hero-actions .button {
+  margin-top:0
 }
 .button {
   display:inline-block;
@@ -358,27 +367,6 @@ h3 {
   border-left-color:var(--teal);
   background:var(--pale)
 }
-.sidebar-project {
-  border-top:1px solid var(--line);
-  margin-top:30px;
-  padding-top:24px;
-  display:flex;
-  flex-direction:column;
-  gap:10px
-}
-.small-label {
-  font-size:.65rem;
-  letter-spacing:.12em;
-  color:var(--muted);
-  font-weight:650
-}
-.sidebar-project a {
-  color:var(--muted);
-  text-decoration:none
-}
-.sidebar-project a:hover {
-  color:var(--teal)
-}
 .article {
   max-width:860px;
   min-width:0
@@ -478,13 +466,59 @@ h3 {
 .protection-figure {
   margin-bottom:26px
 }
+.ransomware-message {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:12px 24px;
+  margin:18px 0 22px
+}
+.ransomware-screen {
+  display:block;
+  flex:1 1 350px;
+  width:100%;
+  min-width:0;
+  max-width:400px;
+  height:auto
+}
+.ransomware-message p {
+  flex:1 1 180px;
+  position:relative;
+  top:-6px;
+  color:var(--teal);
+  font-size:1.38rem;
+  line-height:1.45
+}
+@media(prefers-reduced-motion:no-preference) {
+  .ransomware-message.animation-pending p {
+    opacity:0
+  }
+  .ransomware-message.is-animating p {
+    animation:ransomware-message-in 1600ms ease-in 360ms both
+  }
+}
+@keyframes ransomware-message-in {
+  from {
+    opacity:0
+  }
+  to {
+    opacity:1
+  }
+}
 .open-source-figure,.encryption-figure,.support-figure,.engineering-figure {
   max-width:480px;
   margin:28px auto 0
 }
+.encryption-figure {
+  margin-top:4px
+}
+.encryption-figure+.principle {
+  margin-top:8px
+}
 .support-figure {
   width:90%;
-  max-width:420px
+  max-width:420px;
+  margin-top:8px
 }
 .engineering-figure {
   margin-bottom:28px
@@ -493,6 +527,16 @@ h3 {
   display:block;
   width:100%;
   height:auto
+}
+.support-figure img {
+  aspect-ratio:12 / 7;
+  object-fit:cover;
+  object-position:center bottom
+}
+.encryption-figure img {
+  aspect-ratio:5 / 2;
+  object-fit:cover;
+  object-position:center 67%
 }
 .protection-figure img {
   width:80%;
@@ -574,6 +618,42 @@ figcaption {
 #quick-start pre {
   background:var(--pale)
 }
+.quick-command {
+  position:relative
+}
+#quick-start .quick-command pre {
+  padding-right:6rem
+}
+.quick-copy-button {
+  position:absolute;
+  top:8px;
+  right:8px;
+  min-width:4rem;
+  padding:4px 8px;
+  border:1px solid var(--line);
+  border-radius:4px;
+  background:#fff;
+  color:var(--teal);
+  font:inherit;
+  font-size:.8rem;
+  font-weight:650;
+  cursor:pointer
+}
+.quick-copy-button:hover {
+  background:var(--pale)
+}
+.quick-copy-button:focus-visible {
+  outline:2px solid var(--teal);
+  outline-offset:2px
+}
+.quick-copy-status {
+  position:absolute;
+  width:1px;
+  height:1px;
+  clip-path:inset(50%);
+  overflow:hidden;
+  white-space:nowrap
+}
 .restore-list {
   list-style:none;
   padding:0;
@@ -597,10 +677,68 @@ figcaption {
   padding-bottom:0
 }
 .dedication-image {
+  position:relative;
   float:left;
   width:88px;
   height:auto;
-  margin:4px 16px 8px 0
+  margin:4px 16px 8px 0;
+  padding:0;
+  border:0;
+  background:none;
+  cursor:pointer
+}
+.dedication-image:focus-visible {
+  outline:3px solid #bc8e15;
+  outline-offset:5px;
+  border-radius:2px
+}
+.dedication-image img {
+  display:block;
+  width:100%;
+  height:auto
+}
+.dedication-image .neva-wings-up {
+  position:absolute;
+  top:0;
+  left:50%;
+  width:auto;
+  max-width:none;
+  height:100%;
+  opacity:0;
+  transform:translateX(-50%)
+}
+@media(prefers-reduced-motion:no-preference) {
+  .dedication-image.is-waving .neva-rest {
+    animation:neva-wings-at-rest 7s ease-in-out
+  }
+  .dedication-image.is-waving .neva-wings-up {
+    animation:neva-wings-lifted 7s ease-in-out
+  }
+}
+@keyframes neva-wings-at-rest {
+  0%,100% {
+    opacity:1
+  }
+  25%,75% {
+    opacity:0
+  }
+}
+@keyframes neva-wings-lifted {
+  0%,100% {
+    opacity:0
+  }
+  25%,75% {
+    opacity:1
+  }
+}
+.borg-mark {
+  color:#00dd00;
+  font-weight:550
+}
+.status-links {
+  display:flex;
+  flex-wrap:wrap;
+  column-gap:20px
 }
 .text-link {
   display:inline-block;
@@ -786,12 +924,6 @@ figcaption {
     color:var(--muted);
     font-size:.95rem
   }
-  .mobile-menu .sidebar-project {
-    display:flex;
-    margin-top:12px;
-    padding-top:16px;
-    font-size:.9rem
-  }
   .header-nav>a:nth-child(2),.external-label {
     display:none
   }
@@ -844,9 +976,6 @@ figcaption {
   }
   .contents:not([open]) summary {
     padding-bottom:0
-  }
-  .sidebar-project {
-    display:none
   }
   .contents nav {
     margin-top:8px

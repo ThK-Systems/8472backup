@@ -1,3 +1,23 @@
+### [20.12.2026]
+- Release `0.3.0`
+- Add Copy buttons to Quick Start commands and show both ways to unmount after the restore test.
+- Show the read-only mount command in the Quick Start restore test.
+- Set Borg Collective in the Contributions acknowledgement in the original Borg green and a slightly heavier weight.
+- Add a first-restore check to Quick Start and links to Releases and Source under Project status.
+- Spell out Ransomware Protection in the header navigation.
+- Add Installation before Quick Start in the hero and remove the duplicate Quick Start link from the top bar.
+- Show the Beta badge in the header and make Quick Start the primary hero link.
+- Link Documentation with the Read the Docs logo before GitHub, remove The Project menus, and place License after Project status.
+- Let Neva lift her wings on hover or tap and hold them up for 3.5 seconds, with support for reduced motion.
+- Slow down the caption fade-in beside the ransomware screen.
+- Fade in the ransomware prohibition symbol and its caption together once, with a static reduced-motion version.
+- Trim the visible white space and reduce the top margin of the support illustration.
+- Tighten the framing and spacing around the encryption diagram, especially above it.
+- Move the encryption diagram above the optional size-padding note.
+- Enlarge and raise the message next to the ransomware screen.
+- Widen the ransomware screen and add a short message beside it.
+- Add a compact ransomware screen with a translucent prohibition symbol above the protection explanation.
+
 ### [17.12.2026]
 - Release `0.2.3`
 - Add spacing before the recovery guide link.
