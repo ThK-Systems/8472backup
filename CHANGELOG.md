@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Link to package downloads in the README and show how to test mount and restore in the Quick Start.
+
 ### [1.0.0-beta.3]
 
 - Check the Ansible Vault for missing client state before changing backup sets or registering a client.

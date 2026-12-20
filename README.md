@@ -35,6 +35,12 @@ server, with runtime dependencies handled by the package manager. Install
 `8472backup-client` on the machines you want to back up and `8472backup-server`
 on the backup host.
 
+Download the packages for your distribution and architecture from
+[GitHub Releases](https://github.com/ThK-Systems/8472backup/releases).
+On Debian Forky you can also use the
+[ThK-Systems APT repository](https://8472backup.readthedocs.io/en/latest/installation.html#thk-systems-apt-repository).
+Use the same release for the client and server.
+
 The client packages include Bash and Zsh tab completion.
 
 On first installation, the Debian server package asks where to store backups
@@ -76,8 +82,32 @@ the client state.
 The client backs up all active backup sets on the selected server. In this
 example, it encrypts and transfers the data from `Documents`. Deduplication
 avoids uploading chunks already stored in the same key domain. The server
-then publishes the completed snapshot. See the [recovery guide](https://8472backup.readthedocs.io/en/latest/recovery.html)
-to browse or restore a file.
+then publishes the completed snapshot.
+
+### 3. Test a restore
+
+Install the [FUSE dependencies](https://8472backup.readthedocs.io/en/latest/recovery.html#mount-snapshots-read-only)
+and mount the snapshots at an existing mount point you can use.
+
+```bash
+8472backup mount /mnt/backup
+```
+
+Copy a file from the read-only mount to an empty directory and check that it
+opens. Unmount when finished.
+
+```bash
+umount /mnt/backup
+```
+
+From a new, empty directory, restore the newest snapshot of `Documents`.
+
+```bash
+8472backup restore --set Documents
+```
+
+See the [recovery guide](https://8472backup.readthedocs.io/en/latest/recovery.html)
+for more options.
 
 ## 🔗 Project resources
 

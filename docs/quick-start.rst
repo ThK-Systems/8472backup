@@ -35,7 +35,29 @@ prompted. The state contains information needed to recover files.
 
 The client backs up all active sets on the selected server. In this example,
 it encrypts and sends new data from ``Documents``. The server publishes the
-completed snapshot. Run ``8472backup list --set Documents`` to find it, then
-try browsing or restoring a file with :doc:`recovery`.
+completed snapshot. Run ``8472backup list --set Documents`` to find it.
+
+3. Test a restore
+-----------------
+
+Install the FUSE dependencies described in :doc:`recovery` and mount the
+snapshots at an existing mount point you can use.
+
+.. code-block:: console
+
+   $ 8472backup mount /mnt/backup
+
+Copy a file from the read-only mount to an empty directory and check that it
+opens. Unmount when finished.
+
+.. code-block:: console
+
+   $ umount /mnt/backup
+
+From a new, empty directory, restore the newest snapshot of ``Documents``.
+
+.. code-block:: console
+
+   $ 8472backup restore --set Documents
 
 For scripted initialization, see :ref:`client-init-ssh`.
