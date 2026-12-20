@@ -10,6 +10,7 @@ templates_path = ["_templates"]
 html_theme = "guzzle_sphinx_theme"
 html_theme_path = [str(files(html_theme))]
 html_logo = "../resources/8472backup-logo-1024x273.webp"
+html_favicon = "../web/content/assets/favicon.svg"
 html_sidebars = {
     "**": [
         "logo-text.html",
