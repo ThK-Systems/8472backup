@@ -186,9 +186,12 @@ The client management and save tasks archive the completed ``*.toml`` files in
 each original filename to the complete TOML text. Supply the Ansible Vault
 password to ``ansible-playbook`` with ``--ask-vault-pass``,
 ``--vault-password-file``, or ``--vault-id``. Each client Vault is replaced
-when its state changes. If a previously saved file is missing from the client,
-the task reports the missing filename and preserves the Vault. Save the Vault
-password, SSH access, and configuration templates as described in
+when its state changes. Before making changes on the client or backup server,
+``init``, ``set``, and ``remove_set`` check that every state file in the Vault
+exists on the client. Saving checks again under the Vault lock. If a file is
+missing, the task reports its name and preserves the Vault. Use
+:ref:`ansible-restore-state` to restore the missing files before retrying. Save
+the Vault password, SSH access, and configuration templates as described in
 :doc:`../disaster-recovery`.
 
 .. _ansible-restore-state:

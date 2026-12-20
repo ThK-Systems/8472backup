@@ -28,9 +28,9 @@ class ActionModule(ActionBase):
         if not servers:
             raise AnsibleActionFail("Supply at least one backup server")
 
-        path = vault_path(self, args["vault_file"])
-        config_dir = ActionBase._remote_expand_user(self, args["config_dir"])
         state = read_state(self, task_vars)
+        path = vault_path(self, args["vault_file"], state=state)
+        config_dir = ActionBase._remote_expand_user(self, args["config_dir"])
         for server in servers:
             registration = server_state(state, server)
             if not registration or registration.get("client", {}).get("repository_deleted"):

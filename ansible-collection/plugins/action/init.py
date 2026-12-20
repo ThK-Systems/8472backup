@@ -49,9 +49,10 @@ class ActionModule(ActionBase):
             if not isinstance(template, str) or not template:
                 raise AnsibleActionFail(f"Expected a template path for backup set {name!r}")
 
-        path = vault_path(self, args["vault_file"])
+        state = read_state(self, task_vars)
+        path = vault_path(self, args["vault_file"], state=state)
         config_dir = ActionBase._remote_expand_user(self, args["config_dir"])
-        registration = server_state(read_state(self, task_vars), server)
+        registration = server_state(state, server)
         if registration:
             client = registration.get("client", {})
             if client.get("client_id") != client_id or client.get("repository_deleted"):

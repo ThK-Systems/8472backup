@@ -98,7 +98,7 @@ def server_state(state: dict[str, str], server: str) -> dict[str, Any]:
     return matches[0] if matches else {}
 
 
-def read_vault(vault: VaultLib, path: Path) -> tuple[bytes, str, VaultSecret]:
+def read_vault(vault: VaultLib, path: Path, *, state: dict[str, str] | None = None) -> tuple[bytes, str, VaultSecret]:
     try:
         contents, vault_id, secret = vault.decrypt_and_get_vault_id(path.read_bytes())
         document = json.loads(contents)
@@ -106,10 +106,14 @@ def read_vault(vault: VaultLib, path: Path) -> tuple[bytes, str, VaultSecret]:
         raise AnsibleActionFail(f"Cannot read the state Vault at {path}: {type(error).__name__}") from None
     if not isinstance(document, dict) or document.keys() != {VAULT_VARIABLE} or not isinstance(document[VAULT_VARIABLE], dict):
         raise AnsibleActionFail(f"Expected a dedicated {VAULT_VARIABLE} file at {path}")
+    if state is not None:
+        missing = document[VAULT_VARIABLE].keys() - state.keys()
+        if missing:
+            raise AnsibleActionFail(f"Missing client state files: {', '.join(sorted(missing))}. Restore them with thksystems.p8472backup.restorestate before retrying.")
     return contents, vault_id, secret
 
 
-def vault_path(action: ActionBase, destination: str) -> Path:
+def vault_path(action: ActionBase, destination: str, *, state: dict[str, str] | None = None) -> Path:
     if not action._loader._vault.secrets:
         raise AnsibleActionFail("Supply an Ansible Vault password with --vault-password-file, --ask-vault-pass or --vault-id")
     path = Path(action._loader.path_dwim(destination))
@@ -118,7 +122,7 @@ def vault_path(action: ActionBase, destination: str) -> Path:
     except OSError as error:
         raise AnsibleActionFail(f"Cannot create the state Vault directory at {path.parent}: {error}") from None
     if path.exists():
-        read_vault(action._loader._vault, path)
+        read_vault(action._loader._vault, path, state=state)
     return path
 
 
@@ -134,12 +138,9 @@ def save_state(action: ActionBase, task_vars: dict[str, Any], path: Path) -> tup
                 raise AnsibleActionFail(f"No finalized client state files in {STATE_DIRECTORY}")
             contents = json.dumps({VAULT_VARIABLE: state}, indent=2, sort_keys=True).encode("utf-8") + b"\n"
             if path.exists():
-                previous, vault_id, secret = read_vault(vault, path)
+                previous, vault_id, secret = read_vault(vault, path, state=state)
                 if previous == contents:
                     return False, state
-                missing = json.loads(previous)[VAULT_VARIABLE].keys() - state.keys()
-                if missing:
-                    raise AnsibleActionFail(f"Missing client state files: {', '.join(sorted(missing))}. Restore them from the Vault before retrying.")
             else:
                 vault_id, secret = vault.secrets[0]
             encrypted = vault.encrypt(contents, secret=secret, vault_id=vault_id)

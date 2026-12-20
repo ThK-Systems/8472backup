@@ -111,6 +111,50 @@ def test_init_rejects_retired_set_before_writing_config(collection_client: Modul
     save_state.assert_not_called()
 
 
+@pytest.mark.parametrize("operation", ("init", "set", "remove_set"))
+def test_management_tasks_require_all_vault_state_files_before_writing(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "ansible-collection"))
+    plugin = import_module(f"plugins.action.{operation}")
+    client = import_module("plugins.module_utils.client")
+    server = "backup.example.net"
+    state = {f"{server}.toml": f'[server]\nfqdn = "{server}"\n[backup_sets.logs]\n'}
+    missing = "backup-dr.example.net.toml"
+    vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
+    path = tmp_path / "client.yml"
+    encrypted = vault.encrypt(json.dumps({"p8472backup_state": {**state, missing: "# recovery state\n"}}).encode())
+    path.write_bytes(encrypted)
+    operations: dict[str, dict[str, object]] = {
+        "init": {
+            "server": "backup-new.example.net",
+            "uuid": "00000000-0000-0000-0000-000000000001",
+            "config_template": "client.toml.j2",
+            "sets": {"logs": "logs.toml.j2"},
+        },
+        "set": {"name": "logs", "servers": [server], "template": "logs.toml.j2"},
+        "remove_set": {"name": "logs", "servers": [server]},
+    }
+    args = {"vault_file": str(path), "config_dir": "/etc/8472backup", **operations[operation]}
+    task = SimpleNamespace(args=args, async_val=0, check_mode=False)
+    action = plugin.ActionModule(task, SimpleNamespace(_shell=SimpleNamespace(tmpdir=str(tmp_path))), None, SimpleNamespace(_vault=vault, path_dwim=Path), None)
+    run_client = Mock()
+    remote = Mock(return_value={"changed": True})
+    render = Mock(return_value=True)
+    monkeypatch.setattr(plugin, "run_client", run_client)
+    monkeypatch.setattr(plugin, "read_state", lambda *_: state.copy())
+    monkeypatch.setattr(client, "read_state", lambda *_: state.copy())
+    if operation != "remove_set":
+        monkeypatch.setattr(plugin, "remote", remote)
+        monkeypatch.setattr(plugin, "render", render)
+
+    with pytest.raises(collection_client.AnsibleActionFail, match=r"Missing client state files: backup-dr\.example\.net\.toml") as error:
+        action.run()
+    remote.assert_not_called()
+    render.assert_not_called()
+    run_client.assert_not_called()
+    assert "thksystems.p8472backup.restorestate" in str(error.value)
+    assert path.read_bytes() == encrypted
+
+
 @pytest.fixture
 def remove_set(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "ansible-collection"))
