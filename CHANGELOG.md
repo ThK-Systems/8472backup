@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Preserve the Ansible recovery Vault when a previously saved client state file is missing.
+- Reject retired Ansible `init` backup sets before writing client configuration.
 - Ship `samples.exclude` with common Linux path exclusions in the client packages.
 - Add `backup --comment TEXT` to record a comment of up to 40 characters on each snapshot created by the command.
 - Show unquoted backup set names in `list-state` and align Unicode snapshot comments in `list` by terminal width.

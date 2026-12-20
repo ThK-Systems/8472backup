@@ -137,6 +137,9 @@ def save_state(action: ActionBase, task_vars: dict[str, Any], path: Path) -> tup
                 previous, vault_id, secret = read_vault(vault, path)
                 if previous == contents:
                     return False, state
+                missing = json.loads(previous)[VAULT_VARIABLE].keys() - state.keys()
+                if missing:
+                    raise AnsibleActionFail(f"Missing client state files: {', '.join(sorted(missing))}. Restore them from the Vault before retrying.")
             else:
                 vault_id, secret = vault.secrets[0]
             encrypted = vault.encrypt(contents, secret=secret, vault_id=vault_id)

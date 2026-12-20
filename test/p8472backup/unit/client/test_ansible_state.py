@@ -3,6 +3,7 @@ from importlib import import_module
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -50,6 +51,21 @@ def test_vault_keeps_recovery_copy_when_client_has_no_final_state(collection_cli
     assert path.read_bytes() == previous
 
 
+def test_vault_keeps_recovery_copy_when_one_server_state_is_missing(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
+    action = SimpleNamespace(_loader=SimpleNamespace(_vault=vault))
+    state = {"backup.example.net.toml": "# primary\n", "backup-dr.example.net.toml": "# off-site\n"}
+    monkeypatch.setattr(collection_client, "read_state", lambda *_: state.copy())
+    path = tmp_path / "client.yml"
+    collection_client.save_state(action, {}, path)
+    previous = path.read_bytes()
+
+    del state["backup-dr.example.net.toml"]
+    with pytest.raises(collection_client.AnsibleActionFail, match=r"Missing client state files: backup-dr\.example\.net\.toml"):
+        collection_client.save_state(action, {}, path)
+    assert path.read_bytes() == previous
+
+
 def test_vault_refuses_to_replace_other_variables(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
     action = SimpleNamespace(_loader=SimpleNamespace(_vault=vault))
@@ -61,6 +77,38 @@ def test_vault_refuses_to_replace_other_variables(collection_client: ModuleType,
     with pytest.raises(collection_client.AnsibleActionFail, match="dedicated p8472backup_state"):
         collection_client.save_state(action, {}, path)
     assert path.read_bytes() == previous
+
+
+def test_init_rejects_retired_set_before_writing_config(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[4] / "ansible-collection"))
+    plugin = import_module("plugins.action.init")
+    server = "backup.example.net"
+    client_id = "00000000-0000-0000-0000-000000000001"
+    state = {f"{server}.toml": f'[server]\nfqdn = "{server}"\n[client]\nclient_id = "{client_id}"\n[backup_sets.logs]\ndeleted = true\n'}
+    vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
+    args = {
+        "server": server,
+        "uuid": client_id,
+        "config_template": "client.toml.j2",
+        "sets": {"logs": "logs.toml.j2"},
+        "vault_file": str(tmp_path / "client.yml"),
+        "config_dir": "/etc/8472backup",
+    }
+    task = SimpleNamespace(args=args, async_val=0, check_mode=False)
+    action = plugin.ActionModule(task, SimpleNamespace(_shell=SimpleNamespace(tmpdir=str(tmp_path))), None, SimpleNamespace(_vault=vault, path_dwim=Path), None)
+    remote = Mock(return_value={"changed": True})
+    render = Mock(return_value=True)
+    save_state = Mock(return_value=(False, state))
+    monkeypatch.setattr(plugin, "read_state", lambda *_: state.copy())
+    monkeypatch.setattr(plugin, "remote", remote)
+    monkeypatch.setattr(plugin, "render", render)
+    monkeypatch.setattr(plugin, "save_state", save_state)
+
+    with pytest.raises(plugin.AnsibleActionFail, match=r"Backup set 'logs' was deleted on backup\.example\.net"):
+        action.run()
+    remote.assert_not_called()
+    render.assert_not_called()
+    save_state.assert_not_called()
 
 
 @pytest.fixture

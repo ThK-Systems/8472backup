@@ -56,8 +56,12 @@ class ActionModule(ActionBase):
             client = registration.get("client", {})
             if client.get("client_id") != client_id or client.get("repository_deleted"):
                 raise AnsibleActionFail(f"Client state for {server} has a different UUID or a deleted repository")
-            if sets.keys() - registration.get("backup_sets", {}).keys():
+            registered_sets = registration.get("backup_sets", {})
+            if sets.keys() - registered_sets.keys():
                 raise AnsibleActionFail(f"The client is already registered on {server}. Use thksystems.p8472backup.set to add sets.")
+            for name in sets:
+                if registered_sets[name].get("deleted"):
+                    raise AnsibleActionFail(f"Backup set {name!r} was deleted on {server}. Choose a different name.")
 
         directory = remote(self, task_vars, "file", path=config_dir, state="directory", mode="0700")
         changed = render(self, task_vars, args["config_template"], f"{config_dir}/client.toml") or bool(directory["changed"])

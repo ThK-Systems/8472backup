@@ -62,6 +62,7 @@ Register a client
 the same client UUID in the server's forced connector command. Loop over
 servers to register the client on each one. On subsequent runs with the same
 UUID and initial sets the task updates the templates and refreshes the Vault.
+The task rejects a retired set on the selected server before writing configuration.
 
 .. list-table::
    :header-rows: 1
@@ -185,10 +186,12 @@ Each task saves the completed ``*.toml`` files in
 each original filename to the complete TOML text. Supply the Ansible Vault
 password to ``ansible-playbook`` with ``--ask-vault-pass``,
 ``--vault-password-file``, or ``--vault-id``. Each client Vault is replaced
-when its state changes. Save the Vault password, SSH access, and configuration
-templates as described in :doc:`../disaster-recovery`. During recovery, load the
-encrypted file with ``ansible.builtin.include_vars`` and restore the TOML
-files under their original names.
+when its state changes. If a previously saved file is missing from the client,
+the task reports the missing filename and preserves the Vault. Save the Vault
+password, SSH access, and configuration templates as described in
+:doc:`../disaster-recovery`. During recovery, load the encrypted file with
+``ansible.builtin.include_vars`` and restore the TOML files under their original
+names.
 
 Playbook with SSH setup
 -----------------------
