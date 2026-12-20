@@ -13,6 +13,7 @@ from itertools import islice
 from json import dumps, loads
 from pathlib import Path
 from stat import S_IFBLK, S_IFCHR, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, S_IMODE, S_ISREG
+from time import monotonic
 from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
@@ -49,6 +50,7 @@ from p8472backup.protocol.protected_key import ProtectedKey
 
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
+_BACKUP_BATCH_FLUSH_SECONDS = 15
 _ENTRY_TYPES = {mode: name for name, mode in ENTRY_MODES.items()}
 
 
@@ -455,8 +457,10 @@ class BackupOperations:
                 else:
                     break
 
+            last_transfer = monotonic()
+
             async def upload_pending() -> None:
-                nonlocal buffered
+                nonlocal buffered, last_transfer
                 # All announcement replies precede the replies to the upload frames.
                 requests = [await _read_missing_ids(connection, frame, group) for frame, group in pending]
                 for (_, group), missing in zip(pending, requests, strict=True):
@@ -466,13 +470,15 @@ class BackupOperations:
                         blocks.extend(seal((object_type, object_id), content))
                     if blocks:
                         await connection.request(Action.BACKUP, 0, payload=tuple(blocks), sub_action=BackupSubAction.UPLOAD_OBJECTS, timeout=60)
+                        last_transfer = monotonic()
                 pending.clear()
                 buffered = batch_size
 
             async def announce_batch() -> None:
-                nonlocal batch, batch_size
+                nonlocal batch, batch_size, last_transfer
                 if batch:
                     request = await connection.send_request(Action.BACKUP, payload=b"".join(batch), sub_action=BackupSubAction.ANNOUNCE_OBJECTS)
+                    last_transfer = monotonic()
                     pending.append((request, batch))
                     batch, batch_size = {}, 0
                     if len(pending) == window:
@@ -488,6 +494,10 @@ class BackupOperations:
                         if len(receipt) != BACKUP_FINISH_REPLY_BYTES:
                             raise ValueError("Invalid backup completion response length")
                         return UUID(bytes=receipt[:UUID_BYTES]), PruneStatus(receipt[UUID_BYTES])
+                    # Identical chunks can leave the batch unchanged while the server waits for a frame.
+                    if (batch or pending) and monotonic() - last_transfer >= _BACKUP_BATCH_FLUSH_SECONDS:
+                        await announce_batch()
+                        await upload_pending()
                     if object_id in batch:
                         continue
                     if pad:

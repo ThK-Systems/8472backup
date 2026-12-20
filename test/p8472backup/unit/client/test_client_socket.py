@@ -422,6 +422,58 @@ def test_upload_pipelines_announcements_and_handles_one_large_record(tmp_path: P
     assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
 
 
+def test_upload_flushes_repeated_chunks_during_a_long_scan(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(client_id, {set_id: key_id})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    chunk_times = (0, 14, 15, 29, 30, 44, 45, 59, 60, 74)
+    (tmp_path / "source").write_bytes(bytes(64 * len(chunk_times)))
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    now = 0
+    reading_chunks = False
+    exchanges: list[tuple[int, int]] = []
+    send_request = ClientConnection.send_request
+
+    def repeated_chunks(source: BinaryIO, *, buffer: bytearray) -> Iterator[bytes]:
+        nonlocal now, reading_chunks
+        reading_chunks = True
+        for now in chunk_times:
+            yield source.read(64)
+        reading_chunks = False
+
+    async def track_send(self: ClientConnection, action: Action, *, payload: bytes | tuple[bytes, ...] = b"", sub_action: int = 0) -> FrameHeader:
+        if reading_chunks:
+            exchanges.append((now, sub_action))
+        return await send_request(self, action, payload=payload, sub_action=sub_action)
+
+    monkeypatch.setattr(backup_client, "monotonic", lambda: now)
+    monkeypatch.setattr(ClientConnection, "send_request", track_send)
+
+    async def check() -> tuple[UUID, PruneStatus]:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            return await BackupOperations.upload_backup(set_file, set_id, bytes(32), client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command)
+
+    with patch("p8472backup.client.chunker.iter_chunks", repeated_chunks):
+        committed, prune_status = asyncio.run(check())
+    assert exchanges == [
+        (15, BackupSubAction.ANNOUNCE_OBJECTS),
+        (15, BackupSubAction.UPLOAD_OBJECTS),
+        (30, BackupSubAction.ANNOUNCE_OBJECTS),
+        (45, BackupSubAction.ANNOUNCE_OBJECTS),
+        (60, BackupSubAction.ANNOUNCE_OBJECTS),
+    ]
+    assert prune_status == PruneStatus.OK
+    assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, client_id).snapshots} == {committed}
+
+
 @pytest.fixture
 def version_environment(tmp_path: Path, init_environment: dict[str, str]) -> dict[str, str]:
     state_root = Path(init_environment["TEST_STATE_ROOT"])
