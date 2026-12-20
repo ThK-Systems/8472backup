@@ -1,0 +1,10 @@
+/dev
+/proc
+/sys
+/run/*
+/var/run
+/var/cache
+/var/log
+/var/tmp
+/mnt
+/tmp

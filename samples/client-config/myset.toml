@@ -4,7 +4,7 @@ one_file_system = true # overrides client.toml
 
 [exclusions] # overrides client.toml
 exclusions = ["**/*.tmp", "**/.cache/"]
-exclusions_files = ["myset.ignore"]
+exclusions_files = ["samples.exclude"]
 exclude_if_present = [".nobackup", ".skip-myset"]
 
 [retention] # overrides client.toml

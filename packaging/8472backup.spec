@@ -125,7 +125,8 @@ for command in 8472backupd 8472backup-admin 8472backup-connector; do
 done
 install -D -m 0644 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
 install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8472backupd.service
-install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 samples/client-config/*.toml
+install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
+    samples/client-config/*.toml samples/client-config/samples.exclude
 install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
     samples/server-config/server-config.toml samples/systemd/8472backupd.service.d/10-strict.conf
 install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1

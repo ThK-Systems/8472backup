@@ -1,2 +1,3 @@
 samples/client-config/client.toml
 samples/client-config/myset.toml
+samples/client-config/samples.exclude

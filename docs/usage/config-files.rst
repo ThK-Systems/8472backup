@@ -207,6 +207,30 @@ with ``-`` and a space exclude matches. The first matching rule wins. The
 client checks inline rules before reading rule files in order, skipping blank
 lines and lines beginning with ``#``.
 
+The client packages include ``samples.exclude``
+alongside the example TOML files. It contains common exclusions for backups
+of the root filesystem.
+
+.. code-block:: text
+
+   /dev
+   /proc
+   /sys
+   /run/*
+   /var/run
+   /var/cache
+   /var/log
+   /var/tmp
+   /mnt
+   /tmp
+
+Copy the file next to the backup-set TOML and reference it under ``[exclusions]``.
+
+.. code-block:: toml
+
+   [exclusions]
+   exclusions_files = ["samples.exclude"]
+
 [cleanup]
 ~~~~~~~~~
 
