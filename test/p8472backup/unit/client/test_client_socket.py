@@ -3054,15 +3054,60 @@ def test_remove_set_marks_only_existing_client_entry(tmp_path: Path, version_env
             RepositoryService().maintain_repository(storage, client_id, protection_duration=timedelta(days=7), compact_threshold_percent=25)
             assert str(set_id) not in json.loads(metadata.read_bytes())["backup_sets"]
             state_after_removal = state_path.read_bytes()
-            assert await _run_client(version_environment, "remove-set", name) == (1, b"", b"ERROR Remove-set failed: Backup set not found on the server\n")
+            repeated = await _run_client(version_environment, "remove-set", name)
             assert state_path.read_bytes() == state_after_removal
             if known_locally:
+                assert repeated == (0, b"", f"INFO Backup set {name!r} marked for deletion.\n".encode())
                 assert await _run_client(version_environment, "add-set", name) == (1, b"", deleted_error)
             else:
+                assert repeated == (1, b"", b"ERROR Remove-set failed: Backup set not found on the server\n")
                 assert await _run_client(version_environment, "add-set", name) == (0, b"", f"INFO Registered backup set {name!r}.\n".encode())
                 saved = tomllib.loads(state_path.read_text(encoding="utf-8"))
                 assert saved["backup_sets"][name]["id"] != str(set_id)
                 assert saved["key_domains"] == state["key_domains"]
+
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        instant = datetime(2026, 1, 1, tzinfo=UTC)
+        clock.now.return_value = instant
+        clock.bounds.return_value = instant, instant
+        asyncio.run(check())
+
+
+@pytest.mark.parametrize("reuse_name", (False, True), ids=("removed", "name-reused"))
+def test_remove_set_retries_the_original_uuid_after_a_lost_reply(tmp_path: Path, version_environment: dict[str, str], reuse_name: bool) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    original = state_path.read_bytes()
+    state = client_state._read_state(state_path)
+    set_id = state.backup_sets["first"]
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(state.client_id, {set_id: state.default_key_id}, backup_set_names={set_id: "first"})
+    replacement_id = uuid4()
+    reply = unix_socket._reply
+
+    async def drop_confirmation(writer: asyncio.StreamWriter, request: FrameHeader, sub_action: int, payload: bytes) -> None:
+        if request.action == Action.REMOVE_SET:
+            assert (sub_action, payload) == (header.NO_SUB_ACTION, set_id.bytes)
+            return
+        await reply(writer, request, sub_action, payload)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with patch.object(unix_socket, "_reply", drop_confirmation):
+                status, _, _ = await _run_client(version_environment, "remove-set", "first")
+            assert status == 1
+            assert state_path.read_bytes() == original
+            assert RepositoryService.find_by_client_id(tmp_path, state.client_id).backup_sets[set_id].deleted
+
+            assert RepositoryService().maintain_repository(tmp_path, state.client_id, protection_duration=timedelta(days=7), compact_threshold_percent=25)
+            assert set_id not in RepositoryService.find_by_client_id(tmp_path, state.client_id).backup_sets
+            if reuse_name:
+                facade.add_backup_set(state.client_id, replacement_id, state.default_key_id, name="first")
+
+            result = await _run_client(version_environment, "remove-set", "first")
+            if reuse_name:
+                assert not RepositoryService.find_by_client_id(tmp_path, state.client_id).backup_sets[replacement_id].deleted
+            assert result == (0, b"", b"INFO Backup set 'first' marked for deletion.\n")
+            assert client_state._read_state(state_path) == replace(state, deleted_backup_sets=frozenset({"first"}))
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         instant = datetime(2026, 1, 1, tzinfo=UTC)

@@ -209,7 +209,9 @@ remove-set
 ^^^^^^^^^^
 
 Retire a backup set on the server. Its protected snapshots remain subject to
-their existing protection deadlines.
+their existing protection deadlines. The client uses the locally saved set
+UUID when available. You can repeat the command after a lost reply, even after
+server maintenance finishes removing that set.
 
 .. code-block:: text
 

@@ -235,18 +235,19 @@ class RepositoryOperations:
     def remove_set(self, name: str, *, server: str | None) -> None:
         """Retire a server-side set and mark its matching local entry as deleted."""
         with locked_client_state(server) as (state_path, state, directory_fd):
-            command = ClientConnection.ssh_command_for_state(state)
-            removed_id = asyncio.run(self._exchange_set(Action.REMOVE_SET, {"name": name}, command))
             local_id = state.backup_sets.get(name)
+            request: dict[str, object] = {"name": name} if local_id is None else {"set_id": str(local_id)}
+            command = ClientConnection.ssh_command_for_state(state)
+            removed_id = asyncio.run(self._exchange_set(Action.REMOVE_SET, request, command))
             if local_id is None:
                 Log.warning("Backup set %r was marked as deleted on the server. It is missing from the local client state.", name)
-            elif local_id != removed_id:
-                Log.warning("Backup set %r was marked as deleted on the server. Its UUID differs from the local client state.", name)
-            else:
-                if name not in state.deleted_backup_sets:
-                    updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
-                    write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
-                Log.info("Backup set %r marked for deletion.", name)
+                return
+            if local_id != removed_id:
+                raise InconsistentStateError("The server returned an unexpected backup set ID")
+            if name not in state.deleted_backup_sets:
+                updated_state = replace(state, deleted_backup_sets=state.deleted_backup_sets | {name})
+                write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
+            Log.info("Backup set %r marked for deletion.", name)
 
     def remove_repo(self, *, server: str | None) -> None:
         """Retire the repository and record the server's confirmation locally."""

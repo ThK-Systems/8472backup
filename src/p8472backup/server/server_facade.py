@@ -72,14 +72,16 @@ class ServerFacade:
             return service.add_backup_set(repository, backup_set_id, key_id, lock, name=name, resume=resume, protected_key=protected_key)
 
     def remove_backup_set(self, client_id: UUID, backup_set_id: UUID | str) -> UUID:
-        """Retire a registered set by UUID or exact name."""
+        """Retire a set by UUID or name, confirming a UUID that is already absent."""
         service = RepositoryService()
         set_id = backup_set_id if isinstance(backup_set_id, UUID) else None
         with service.locked_repository(self._storage_root, client_id, operation="remove_backup_set", backup_set_id=set_id) as (repository, lock):
-            if isinstance(backup_set_id, str):
-                backup_set = repository.get_backup_set_by_name(backup_set_id)
+            if isinstance(backup_set_id, UUID):
+                backup_set = repository.backup_sets.get(backup_set_id)
+                if backup_set is None:
+                    return backup_set_id
             else:
-                backup_set = repository.get_backup_set(backup_set_id)
+                backup_set = repository.get_backup_set_by_name(backup_set_id)
             service.remove_backup_set(repository, backup_set, lock, protection_duration=self._protection_duration)
             return backup_set.backup_set_id
 

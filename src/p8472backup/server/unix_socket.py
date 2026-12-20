@@ -903,17 +903,20 @@ def _remove_set(facade: ServerFacade, payload: bytes, authenticated_id: UUID) ->
 
     try:
         request: object = json.loads(payload.decode("utf-8"))
-        if not is_json_object(request) or set(request) != {"name"}:
+        if not is_json_object(request) or len(request) != 1:
             raise ValueError("Invalid remove-set request fields")
-        name = request["name"]
-        if not isinstance(name, str) or not name.strip() or not name.isprintable():
-            raise ValueError("Invalid backup set name")
+        if isinstance(raw_id := request.get("set_id"), str):
+            selector: UUID | str = UUID(raw_id)
+        elif isinstance(name := request.get("name"), str) and name.strip() and name.isprintable():
+            selector = name
+        else:
+            raise ValueError("Invalid remove-set request fields")
     except (ValueError, RecursionError) as error:
         Log.warning("Remove-set request rejected reason=%s detail=%.256r", type(error).__name__, str(error))
         return header.ERROR_SUB_ACTION, b"Invalid remove-set request"
 
     try:
-        set_id = facade.remove_backup_set(authenticated_id, name)
+        set_id = facade.remove_backup_set(authenticated_id, selector)
     except FileNotFoundError:
         return header.ERROR_SUB_ACTION, b"Backup set not found on the server"
     except FileExistsError:
