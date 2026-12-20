@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+### [1.0.0-beta.3]
+
 - Check the Ansible Vault for missing client state before changing backup sets or registering a client.
 - Use the saved backup set UUID for `remove-set` so retries succeed after the server finishes removing the set.
 - Account for server upload buffers in the shared memory budget and use temporary files when memory is unavailable.
