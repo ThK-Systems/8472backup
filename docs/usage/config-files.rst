@@ -87,8 +87,9 @@ See the `client.toml example on GitHub
    The default is ``2``.
 
 ``retry_timeout``
-   Delay before retrying backup admission after the server asks it to wait. A
-   positive integer followed by ``s``, ``m``, ``h``, or ``d`` as a string.
+   Delay before retrying protected-key retrieval or backup startup after the
+   server asks the backup client to wait. A positive integer followed by
+   ``s``, ``m``, ``h``, or ``d`` as a string.
    The default is ``"1m"``.
 
 [exclusions]

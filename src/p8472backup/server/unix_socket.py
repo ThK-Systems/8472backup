@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object
-from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError, ServerBusyError
+from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError, RepositoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
@@ -354,6 +354,9 @@ async def _handle_connection(
                         set_id = UUID(bytes=await reader.readexactly(header.UUID_BYTES))
                     try:
                         protected_key = await asyncio.to_thread(facade.get_protected_key, authenticated_id, set_id)
+                    except RepositoryBusyError, ServerBusyError:
+                        response_sub_action = header.WAIT_SUB_ACTION
+                        payload = b""
                     except (FileNotFoundError, ValueError, InconsistentStateError) as error:
                         payload = str(error).encode("utf-8")
                     except OSError, MemoryLimitError:
@@ -739,7 +742,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         Log.warning("Backup connection interrupted request_id=%d reason=%s", current.request_id, error)
     except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
         with suppress(ConnectionError):
-            if isinstance(error, ServerBusyError) and not admitted:
+            if isinstance(error, (RepositoryBusyError, ServerBusyError)) and not admitted:
                 started = None
                 if metrics is not None:
                     metrics.backup_waits.inc()

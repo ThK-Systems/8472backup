@@ -3,14 +3,14 @@
 import os
 import shutil
 from collections.abc import Collection, Generator, Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import NoReturn
 from uuid import UUID
 
-from p8472backup.common.error import InconsistentStateError, MemoryLimitError, ServerBusyError
+from p8472backup.common.error import InconsistentStateError, MemoryLimitError, RepositoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import trusted_time
@@ -71,20 +71,26 @@ class RepositoryService:
         backup_set_id: UUID | None = None,
         snapshot_id: UUID | None = None,
         kind: OperationKind = "repository",
+        retry_lock_contention: bool = False,
     ) -> Generator[tuple[Repository, RepositoryLock]]:
         """Admit the operation, load verified metadata, and hold the repository lock."""
         path = storage_root / str(client_id)
         try:
-            with observe_operation("check_snapshot" if operation == "check" and snapshot_id is not None else operation), reserve_operation(kind):
+            with observe_operation("check_snapshot" if operation == "check" and snapshot_id is not None else operation), reserve_operation(kind), ExitStack() as locks:
                 if path.is_symlink():
                     raise InconsistentStateError("Unexpected repository path")
                 try:
                     lock = RepositoryLock(path)
                 except FileNotFoundError as error:
                     raise FileNotFoundError(f"Backup repository not found for client {client_id}") from error
-                with lock:
-                    repository = self._read_metadata(path, lock, client_id=client_id)
-                    yield repository, lock
+                try:
+                    locks.enter_context(lock)
+                except BlockingIOError as error:
+                    if retry_lock_contention:
+                        raise RepositoryBusyError("Backup repository is busy; retry later") from error
+                    raise
+                repository = self._read_metadata(path, lock, client_id=client_id)
+                yield repository, lock
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
             if operation is not None:
                 scope = f"client_id={client_id}"

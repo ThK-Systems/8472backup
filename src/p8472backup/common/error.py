@@ -9,6 +9,10 @@ class BackupCleanupRequiredError(InconsistentStateError):
     """Indicate that an interrupted run blocks a new backup."""
 
 
+class RepositoryBusyError(BlockingIOError):
+    """Indicate contention while acquiring a repository lock."""
+
+
 class ServerBusyError(BlockingIOError):
     """Indicate that the server cannot admit another operation yet."""
 

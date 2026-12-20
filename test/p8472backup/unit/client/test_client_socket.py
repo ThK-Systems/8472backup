@@ -616,6 +616,57 @@ def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_envi
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("blocked_action", (Action.GET_PROTECTED_KEY, Action.BACKUP), ids=("protected-key", "backup-start"))
+def test_backup_retries_when_the_repository_lock_is_held(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, blocked_action: Action) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    (directory / "client.toml").write_text('[backup]\nretry_timeout = "1s"\n', encoding="utf-8")
+    (directory / "first.toml").write_text('[common]\npaths = ["source"]\n[scripts]\nbefore-backup = ["hook"]\n', encoding="utf-8")
+    (directory / "source").write_bytes(b"backup data")
+    hook = directory / "hook"
+    hook.write_text("#!/bin/sh\necho before >> hook-calls\n", encoding="utf-8")
+    hook.chmod(0o700)
+    blocked_sub_action = header.NO_SUB_ACTION if blocked_action == Action.GET_PROTECTED_KEY else BackupSubAction.START
+    replies: list[tuple[int, bytes]] = []
+    reply = unix_socket._reply
+
+    async def check() -> UUID:
+        with ExitStack() as contention:
+            if blocked_action == Action.GET_PROTECTED_KEY:
+                contention.enter_context(RepositoryLock(repository.path))
+
+            async def observe_reply(writer: asyncio.StreamWriter, request: FrameHeader, sub_action: int, payload: bytes) -> None:
+                if blocked_action == Action.BACKUP and request.action == Action.GET_PROTECTED_KEY and sub_action == header.NO_SUB_ACTION:
+                    contention.enter_context(RepositoryLock(repository.path))
+                if (request.action, request.sub_action) == (blocked_action, blocked_sub_action):
+                    if not replies:
+                        assert not tuple((repository.snapshots_root / str(set_id)).iterdir())
+                        contention.close()
+                    replies.append((sub_action, payload))
+                await reply(writer, request, sub_action, payload)
+
+            monkeypatch.setattr(unix_socket, "_reply", observe_reply)
+            async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+                return _assert_committed_snapshot(await _run_client(version_environment, "backup", "first"), "first")
+
+    committed = asyncio.run(check())
+    assert len(replies) == 2
+    assert replies[0] == (BackupSubAction.WAIT, b"")
+    assert replies[1][0] == blocked_sub_action
+    assert (directory / "hook-calls").read_text(encoding="utf-8") == "before\n"
+    assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots} == {committed}
+
+
 def test_backup_rejects_a_long_comment_before_reading_state(init_environment: dict[str, str]) -> None:
     assert asyncio.run(_run_client(init_environment | {"PATH": ""}, "backup", "--comment", "写" * 41)) == (
         1,

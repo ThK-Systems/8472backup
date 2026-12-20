@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
+from errno import EAGAIN
 from pathlib import Path
 from secrets import randbits
 from typing import Self
@@ -13,7 +14,7 @@ from p8472backup.client.ssh import registered_ssh_command
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import BackupCleanupRequiredError, ServerBusyError
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import BACKUP_CLEANUP_REQUIRED, ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, Action, BackupSubAction, FrameHeader, InitSubAction
+from p8472backup.protocol.header import BACKUP_CLEANUP_REQUIRED, ERROR_SUB_ACTION, MAX_ERROR_BYTES, NO_SUB_ACTION, PROTOCOL_VERSION, WAIT_SUB_ACTION, Action, BackupSubAction, FrameHeader, InitSubAction
 
 
 _WRITE_BLOCK_SIZE = 64 * 1024
@@ -94,7 +95,7 @@ class ClientConnection:
             try:
                 response = await FrameHeader.read_from(self._reader)
                 failed_request = response.sub_action == ERROR_SUB_ACTION
-                waiting = action == Action.BACKUP and request.sub_action == BackupSubAction.START and response.sub_action == BackupSubAction.WAIT
+                waiting = response.sub_action == WAIT_SUB_ACTION and (action, request.sub_action) in ((Action.BACKUP, BackupSubAction.START), (Action.GET_PROTECTED_KEY, NO_SUB_ACTION))
                 response_limit = MAX_ERROR_BYTES if failed_request else max_response
                 expected = replace(request, sub_action=response.sub_action if failed_request or waiting else request.sub_action, payload_length=response.payload_length)
                 if response != expected or response.payload_length > response_limit or (waiting and response.payload_length) or (action == Action.VERSION and response.payload_length == 0):
@@ -107,7 +108,7 @@ class ClientConnection:
             if final:
                 await self.finish(action)
             if waiting:
-                raise ServerBusyError("Server operation capacity is currently unavailable")
+                raise ServerBusyError(EAGAIN, "Backup server is busy; retry later")
             if failed_request or (action == Action.INIT and request.sub_action == InitSubAction.REGISTER and result):
                 error = result.decode("utf-8")
                 if not error.isprintable():

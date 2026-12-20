@@ -330,11 +330,18 @@ class BackupOperations:
         client_config = read_client_config(directory / "client.toml")
         settings = load_backup_set(set_file, server=state.fqdn, server_ip=state.ip, client_config=client_config)
         window = backup_batch_window(directory, client_config=client_config)
+        retry_seconds = backup_retry_seconds(client_config)
         scripts = cast("dict[str, list[str]]", settings.get("scripts", {}))
         snapshot_id = None
         try:
             await _run_scripts(directory, "before-backup", scripts.get("before-backup", []))
-            encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
+            while True:
+                try:
+                    encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
+                except ServerBusyError:
+                    await asyncio.sleep(retry_seconds)
+                else:
+                    break
             snapshot_id = await BackupOperations.upload_backup(
                 set_file,
                 set_id,

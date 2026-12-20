@@ -10,6 +10,7 @@ from typing import Self
 PROTOCOL_VERSION = 2
 NO_SUB_ACTION = 0
 ERROR_SUB_ACTION = 3
+WAIT_SUB_ACTION = 6
 MAX_VERSION_BYTES = 256
 MAX_INIT_BYTES = 64 * 1024
 MAX_PUBLIC_KEY_BYTES = 8192
@@ -70,7 +71,7 @@ class BackupSubAction(IntEnum):
     ANNOUNCE_OBJECTS = 2
     UPLOAD_OBJECTS = 4
     FINISH = 5
-    WAIT = 6
+    WAIT = WAIT_SUB_ACTION
 
 
 class RecoverSubAction(IntEnum):
