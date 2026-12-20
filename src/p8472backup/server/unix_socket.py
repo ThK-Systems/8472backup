@@ -26,6 +26,7 @@ from p8472backup.common.log import Log
 from p8472backup.protocol import header
 from p8472backup.protocol.backup import MAX_ANNOUNCEMENT_BYTES, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.protected_key import ProtectedKey
+from p8472backup.server.memory import MemoryReservation
 from p8472backup.server.metrics import current_metrics
 
 
@@ -706,9 +707,10 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                                 reused_objects += snapshot.announced_object_count - announced - len(missing)
                             reply(current, b"".join(missing))
                         case header.BackupSubAction.UPLOAD_OBJECTS:
-                            for obj, body in _receive_objects(current, snapshot, read):
-                                received_objects = True
-                                yield obj, body
+                            with closing(_receive_objects(current, snapshot, read)) as uploaded_records:
+                                for obj, body in uploaded_records:
+                                    received_objects = True
+                                    yield obj, body
                             if metrics is not None:
                                 received_bytes += current.payload_length
                             reply(current)
@@ -763,7 +765,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
 
 def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read: Callable[[int], bytes]) -> Generator[tuple[Object, BinaryIO]]:
-    """Read complete records from a bounded frame and spool large bodies to disk."""
+    """Read complete records, buffering bodies in memory when the budget allows."""
     remaining = request.payload_length
     minimum = HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD
     if not minimum <= remaining <= HEADER_SIZE + MAX_OBJECT_BODY_SIZE:
@@ -781,15 +783,26 @@ def _receive_objects(request: header.FrameHeader, snapshot: SnapshotWriter, read
             raise ValueError("Snapshot root must be the final backup frame")
         if not final and not snapshot.requires_object(obj.object_id):
             raise ValueError("Backup object was not requested")
-        body = BytesIO() if obj.length <= MAX_UPLOAD_BATCH_BYTES else TemporaryFile()
-        with body:
-            length = obj.length
-            while length:
-                block = read(min(length, _OBJECT_IO_BLOCK_SIZE))
-                body.write(block)
-                length -= len(block)
-            body.seek(0)
-            yield obj, body
+        reservation = MemoryReservation()
+        use_memory = obj.length <= MAX_UPLOAD_BATCH_BYTES
+        try:
+            if use_memory:
+                try:
+                    # BytesIO can overallocate by one eighth when growing incrementally.
+                    reservation.resize(obj.length + obj.length // 8 + 256)
+                except MemoryBusyError, MemoryLimitError:
+                    use_memory = False
+            body = BytesIO() if use_memory else TemporaryFile()
+            with body:
+                length = obj.length
+                while length:
+                    block = read(min(length, _OBJECT_IO_BLOCK_SIZE))
+                    body.write(block)
+                    length -= len(block)
+                body.seek(0)
+                yield obj, body
+        finally:
+            reservation.close()
         remaining -= obj.length
 
 

@@ -1,23 +1,28 @@
 from array import array
 from collections.abc import Iterator
+from contextlib import closing
 from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from struct import Struct
+from sys import getsizeof
+from tempfile import TemporaryFile
 from typing import BinaryIO
 from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 
-from p8472backup.archive.objects import TYPE_DATA, TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import HEADER_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import MemoryBusyError, MemoryLimitError
-from p8472backup.server import memory, trusted_time
+from p8472backup.protocol import header
+from p8472backup.server import memory, trusted_time, unix_socket
 from p8472backup.server.admission import reserve_operation
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_service import MountCatalogueCache
+from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 
@@ -133,6 +138,73 @@ def test_index_bucket_cache_accounts_for_its_copy(tmp_path: Path, monkeypatch: p
 
     with memory.operation_memory(reserve_io=False):
         memory.MemoryReservation().resize(budget)
+
+
+@pytest.mark.parametrize(
+    ("budget_mib", "occupied_mib", "in_memory"),
+    ((2, 0, True), (2, 1, False), (1, 0, False)),
+    ids=("available", "reserved-by-another-operation", "too-small-for-one-operation"),
+)
+def test_upload_buffer_respects_the_server_memory_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget_mib: int, occupied_mib: int, in_memory: bool) -> None:
+    payload = b"x" * (64 * 1024 + 512)
+    obj = Object(TYPE_DATA, b"d" * 32, len(payload))
+    source = BytesIO(obj.to_header() + payload)
+    request = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.BACKUP, header.BackupSubAction.UPLOAD_OBJECTS, 0, HEADER_SIZE + obj.length)
+    writer = Mock(spec=SnapshotWriter)
+    writer.requires_object.return_value = True
+    allocations: list[int] = []
+
+    def allocate_buffer() -> BytesIO:
+        allocations.append(memory.reserved_workspace_bytes())
+        return BytesIO()
+
+    temporary_file = Mock(side_effect=lambda: TemporaryFile(dir=tmp_path))
+    monkeypatch.setattr(unix_socket, "BytesIO", allocate_buffer)
+    monkeypatch.setattr(unix_socket, "TemporaryFile", temporary_file)
+    monkeypatch.setattr(memory, "DEFAULT_MEMORY_BUDGET", budget_mib * 1024**2)
+
+    with memory.operation_memory(reserve_io=False):
+        memory.MemoryReservation().resize(occupied_mib * 1024**2)
+        with memory.operation_memory():
+            baseline = memory.reserved_workspace_bytes()
+            with closing(unix_socket._receive_objects(request, writer, source.read)) as records:
+                record, body = next(records)
+                assert record == obj
+                reserved = memory.reserved_workspace_bytes()
+                if in_memory:
+                    assert isinstance(body, BytesIO)
+                    assert allocations == [reserved]
+                    assert reserved - baseline >= getsizeof(body)
+                    temporary_file.assert_not_called()
+                else:
+                    assert allocations == []
+                    assert reserved == baseline
+                    temporary_file.assert_called_once()
+                assert body.read() == payload
+            assert body.closed
+            assert memory.reserved_workspace_bytes() == baseline
+
+
+def test_upload_buffer_releases_its_reservation_after_a_read_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    obj = Object(TYPE_SNAPSHOT, b"r" * 32, 64 * 1024)
+    request = header.FrameHeader(header.PROTOCOL_VERSION, header.Action.BACKUP, header.BackupSubAction.FINISH, 0, HEADER_SIZE + obj.length)
+    writer = Mock(spec=SnapshotWriter)
+    buffer = BytesIO()
+    monkeypatch.setattr(unix_socket, "BytesIO", lambda: buffer)
+
+    with memory.operation_memory():
+        baseline = memory.reserved_workspace_bytes()
+
+        def read(length: int) -> bytes:
+            if length == HEADER_SIZE:
+                return obj.to_header()
+            assert memory.reserved_workspace_bytes() >= baseline + obj.length
+            raise ConnectionError("Upload interrupted")
+
+        with pytest.raises(ConnectionError, match="Upload interrupted"):
+            next(unix_socket._receive_objects(request, writer, read))
+        assert buffer.closed
+        assert memory.reserved_workspace_bytes() == baseline
 
 
 def test_catalogue_limit_stops_backup_before_commit_and_releases_its_resources(facade: ServerFacade, monkeypatch: pytest.MonkeyPatch) -> None:

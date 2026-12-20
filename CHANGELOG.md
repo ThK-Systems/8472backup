@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Account for server upload buffers in the shared memory budget and use temporary files when memory is unavailable.
 - Flush backup batches during long runs of identical chunks to prevent an idle connection timeout.
 - Report pruning failures and deferrals separately from the committed backup snapshot. Update the client and server together for protocol version 3.
 - Retry backup key retrieval and startup when the repository is busy.
