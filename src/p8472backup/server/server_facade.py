@@ -243,15 +243,26 @@ class ServerFacade:
                 )
             return "\n".join(lines)
 
-    def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None) -> SnapshotListing:
+    def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None, allow_unavailable_metadata: bool = False) -> SnapshotListing:
         """List published snapshots for the verified client."""
         if backup_set_id is not None and backup_set_name is not None:
             raise ValueError("Select a backup set by ID or by name")
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="list", backup_set_id=backup_set_id) as (repository, lock):
             if backup_set_name is not None:
                 backup_set_id = repository.get_backup_set_by_name(backup_set_name).backup_set_id
-            groups = SnapshotService().list_snapshot_entries(repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest)
+            groups = SnapshotService().list_snapshot_entries(
+                repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest, allow_unavailable_metadata=allow_unavailable_metadata
+            )
             return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups)
+
+    def snapshot_set_id(self, client_id: UUID, snapshot_id: UUID, *, backup_set_name: str | None = None) -> UUID:
+        """Resolve a published snapshot's set from the repository register."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="select_snapshot", snapshot_id=snapshot_id) as (repository, lock):
+            requested_set_id = repository.get_backup_set_by_name(backup_set_name).backup_set_id if backup_set_name is not None else None
+            set_id = SnapshotService().published_snapshot_ids(repository, lock).get(snapshot_id)
+            if set_id is None or (requested_set_id is not None and set_id != requested_set_id):
+                raise ValueError("Snapshot is not published in the selected backup set")
+            return set_id
 
     def check(self, client_id: UUID, *, include_snapshots: bool = False) -> dict[UUID, UUID] | None:
         """Check repository consistency and optionally return the checked snapshot IDs."""

@@ -25,6 +25,10 @@ commands accept ``--set`` to select a backup set and ``--snapshot`` to choose a
 specific snapshot. Without ``--snapshot`` they use the newest snapshot in the
 selected set.
 
+Use ``8472backup list`` to find the UUID of an intact snapshot when another
+snapshot's metadata is damaged. The list identifies entries with unavailable
+metadata. Pass the intact snapshot's UUID to ``--snapshot``.
+
 Relative paths match the default mount view. If the snapshot contains
 ``/opt/8472backup/debian`` as its only source, ``8472backup recover debian/control``
 writes ``./debian/control``. In that snapshot, ``8472backup recover control``

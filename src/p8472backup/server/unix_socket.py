@@ -521,13 +521,12 @@ def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: by
     snapshot = options.get("snapshot")
     if snapshot is not None and not isinstance(snapshot, str):
         raise ValueError("Invalid snapshot UUID")
-    snapshot_id = None if snapshot is None else UUID(snapshot)
+    if snapshot is not None:
+        snapshot_id = UUID(snapshot)
+        set_id = facade.snapshot_set_id(client_id, snapshot_id, backup_set_name=name)
+        return set_id.bytes + snapshot_id.bytes
+
     sets = facade.list(client_id, backup_set_name=name).backup_sets
-    if snapshot_id is not None:
-        for backup_set in sets:
-            if any(entry.snapshot_id == snapshot_id for entry in backup_set.snapshots):
-                return backup_set.backup_set_id.bytes + snapshot_id.bytes
-        raise ValueError("Snapshot is not published in the selected backup set")
     if len(sets) > 1:
         raise ValueError("Multiple backup sets found; specify --set or --snapshot")
     if not sets or not sets[0].snapshots:
@@ -933,7 +932,7 @@ def _repository_report(facade: ServerFacade, payload: bytes, authenticated_id: U
 
     try:
         if listing:
-            report = str(facade.list(authenticated_id, backup_set_name=name, newest=newest))
+            report = str(facade.list(authenticated_id, backup_set_name=name, newest=newest, allow_unavailable_metadata=True))
         else:
             report = facade.repo_info(authenticated_id, backup_set_name=name)
         response = report.encode("utf-8")

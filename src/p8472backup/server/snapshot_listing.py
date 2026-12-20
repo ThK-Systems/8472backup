@@ -27,6 +27,7 @@ class BackupSetListing:
     backup_set_id: UUID
     name: str
     snapshots: tuple[SnapshotListEntry, ...]
+    unavailable_snapshot_ids: tuple[UUID, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,5 +58,11 @@ class SnapshotListing:
                     fields.append(comment + " " * (comment_width - display_width(comment)))
                 committed_at = snapshot.committed_at.astimezone(UTC)
                 fields.extend((f"{committed_at:%Y-%m-%d %H:%M:%S} ({_WEEKDAYS[committed_at.weekday()]})", str(snapshot.protected).lower()))
+                lines.append("  ".join(fields))
+            for snapshot_id in backup_set.unavailable_snapshot_ids:
+                fields = [str(snapshot_id)]
+                if comment_width:
+                    fields.append(" " * comment_width)
+                fields.extend((f"{'metadata unavailable':25}", "unknown"))
                 lines.append("  ".join(fields))
         return "\n".join(lines)

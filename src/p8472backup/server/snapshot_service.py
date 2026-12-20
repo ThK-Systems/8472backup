@@ -378,17 +378,31 @@ class SnapshotService:
         """Sum the sizes of finalized pack files in a checked directory."""
         return sum(path.stat(follow_symlinks=False).st_size for path in self._finalized_packs(directory).values())
 
-    def list_snapshot_entries(self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta, newest: str | None = None) -> tuple[BackupSetListing, ...]:
+    def list_snapshot_entries(
+        self, repository: Repository, lock: RepositoryLock, *, backup_set_id: UUID | None, protection_duration: timedelta, newest: str | None = None, allow_unavailable_metadata: bool = False
+    ) -> tuple[BackupSetListing, ...]:
         """Load the published metadata needed for the listing."""
         window = parse_newest(newest) if newest is not None else None
         sets = tuple(repository.backup_sets.values()) if backup_set_id is None else (repository.get_backup_set(backup_set_id),)
         rows_by_set: dict[UUID, list[SnapshotListEntry]] = {backup_set.backup_set_id: [] for backup_set in sets}
+        unavailable_by_set: dict[UUID, list[UUID]] = {}
         registry = self._read_registry(repository, lock)
         earliest, _ = trusted_time.server_clock.bounds()
         for snapshot_id, set_id in registry.snapshots.items():
-            if (rows := rows_by_set.get(set_id)) is not None:
+            if (rows := rows_by_set.get(set_id)) is None:
+                continue
+            try:
                 metadata = self._read_snapshot_metadata(repository, set_id, snapshot_id, lock)
-                rows.append(SnapshotListEntry(snapshot_id, metadata.comment, metadata.committed_at, self._is_protected(metadata, earliest, protection_duration)))
+                protected = self._is_protected(metadata, earliest, protection_duration)
+            except MemoryBusyError:
+                raise
+            except (OSError, ValueError, OverflowError, RecursionError, InconsistentStateError) as error:
+                if not allow_unavailable_metadata:
+                    raise
+                Log.warning("Snapshot metadata unavailable client_id=%s backup_set_id=%s snapshot_id=%s reason=%s", repository.client_id, set_id, snapshot_id, type(error).__name__)
+                unavailable_by_set.setdefault(set_id, []).append(snapshot_id)
+                continue
+            rows.append(SnapshotListEntry(snapshot_id, metadata.comment, metadata.committed_at, protected))
 
         groups: list[BackupSetListing] = []
         for backup_set in sets:
@@ -398,7 +412,7 @@ class SnapshotService:
             if window is not None and rows:
                 cutoff = self._newest_cutoff(rows[0].committed_at, *window)
                 rows = [entry for entry in rows if entry.committed_at >= cutoff]
-            groups.append(BackupSetListing(set_id, backup_set.name or str(set_id), tuple(rows)))
+            groups.append(BackupSetListing(set_id, backup_set.name or str(set_id), tuple(rows), tuple(sorted(unavailable_by_set.get(set_id, ())))))
         return tuple(groups)
 
     @staticmethod

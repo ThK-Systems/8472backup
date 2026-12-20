@@ -291,6 +291,9 @@ list
 ^^^^
 
 List published snapshots and their UUIDs.
+Entries whose metadata cannot be read show ``metadata unavailable`` in the
+commit-time column and ``unknown`` in the protection column. These entries
+also appear with ``--newest`` because their commit time is unavailable.
 
 .. code-block:: text
 

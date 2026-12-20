@@ -1145,6 +1145,51 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     asyncio.run(check())
 
 
+def test_restore_by_uuid_ignores_damaged_metadata_of_another_snapshot(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id, key = state.backup_sets["first"], state.default_key_id, bytes(KEY_SIZE)
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+
+    source = tmp_path / "report.txt"
+    source.write_bytes(b"intact report")
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "first.toml"
+    config.write_text('[common]\npaths = ["../report.txt"]\n', encoding="utf-8")
+    intact = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    source.write_bytes(b"later report")
+    damaged = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    repository.snapshot_file(set_id, damaged.snapshot_id).write_text("{", encoding="utf-8")
+    destination = tmp_path / "destination"
+    destination.mkdir()
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first")
+            assert (status, stderr) == (0, b"")
+            intact_row, damaged_row = stdout.splitlines()[-2:]
+            selected = intact_row.split(maxsplit=1)[0].decode("ascii")
+            assert selected == str(intact.snapshot_id)
+            assert damaged_row.split() == [str(damaged.snapshot_id).encode(), b"metadata", b"unavailable", b"unknown"]
+            status, filtered, stderr = await _run_client(version_environment, "list", "--set", "first", "--newest", "1d")
+            assert (status, stderr) == (0, b"")
+            assert filtered.splitlines()[-2:] == [intact_row, damaged_row]
+
+            assert (await _run_client(version_environment, "restore", "--set", "first", cwd=destination))[0] == 1
+            assert await _run_client(version_environment, "restore", "--set", "first", "--snapshot", selected, cwd=destination) == (0, b"", b"")
+            assert (destination / source.relative_to("/")).read_bytes() == b"intact report"
+            assert await _run_client(version_environment, "list-paths", selected) == (0, f"{source}\n".encode(), b"")
+            assert (await _run_client(version_environment, "list-paths", str(damaged.snapshot_id)))[0] == 1
+
+    asyncio.run(check())
+
+
 def test_recover_requires_a_leading_slash_for_an_ambiguous_path() -> None:
     source, nested, direct_file, nested_file = (bytes([index]) * 32 for index in range(1, 5))
     root = SnapshotRootContent({"backup_config": {}}, (source,))

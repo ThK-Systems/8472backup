@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- List and resolve snapshot UUIDs for recovery even when another snapshot's metadata is damaged.
 - Add an Ansible task to restore client state from Vault with a dated local backup.
 - Preserve the Ansible recovery Vault when a previously saved client state file is missing.
 - Reject retired Ansible `init` backup sets before writing client configuration.
