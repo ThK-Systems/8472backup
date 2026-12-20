@@ -12,7 +12,14 @@ defaults:
     shell: bash
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  lint:
+    uses: ./.github/workflows/lint.yml
+
   source:
+    needs: [test, lint]
     runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.version.outputs.version }}

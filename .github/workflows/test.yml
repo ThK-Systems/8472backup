@@ -10,7 +10,7 @@ on:
 
 jobs:
   changes:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    if: github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request')
     runs-on: ubuntu-26.04
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
@@ -83,7 +83,7 @@ jobs:
             -o junit_family=legacy
 
       - name: Upload coverage to Codecov
-        if: matrix.python-version == '3.15' && github.event_name != 'pull_request'
+        if: matrix.python-version == '3.15' && github.event_name != 'pull_request' && github.ref_type != 'tag'
         uses: codecov/codecov-action@v7
         with:
           files: coverage.xml
@@ -93,7 +93,7 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
       - name: Upload test results to Codecov
-        if: ${{ !cancelled() && matrix.python-version == '3.15' && github.event_name != 'pull_request' && hashFiles('test-results.xml') != '' }}
+        if: ${{ !cancelled() && matrix.python-version == '3.15' && github.event_name != 'pull_request' && github.ref_type != 'tag' && hashFiles('test-results.xml') != '' }}
         uses: codecov/codecov-action@v7
         with:
           report_type: test_results
