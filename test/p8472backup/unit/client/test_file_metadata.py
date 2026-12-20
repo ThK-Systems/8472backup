@@ -6,6 +6,7 @@ import stat
 from base64 import b64encode
 from collections import deque
 from collections.abc import AsyncGenerator, Iterable
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from struct import pack
@@ -17,12 +18,36 @@ from p8472backup.archive.compression import COMPRESSION_NONE
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import TYPE_DATA, ObjectId, ObjectIdHash
+from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import file_metadata, restore_operations
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import load_backup_set
 from p8472backup.client.encryption import ArchiveContent
 from p8472backup.client.file_metadata import archive_permissions, birth_time, decode_holes, decode_xattrs, device_number, open_source, read_flags, read_holes, read_xattrs, set_flags
 from p8472backup.client.restore_operations import _apply_attributes, _RestoredMetadata, _write_entry
+
+
+@pytest.mark.parametrize(("child_first", "exclude_link"), ((False, False), (True, False), (False, True)))
+def test_backup_rejects_a_source_below_an_archived_symbolic_link(tmp_path: Path, child_first: bool, exclude_link: bool) -> None:
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    target.mkdir()
+    (target / "report.txt").write_bytes(b"report")
+    (source / "current").symlink_to(target, target_is_directory=True)
+    roots = '"source/current/report.txt", "source"' if child_first else '"source", "source/current/report.txt"'
+    config = tmp_path / "test.toml"
+    exclusions = '\n[exclusions]\nexclusions = ["current"]\n' if exclude_link else ""
+    config.write_text(f"[common]\npaths = [{roots}]\n{exclusions}", encoding="utf-8")
+
+    with closing(BackupOperations._iter_snapshot_contents(config, load_backup_set(config), bytes(32), ObjectIdHash.SHA256)) as records:
+        if exclude_link:
+            root = tuple(records)[-1][1]
+            assert isinstance(root, SnapshotRootContent)
+            assert len(root.metadata_ids) == 2
+        else:
+            with pytest.raises(ValueError, match=r"Backup source .*current/report\.txt.* is below archived symbolic link .*current"):
+                for _, content, _ in records:
+                    assert not isinstance(content, SnapshotRootContent)
 
 
 def test_snapshot_metadata_restores_directory_and_inode_attributes(tmp_path: Path) -> None:

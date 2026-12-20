@@ -250,9 +250,7 @@ class ServerFacade:
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="list", backup_set_id=backup_set_id) as (repository, lock):
             if backup_set_name is not None:
                 backup_set_id = repository.get_backup_set_by_name(backup_set_name).backup_set_id
-            groups = SnapshotService().list_snapshot_entries(
-                repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest, allow_unavailable_metadata=allow_unavailable_metadata
-            )
+            groups = SnapshotService().list_snapshot_entries(repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest, allow_unavailable_metadata=allow_unavailable_metadata)
             return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups)
 
     def snapshot_set_id(self, client_id: UUID, snapshot_id: UUID, *, backup_set_name: str | None = None) -> UUID:

@@ -1190,6 +1190,58 @@ def test_restore_by_uuid_ignores_damaged_metadata_of_another_snapshot(tmp_path: 
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("archived_link", (True, False), ids=("link", "separate-root"))
+def test_restore_checks_for_a_symbolic_link_above_an_archived_root(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, archived_link: bool) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id, key = state.backup_sets["first"], state.default_key_id, bytes(KEY_SIZE)
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+
+    session = WriteSession(key, client_id=state.client_id, key_id=key_id)
+    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
+    records: list[tuple[Object, BinaryIO]] = []
+
+    def store(content: ArchiveContent) -> ObjectId:
+        obj, body = session.encrypt_content(content, id_key)
+        records.append((obj, BytesIO(body)))
+        return obj.object_id
+
+    report = b"archived report"
+    report_path = b"srv/assets/current/report.txt"
+    data = store(DataContent(COMPRESSION_NONE, len(report), report))
+    file = store(MetaContent({"type": "file", "path_b64": b64encode(report_path).decode(), "mode": "0644", "mtime_ns": 1, "size": len(report)}, chunk_ids=(data,)))
+    children = {}
+    if archived_link:
+        link = MetaContent({"type": "symlink", "path_b64": b64encode(b"srv/assets/current").decode(), "target_b64": b64encode(b"/data/release").decode(), "mode": "0777", "mtime_ns": 1})
+        children[b"current"] = store(link)
+    assets = store(MetaContent({"type": "directory", "path_b64": b64encode(b"srv/assets").decode(), "mode": "0755", "mtime_ns": 1}, children=children))
+    srv = store(MetaContent({"type": "directory", "path_b64": b64encode(b"srv").decode(), "mode": "0755", "mtime_ns": 1}, children={b"assets": assets}))
+    store(SnapshotRootContent({"backup_config": {}, "hash": "sha256"}, (file, srv)))
+    snapshot = facade.backup(state.client_id, set_id, iter(records), prune="")
+    destination = tmp_path / "destination"
+    destination.mkdir()
+
+    async def restore() -> tuple[int, bytes, bytes]:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            return await _run_client(version_environment, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=destination)
+
+    status, stdout, stderr = asyncio.run(restore())
+    if archived_link:
+        assert not any(destination.iterdir())
+        assert (status, stdout) == (1, b"")
+        assert b"Archive path '/srv/assets/current/report.txt' is below archived symbolic link '/srv/assets/current'" in stderr
+    else:
+        assert (status, stdout, stderr) == (0, b"", b"")
+        assert (destination / report_path.decode()).read_bytes() == report
+
+
 def test_recover_requires_a_leading_slash_for_an_ambiguous_path() -> None:
     source, nested, direct_file, nested_file = (bytes([index]) * 32 for index in range(1, 5))
     root = SnapshotRootContent({"backup_config": {}}, (source,))

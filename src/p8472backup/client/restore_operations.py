@@ -178,6 +178,7 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
                 if path is None:
                     entries = [(source, entry) async for source, _, entry in _source_roots(root, read)]
                     entries.sort(key=lambda item: len(item[0].parts))
+                    await _check_restore_roots(entries, read)
                 else:
                     entries = [(destination or path, await _find_entry(root, path, read))]
 
@@ -282,6 +283,25 @@ async def _source_roots(root: SnapshotRootContent, read: Callable[[ObjectId, int
     for metadata_id in root.metadata_ids:
         entry = cast("MetaContent", await read(metadata_id, TYPE_METADATA))
         yield archive_path(metadata_path(entry, "path_b64") or "/"), metadata_id, entry
+
+
+async def _check_restore_roots(entries: list[tuple[PurePosixPath, MetaContent]], read: Callable[[ObjectId, int], Awaitable[ArchiveContent]]) -> None:
+    """Reject a root whose destination would traverse an archived symlink."""
+    roots = dict(entries)
+    for path in roots:
+        for source in path.parents:
+            entry = roots.get(source)
+            if entry is None:
+                continue
+            parent = source
+            for name in path.parent.relative_to(source).parts:
+                child_id = entry.children.get(os.fsencode(name))
+                if child_id is None:
+                    break
+                parent /= name
+                entry = cast("MetaContent", await read(child_id, TYPE_METADATA))
+            if entry.metadata["type"] == "symlink":
+                raise ValueError(f"Archive path {str(path)!r} is below archived symbolic link {str(parent)!r}")
 
 
 async def _print_snapshot_tree(path: PurePosixPath, entry: MetaContent, read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]]) -> None:

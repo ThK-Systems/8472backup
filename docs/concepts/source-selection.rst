@@ -10,6 +10,10 @@ each selected source directory, applying selection rules as it goes. A
 symbolic link encountered during traversal is archived as a link to its target
 path. See :doc:`/usage/config-files` and :doc:`restore-fidelity`.
 
+If the backup also selects a source below an archived symbolic link, the client
+reports the conflict before publishing the snapshot. Select the target under
+its real path when you want to save both the link and its contents.
+
 How rules decide what to keep
 -----------------------------
 

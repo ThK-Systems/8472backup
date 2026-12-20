@@ -196,8 +196,14 @@ class BackupOperations:
 
         buffer = bytearray(MAX_CHUNK_SIZE)
         directories: list[tuple[Path, dict[str, object], dict[bytes, ObjectId]]] = []
-        roots: list[ObjectId] = []
+        roots: list[tuple[Path, ObjectId]] = []
         link_atimes: dict[str, int] = {}
+        source_paths = cast("list[str]", cast("dict[str, object]", settings["common"])["paths"])
+        source_parents: set[Path] = set()
+        for location in source_paths:
+            archive_source = Path(os.path.abspath(set_file.parent / Path(location).expanduser()).lstrip("/"))
+            source_parents.update(archive_source.parents)
+        archived_symlinks: set[Path] = set()
 
         def identified(content: ArchiveContent) -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
             object_type, object_id, plaintext_size = identify_archive_content(id_key, content, id_hash=id_hash)
@@ -212,7 +218,7 @@ class BackupOperations:
                 _, _, children = directories[-1]
                 children[os.fsencode(path.name)] = object_id
             else:
-                roots.append(object_id)
+                roots.append((path, object_id))
             return identity, content, size
 
         def finish_directory() -> tuple[tuple[int, ObjectId], ArchiveContent, int]:
@@ -242,6 +248,9 @@ class BackupOperations:
                     metadata = _entry_metadata(path, info, entry_type)
                     if kind == S_IFLNK:
                         metadata["target_b64"] = b64encode(os.fsencode(os.readlink(path))).decode("ascii")
+                        archive_path = path.relative_to(path.anchor)
+                        if archive_path in source_parents:
+                            archived_symlinks.add(archive_path)
                     elif kind in (S_IFBLK, S_IFCHR):
                         metadata["major"] = os.major(info.st_rdev)
                         metadata["minor"] = os.minor(info.st_rdev)
@@ -269,7 +278,12 @@ class BackupOperations:
 
             while directories:
                 yield finish_directory()
-        yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(roots)))
+        if archived_symlinks:
+            for path, _ in roots:
+                for parent in path.relative_to(path.anchor).parents:
+                    if parent in archived_symlinks:
+                        raise ValueError(f"Backup source {str(path)!r} is below archived symbolic link {str(Path('/') / parent)!r}")
+        yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(object_id for _, object_id in roots)))
 
     @staticmethod
     async def push(name: str | None = None, *, server: str | None, comment: str | None = None) -> UUID | None:
