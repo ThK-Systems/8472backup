@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add an Ansible task to restore client state from Vault with a dated local backup.
 - Preserve the Ansible recovery Vault when a previously saved client state file is missing.
 - Reject retired Ansible `init` backup sets before writing client configuration.
 - Ship `samples.exclude` with common Linux path exclusions in the client packages.

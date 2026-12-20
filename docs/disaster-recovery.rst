@@ -69,6 +69,9 @@ and the ``state`` directory must be owned by that account with mode ``0700``.
 Each state file must be a regular file owned by the account with mode ``0600``.
 Reuse the saved client IDs, set IDs, passphrase, and key-domain assignments.
 
+For a copy saved in Ansible Vault, use the collection's
+:ref:`restorestate task <ansible-restore-state>` to restore the state on the client.
+
 This example restores one server's state on a fresh client. It assumes the
 recovery copy is mounted at ``/mnt/recovery-copy`` and has a ``state`` directory.
 Use the filename from your own copy.

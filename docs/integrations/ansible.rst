@@ -181,7 +181,7 @@ Use it after changes outside Ansible, such as a manual set registration.
      thksystems.p8472backup.savestate:
        vault_file: "{{ p8472backup_vault_file }}"
 
-Each task saves the completed ``*.toml`` files in
+The client management and save tasks archive the completed ``*.toml`` files in
 ``/var/lib/8472backup/state/`` as ``p8472backup_state``. This Vault variable maps
 each original filename to the complete TOML text. Supply the Ansible Vault
 password to ``ansible-playbook`` with ``--ask-vault-pass``,
@@ -189,9 +189,41 @@ password to ``ansible-playbook`` with ``--ask-vault-pass``,
 when its state changes. If a previously saved file is missing from the client,
 the task reports the missing filename and preserves the Vault. Save the Vault
 password, SSH access, and configuration templates as described in
-:doc:`../disaster-recovery`. During recovery, load the encrypted file with
-``ansible.builtin.include_vars`` and restore the TOML files under their original
-names.
+:doc:`../disaster-recovery`.
+
+.. _ansible-restore-state:
+
+Restore client state
+--------------------
+
+``thksystems.p8472backup.restorestate`` restores the filenames in
+``p8472backup_state`` to ``/var/lib/8472backup/state/``. Run it as the account
+that will use the restored state on the client. The restored files have mode
+``0600``, and the state directory and its parent have mode ``0700``.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 75
+
+   * - Argument
+     - Value
+   * - ``vault_file``
+     - Path to the per-client Vault file on the controller.
+   * - ``backup``
+     - Copy the current state files into a dated subdirectory before restoring
+       any changes. Optional, defaults to ``true``.
+
+.. code-block:: yaml
+
+   - name: Restore recovery state on the client
+     thksystems.p8472backup.restorestate:
+       vault_file: "{{ p8472backup_vault_file }}"
+       backup: true
+
+The dated copy is stored as ``state/backup-<UTC timestamp>/`` on the client.
+The task reports its path in ``backup_directory`` when it creates one.
+Existing registrations for servers absent from the Vault are preserved.
+Repeating a restore with identical files reports ``changed: false``.
 
 Playbook with SSH setup
 -----------------------
