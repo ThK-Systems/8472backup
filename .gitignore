@@ -18,3 +18,4 @@ scripts
 .coverage*
 docker
 spec/
+notes/
