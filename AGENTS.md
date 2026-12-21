@@ -56,4 +56,4 @@ And for the project '8472backup'
 
 For websites:
 - Use webp images
-- Beachte eine einheitliche CI
+- Maintain a consistent corporate identity.
