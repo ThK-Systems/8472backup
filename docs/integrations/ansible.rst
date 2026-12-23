@@ -25,13 +25,13 @@ On Fedora:
 
 .. code-block:: console
 
-   $ sudo dnf install ./8472backup-ansible-1.0.0-1.fc45.noarch.rpm
+   $ sudo dnf install ./8472backup-ansible-1.0.1-1.fc45.noarch.rpm
 
 To install the Galaxy archive:
 
 .. code-block:: console
 
-   $ ansible-galaxy collection install ./thksystems-p8472backup-1.0.0.tar.gz
+   $ ansible-galaxy collection install ./thksystems-p8472backup-1.0.1.tar.gz
 
 The tasks run as the account that owns the 8472backup configuration and
 state on the client. Put shared variables in inventory or ``group_vars``,

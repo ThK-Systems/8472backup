@@ -117,7 +117,7 @@ repository formats may change during development. Treat this documentation as
 a guide to the current development version and keep a separate, tested backup
 for important data.
 
-Version ``1.0.0-beta.3`` is beta software for testing only. Do not use it in
+Version ``1.0.0-beta.4`` is beta software for testing only. Do not use it in
 production. Testers and feedback are welcome.
 
 .. toctree::

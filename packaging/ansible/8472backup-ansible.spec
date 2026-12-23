@@ -3,7 +3,7 @@
 %global _python_bytecompile_extra 0
 
 Name:           8472backup-ansible
-Version:        1.0.0
+Version:        1.0.1
 Release:        1%{?dist}
 Summary:        Ansible collection for configuring 8472backup clients
 License:        AGPL-3.0-only

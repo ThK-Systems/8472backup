@@ -1,10 +1,13 @@
 ### [Unreleased]
+
+### [1.0.0-beta.4]
+
+- Require hybrid post-quantum SSH key exchange and authentication. Before upgrading, prepare both SSH endpoints with OpenSSH 10.6 or later, authorize hybrid client keys for the existing UUIDs, and verify the new host keys before updating their pins.
+- Update the Ansible SSH setup example to use hybrid keys in collection 1.0.1.
 - Allow new registrations to set Argon2id costs with `init --argon2id MEMORYM,PASSES,LANES` and ignore values below the default minimum.
-- Require hybrid post-quantum SSH key exchange and authentication. Use OpenSSH 10.6 or later and authorize hybrid keys for existing client registrations.
 - Add an HPKE recovery-state export and import for an offline hybrid recipient key.
 - Attempt post-quantum NTS authentication first and log when a source requires the standard verified TLS profile.
 - Report the destination path when a restored directory cannot be installed and use one format for NTS synchronization results.
-
 - Link to package downloads in the README and show how to test mount and restore in the Quick Start.
 
 ### [1.0.0-beta.3]
