@@ -168,6 +168,8 @@ multiple servers.
          - backup-dr.example.net
        vault_file: "{{ p8472backup_vault_file }}"
 
+.. _ansible-save-state:
+
 Save client state
 -----------------
 

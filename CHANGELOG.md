@@ -1,6 +1,7 @@
 ### [Unreleased]
 
 - Explain BorgBackup's influence on 8472backup, how to start fresh from Borg, and how to propose features on Read the Docs.
+- Lead the disaster recovery guide with the Ansible Vault workflow and document manual recovery separately.
 
 ### [1.0.0-beta.4]
 
