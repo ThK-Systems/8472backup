@@ -5,7 +5,7 @@ import socket
 import stat
 from pathlib import Path
 from struct import pack
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -148,6 +148,22 @@ def test_socket_preserves_active_listener(tmp_path: Path) -> None:
                     pytest.fail("A second listener opened the same socket path")
             assert error.value.errno == errno.EADDRINUSE
             assert path.stat().st_ino == inode
+
+    asyncio.run(check())
+
+
+def test_socket_start_failure_releases_bound_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "server.sock"
+
+    async def check() -> None:
+        with monkeypatch.context() as startup:
+            startup.setattr(asyncio, "start_unix_server", AsyncMock(side_effect=OSError(errno.EIO, "Could not start listener")))
+            with pytest.raises(OSError, match="Could not start listener"):
+                async with open_unix_socket(path):
+                    pytest.fail("The listener reported successful startup")
+        assert not path.exists()
+        async with open_unix_socket(path):
+            assert path.is_socket()
 
     asyncio.run(check())
 

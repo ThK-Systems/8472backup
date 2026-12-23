@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import signal
 import sys
 import tomllib
 from base64 import b64decode, b64encode
@@ -1730,7 +1731,9 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
 
 
 @pytest.mark.parametrize(("batch_error", "absolute_path"), ((None, False), (BlockingIOError, False), (ValueError, True)), ids=("relative", "busy-batch", "absolute"))
-def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, batch_error: type[Exception] | None, absolute_path: bool) -> None:
+def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(
+    tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, batch_error: type[Exception] | None, absolute_path: bool
+) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
@@ -1909,6 +1912,19 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         assert {b"report", b"hardlink"}.isdisjoint(operations._inode(folder).children)
         assert await operations.read(new_file, 0, 3) == b"new"
 
+        operations._chunks.clear()
+        caplog.clear()
+        with caplog.at_level(logging.ERROR, logger="p8472backup"), patch.object(ClientConnection, "request", side_effect=BrokenPipeError("SSH connection lost")) as request:
+            for _ in range(2):
+                with pytest.raises(FuseError) as disconnected:
+                    await operations.read(new_file, 0, 3)
+                assert disconnected.value.errno == errno.EIO
+        request.assert_awaited_once()
+        assert caplog.messages == [
+            "Mount read failed: Mount connection interrupted. Mount the snapshots again.",
+            "Mount read failed: Mount connection is closed. Mount the snapshots again.",
+        ]
+
     fuse.main = mounted
 
     async def check() -> None:
@@ -1985,8 +2001,8 @@ def test_mount_cli_rejects_unsupported_fuse_options(capsys: pytest.CaptureFixtur
     configure.assert_not_called()
 
 
-@pytest.mark.parametrize("foreground", (False, True))
-def test_mount_cli_waits_for_fuse_and_reports_startup_errors(tmp_path: Path, version_environment: dict[str, str], foreground: bool) -> None:
+@pytest.mark.parametrize("mode", ("foreground", "detached", "interrupt-startup"))
+def test_mount_cli_waits_for_fuse_and_releases_connection(tmp_path: Path, version_environment: dict[str, str], mode: str) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
@@ -1997,7 +2013,7 @@ def test_mount_cli_waits_for_fuse_and_reports_startup_errors(tmp_path: Path, ver
     (stub / "asyncio.py").write_text("def enable(): pass\n", encoding="utf-8")
     (stub / "__init__.py").write_text(
         """from asyncio import sleep, timeout
-from os import getpid
+from os import getpid, getppid
 from pathlib import Path
 from sys import stderr
 from types import SimpleNamespace
@@ -2013,13 +2029,16 @@ def init(ops, mountpoint, options):
     if point.name == "denied":
         print("FUSE diagnostic", file=stderr)
         raise RuntimeError("test mount rejected")
-    (point / "pid").write_text(str(getpid()))
+    (point / "processes").write_text(f"{getpid()} {getppid()}")
+    (point / "processes").rename(point / "pid")
 
 async def main(*, max_tasks):
     if point.name == "closed-before-ready":
         return
     async with timeout(12):
         while not (point / "start").exists():
+            if (point / "stop").exists():
+                return
             await sleep(0.01)
         operations.init()
         (point / "serving").touch()
@@ -2030,6 +2049,7 @@ def terminate():
     (point / "stop").touch()
 
 def close(*, unmount):
+    assert unmount
     (point / "closed").touch()
 """,
         encoding="utf-8",
@@ -2038,12 +2058,21 @@ def close(*, unmount):
     mountpoint, denied = tmp_path / "mnt", tmp_path / "denied"
     mountpoint.mkdir()
     denied.mkdir()
-    options = ["--foreground"] if foreground else ["--absolute-path", "-o", "ro,nodev,nosuid,noexec"]
+    options = ["--foreground"] if mode == "foreground" else ["--absolute-path", "-o", "ro,nodev,nosuid,noexec"]
 
     async def wait_for_file(path: Path) -> None:
         async with asyncio.timeout(8):
             while not path.exists():
                 await asyncio.sleep(0.01)
+
+    disconnected = asyncio.Event()
+    serve = unix_socket._serve_mount
+
+    async def watch_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: FrameHeader, server: ServerFacade | None, client_id: UUID | None) -> None:
+        try:
+            await serve(reader, writer, request, server, client_id)
+        finally:
+            disconnected.set()
 
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
@@ -2051,29 +2080,40 @@ def close(*, unmount):
             try:
                 await wait_for_file(mountpoint / "pid")
                 assert not command.done()
-                (mountpoint / "start").touch()
-                await wait_for_file(mountpoint / "serving")
-                if foreground:
-                    assert not command.done()
+                assert not disconnected.is_set()
+                worker, launcher = map(int, (mountpoint / "pid").read_text(encoding="utf-8").split())
+                if mode == "interrupt-startup":
+                    os.kill(launcher, signal.SIGINT)
                 else:
-                    assert await asyncio.wait_for(asyncio.shield(command), 8) == (0, b"", b"")
-                    pid = int((mountpoint / "pid").read_text(encoding="utf-8"))
-                    assert os.getsid(pid) == pid
-                    assert not (mountpoint / "closed").exists()
+                    (mountpoint / "start").touch()
+                    await wait_for_file(mountpoint / "serving")
+                    if mode == "foreground":
+                        assert not command.done()
+                        os.kill(worker, signal.SIGINT)
+                    else:
+                        assert await asyncio.wait_for(asyncio.shield(command), 8) == (0, b"", b"")
+                        assert os.getsid(worker) == worker
+                        assert not (mountpoint / "closed").exists()
+                        os.kill(worker, signal.SIGTERM)
+                expected_exit = 0 if mode == "detached" else 130
+                assert await asyncio.wait_for(asyncio.shield(command), 8) == (expected_exit, b"", b"")
+                await wait_for_file(mountpoint / "closed")
+                await asyncio.wait_for(disconnected.wait(), 8)
+                if mode == "interrupt-startup":
+                    assert not (mountpoint / "serving").exists()
             finally:
                 (mountpoint / "start").touch()
                 (mountpoint / "stop").touch()
                 await command
-            assert command.result() == (0, b"", b"")
-            await wait_for_file(mountpoint / "closed")
 
             assert await _run_client(env, "mount", str(denied), *options) == (1, b"", f"FUSE diagnostic\nERROR Mount failed: Could not mount {denied}: test mount rejected\n".encode())
-            if not foreground:
+            if mode == "detached":
                 early = tmp_path / "closed-before-ready"
                 early.mkdir()
                 assert await _run_client(env, "mount", str(early)) == (1, b"", b"ERROR Mount failed: Mount process exited before FUSE was ready\n")
 
-    asyncio.run(check())
+    with patch.object(unix_socket, "_serve_mount", watch_connection):
+        asyncio.run(check())
 
 
 def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture) -> None:
