@@ -498,7 +498,7 @@ h3 {
     opacity:0
   }
   .ransomware-message.is-animating p {
-    animation:ransomware-message-in 1600ms ease-in 360ms both
+    animation:ransomware-message-in 3200ms ease-in-out 360ms both
   }
 }
 @keyframes ransomware-message-in {
@@ -580,6 +580,9 @@ figcaption {
   margin-top:28px;
   border-top:1px solid var(--line);
   border-bottom:1px solid var(--line)
+}
+#protection .origin-story {
+  border-bottom:0
 }
 .origin-story summary {
   cursor:pointer;

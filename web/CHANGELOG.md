@@ -1,4 +1,8 @@
 ### [23.12.2026]
+- Release `0.3.2`
+- Remove the redundant divider below the ransomware origin story.
+- Convert the ransomware animation from GIF to lossless animated WebP.
+- Double the fade-in time for the ransomware symbol and caption, with more frames for smoother motion.
 - Release `0.3.1`
 - Add a Christmas Nativity illustration beside the Beta badge with a Christmas greeting.
 
