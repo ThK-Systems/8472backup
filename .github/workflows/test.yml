@@ -26,6 +26,26 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Install OpenSSH build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libssl-dev zlib1g-dev
+
+      - name: Build OpenSSH for tests
+        working-directory: ${{ runner.temp }}
+        run: |
+          # Ubuntu 26.04 ships OpenSSH 10.2, which cannot generate the hybrid SSH keys required by the tests.
+          archive=openssh-10.6p2.tar.gz
+          curl --fail --silent --show-error --location --retry 3 --output "$archive" "https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/$archive"
+          printf '%s  %s\n' '9ae44872090cf2f06b3cf9ff147e7f16f309671340763ed2f99248398ae29d5b' "$archive" | sha256sum --check
+          tar -xzf "$archive"
+          cd "${archive%.tar.gz}"
+          ./configure --quiet
+          make -s -j"$(nproc)" ssh ssh-keygen ssh-keyscan
+          install -D -t "$RUNNER_TEMP/openssh-bin" ssh ssh-keygen ssh-keyscan
+          "$RUNNER_TEMP/openssh-bin/ssh" -V
+          printf '%s\n' "$RUNNER_TEMP/openssh-bin" >> "$GITHUB_PATH"
+
       - name: Install dependencies
         run: |
           # Use the upstream CPython 3.16 build fix until CFFI releases it (python-cffi/cffi#287).
