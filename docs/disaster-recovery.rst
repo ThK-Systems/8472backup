@@ -1,45 +1,69 @@
 Disaster Recovery
 =================
 
-Back up your client state
--------------------------
-
-Keep an **encrypted copy of the complete client state**, including the original
-passphrase. Save every ``*.toml`` file in ``/var/lib/8472backup/state/`` under
-its original name. Keep the copy somewhere you can reach independently of the
-client and backup repository. Refresh it after registration or backup-set
+**Back up your client state.** Keep an encrypted copy of all ``*.toml`` files
+in ``/var/lib/8472backup/state/``, including the original passphrase they store.
+Keep the original filenames and store the copy somewhere you can reach if you
+lose the client or backup server. Refresh it after registration or backup-set
 changes.
 
 **If you lose the original passphrase, the protected keys remain locked.**
-Also preserve :ref:`SSH access and client configuration <recovery-ssh-and-config>`
-separately so you can connect and resume backups on a replacement client.
 
 Ansible Vault (recommended)
 ---------------------------
 
-We recommend using the :doc:`8472backup Ansible collection <integrations/ansible>`
-with Ansible Vault. The collection saves the client state to a per-client Vault
-file on the controller after successful registration and backup-set changes.
-Run :ref:`savestate <ansible-save-state>` after changes made outside Ansible and
-use :ref:`restorestate <ansible-restore-state>` to restore the saved files. Keep
-the Vault password separately from the Vault file.
+Use the :doc:`8472backup Ansible collection <integrations/ansible>`. It saves
+the client state to Ansible Vault on the controller after registration and
+backup-set changes.
+
+* Use :ref:`savestate <ansible-save-state>` to save changes made outside Ansible.
+* Use :ref:`restorestate <ansible-restore-state>` to restore the saved state.
+
+Keep the Vault password separate from the Vault file.
+
+.. _pqc-state-export:
 
 Other ways to save your state
 -----------------------------
 
-Use any method that keeps the complete state encrypted and recoverable. For
-an offline recovery key, 8472backup provides ``keygen-recovery``,
-``export-state``, and ``import-state``. See the
-:ref:`offline recovery key instructions <pqc-state-export>`.
+Any method that keeps the complete state encrypted and recoverable is fine.
+For an offline recovery key, use ``keygen-recovery`` and keep the private key
+offline. Use ``export-state`` with an independently verified public-key
+fingerprint. Use ``import-state`` with the private key to recover the original
+state file. See the :doc:`command reference <usage/index>`.
 
-Restore a client or server
---------------------------
+.. _manual-replacement-client:
+.. _restore-on-a-replacement-client:
 
-See the step-by-step instructions for restoring a client registration, checking
-recovered files, or recovering after the loss of a backup server.
+Recover on a replacement client
+-------------------------------
 
-.. toctree::
-   :maxdepth: 1
-   :titlesonly:
+Keep a separate copy of your SSH identity, verified host keys, and client and
+backup-set configuration so you can use them on the replacement client.
 
-   disaster-recovery-procedures
+1. :doc:`Install 8472backup <installation>` and restore the state for the
+   existing registration. For a manual restore, put the original TOML files
+   back in ``/var/lib/8472backup/state/``. Use mode ``0700`` for the state
+   directory and its parent and ``0600`` for the files, all owned by the account
+   that runs 8472backup.
+2. .. _recovery-ssh-and-config:
+
+   Restore SSH access under the same account. If the SSH key was lost, ask the
+   backup administrator to authorize a replacement key for the same client
+   UUID. Verify the backup server's host key before trusting it.
+3. .. _verify-recovered-file:
+
+   List the expected snapshots with ``8472backup list`` and recover a test
+   file. Once you have verified it, see :doc:`recovery` to restore the data you
+   need. Restore the client and backup-set configuration to resume backups.
+
+.. _backup-server-loss:
+
+If the backup server is lost
+----------------------------
+
+If another server holds a copy of the backups, use that server's saved client
+state and SSH access. To restore a server backup, use a compatible server
+version and stop the service while restoring the complete repository and its
+matching server recovery state under the original client UUID. See the
+:doc:`server configuration <server-config/config-file>` for the storage paths.

@@ -224,7 +224,7 @@ Decrypt a saved export to a new private state TOML.
 
    8472backup import-state --private-key PRIVATE-KEY EXPORT STATE-TOML [--help]
 
-See :ref:`pqc-state-export` for the offline key and restore procedure.
+See :ref:`using an offline recovery key <pqc-state-export>`.
 
 repo-info
 ^^^^^^^^^

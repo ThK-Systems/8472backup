@@ -25,8 +25,9 @@ Managed registration creates a hybrid client key. Prepared SSH configurations
 also require a verified hybrid host key and an authorized hybrid client key.
 See :ref:`backup-sshd` for the server configuration and key rotation.
 
-:ref:`pqc-state-export` protects a copy of the client state for an offline
-recipient. The backup server's time sources follow the policy in :doc:`nts`.
+The :ref:`recovery-key export <pqc-state-export>` protects a copy of the client
+state for an offline recipient. The backup server's time sources follow the
+policy in :doc:`nts`.
 
 Keys and passphrases
 --------------------
