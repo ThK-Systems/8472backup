@@ -4,6 +4,7 @@
 [![Language](https://img.shields.io/badge/language-python-green)](#)
 [![Test](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml)
 [![Lint](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml)
+[![PQC: hybrid](https://img.shields.io/badge/PQC-hybrid-blue)](https://8472backup.readthedocs.io/en/latest/concepts/encryption.html#ssh-client-authentication)
 [![coverage](https://codecov.io/gh/ThK-Systems/8472backup/branch/master/graph/badge.svg)](https://codecov.io/gh/ThK-Systems/8472backup)
 [![Release](https://img.shields.io/github/v/release/ThK-Systems/8472backup?include_prereleases)](https://github.com/ThK-Systems/8472backup/releases)
 
