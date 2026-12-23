@@ -1,4 +1,5 @@
 ### [Unreleased]
+- Report the destination path when a restored directory cannot be installed and use one format for NTS synchronization results.
 
 - Link to package downloads in the README and show how to test mount and restore in the Quick Start.
 

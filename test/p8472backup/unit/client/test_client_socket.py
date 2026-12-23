@@ -1558,7 +1558,8 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
 
 
 @pytest.mark.parametrize("operation", ("recover", "restore"))
-def test_restore_commands_continue_after_metadata_failure(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], operation: str) -> None:
+@pytest.mark.parametrize("failure_point", ("metadata", "publish"))
+def test_restore_commands_report_filesystem_errors(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], operation: str, failure_point: str) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
@@ -1594,10 +1595,22 @@ def test_restore_commands_continue_after_metadata_failure(tmp_path: Path, versio
             raise PermissionError(errno.EPERM, "injected attribute failure")
         setxattr(path, name, value, follow_symlinks=follow_symlinks)
 
-    monkeypatch.setattr(os, "setxattr", reject_one_attribute)
+    rename = os.rename
+
+    def reject_staged_rename(src: str | Path, dst: str | Path, *, src_dir_fd: int | None = None, dst_dir_fd: int | None = None) -> None:
+        if dst == source.name and ".8472backup-recover-" in str(src):
+            raise OSError(errno.ENOSPC, "No space left on device", src, None, dst)
+        rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+
+    if failure_point == "metadata":
+        monkeypatch.setattr(os, "setxattr", reject_one_attribute)
+    else:
+        monkeypatch.setattr(os, "rename", reject_staged_rename)
     monkeypatch.setattr(Log, "_logger", logging.Logger("test.restore.metadata"))
     output = tmp_path / "output"
     output.mkdir()
+    existing = output / "keep.txt"
+    existing.write_bytes(b"existing file")
     monkeypatch.chdir(output)
     arguments = ["recover", str(source)] if operation == "recover" else ["restore"]
 
@@ -1610,8 +1623,16 @@ def test_restore_commands_continue_after_metadata_failure(tmp_path: Path, versio
     asyncio.run(check())
     stdout, stderr = capfd.readouterr()
     assert not stdout
-    assert "user.denied" in stderr and str(blocked.relative_to("/")) in stderr and "injected attribute failure" in stderr
+    diagnostics = [line for line in stderr.splitlines() if not line.startswith("INFO ")]
+    assert existing.read_bytes() == b"existing file"
     installed = output / source.relative_to("/")
+    if failure_point == "publish":
+        assert not installed.exists()
+        assert not list(installed.parent.glob(".8472backup-recover-*"))
+        assert diagnostics == [f"ERROR {operation.capitalize()} failed: [Errno {errno.ENOSPC}] No space left on device: {str(source.relative_to('/'))!r}"]
+        return
+
+    assert diagnostics == [f"WARNING Could not restore 'user.denied' for {str(blocked.relative_to('/'))!r}: injected attribute failure"]
     assert (installed / "blocked").read_bytes() == b"first"
     assert (installed / "other").read_bytes() == b"second"
     if operation == "restore":

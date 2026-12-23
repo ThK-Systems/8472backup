@@ -434,9 +434,9 @@ def _publish_entry(staged: Path, parent: int, target: PurePosixPath, merged_dirs
     else:
         try:
             os.rename(staged, name, dst_dir_fd=parent)
-        except OSError:
+        except OSError as error:
             os.rmdir(name, dir_fd=parent)
-            raise
+            raise OSError(error.errno, error.strerror, str(target.relative_to("/"))) from error
 
 
 def _link_existing(path: Path, key: _LinkKey, metadata: _RestoredMetadata) -> None:

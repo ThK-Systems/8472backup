@@ -82,12 +82,10 @@ def test_successful_time_round_reports_quorum_once(monkeypatch: pytest.MonkeyPat
     assert clock.now() == _UTC
     assert metrics.registry.get_sample_value("p8472backup_trusted_time_last_sync_timestamp_seconds") == _EPOCH
     assert metrics.registry.get_sample_value("p8472backup_trusted_time_agreeing_sources") == agreeing
-    result = (logging.INFO, "Trusted time synchronized sources=4 now=2026-01-01T00:00:00+00:00 timezone=UTC")
-    if agreeing < len(_SOURCES):
-        result = (logging.WARNING, "Trusted time synchronized with 3 of 4 sources agreeing")
+    level = logging.WARNING if agreeing < len(_SOURCES) else logging.INFO
     assert caplog.record_tuples == [
         ("p8472backup", logging.INFO, f"Trusted time NTS round samples={samples}/4 quorum=3 elapsed=0.000s timeout=5s spread=3s"),
-        ("p8472backup", *result),
+        ("p8472backup", level, f"Trusted time synchronized agreeing={agreeing}/4 now=2026-01-01T00:00:00+00:00"),
     ]
 
 
@@ -349,6 +347,7 @@ def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.Monke
         assert udp.recv.call_count == 2
 
 
+@pytest.mark.parametrize("isolated_worker", (True, False), ids=("isolated", "in-process"))
 @pytest.mark.parametrize(
     ("host", "protocol", "cert_days", "refresh_days", "trust", "error"),
     [
@@ -363,7 +362,17 @@ def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.Monke
     ],
 )
 def test_nts_tls_checks_identity_and_closes_with_alert(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, host: str, protocol: ssl.TLSVersion, cert_days: int, refresh_days: int | None, trust: str, error: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+    host: str,
+    protocol: ssl.TLSVersion,
+    cert_days: int,
+    refresh_days: int | None,
+    trust: str,
+    error: str,
+    isolated_worker: bool,
 ) -> None:
     openssl = pytest.importorskip("OpenSSL", minversion="26.4.0")
     pytest.importorskip("cryptography", minversion="49.0.0")
@@ -423,11 +432,14 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
     context.minimum_version = context.maximum_version = protocol
     context.set_alpn_protocols(["ntske/1"])
     context.load_cert_chain(leaf_path, key_path)
-    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as pool:
+    with socket.socket() as listener, socket.socket(type=socket.SOCK_DGRAM) as udp, ThreadPoolExecutor(max_workers=1) as pool:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(3.0)
         address = ("127.0.0.1", listener.getsockname()[1])
+        udp.bind(("127.0.0.1", 0))
+        udp.settimeout(3.0)
+        key_response = bytes.fromhex("800100020000 00040002000f 00050004636f6f6b") + struct.pack("!HHH", 7, 2, udp.getsockname()[1]) + bytes.fromhex("80000000")
 
         def serve() -> bool:
             try:
@@ -437,13 +449,36 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
                     with context.wrap_socket(tcp, server_side=True) as channel:
                         if channel.recv(4096) != _nts._NTS_KEY_REQUEST:
                             return False
-                        channel.sendall(bytes.fromhex("800100020000 00040002000f 00050004636f6f6b 80000000"))
+                        channel.sendall(key_response)
                         channel.unwrap().close()
             except OSError:
                 return False
             return True
 
-        # Exercise the real isolated worker and stop immediately after the TLS exchange.
+        server = pool.submit(serve)
+        if not isolated_worker:
+            connect = socket.create_connection
+            monkeypatch.setattr(socket, "create_connection", lambda _address, timeout: connect(address, timeout))
+            server_time = cert_date.timestamp()
+            receive = Mock(side_effect=lambda *_: (server_time, server_time, 0.001, _nts.monotonic()))
+            monkeypatch.setattr(_nts, "_receive_response", receive)
+            _nts._run_worker(_nts.monotonic() + 5.0, [host], clock.now() if refresh_days is not None else None)
+            stdout, stderr = capsys.readouterr()
+            assert not stderr
+            if error == "Complete TLS exchange":
+                index, outcome, lower, upper, sent, received = stdout.split()
+                assert (index, outcome) == ("0", "sample")
+                assert float(lower) <= server_time <= float(upper)
+                assert float(sent) <= float(received)
+                assert udp.recv(4096)
+                receive.assert_called_once()
+            else:
+                assert stdout.startswith("0 error ") and error in stdout
+                receive.assert_not_called()
+            assert server.result(timeout=4.0) is (error == "Complete TLS exchange")
+            return
+
+        # Also exercise production process isolation through TLS shutdown.
         worker = tmp_path / "loopback_worker.py"
         worker.write_text(
             dedent(f"""\
@@ -461,7 +496,6 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
             encoding="utf-8",
         )
         monkeypatch.setattr(_nts, "_WORKER", worker)
-        server = pool.submit(serve)
         with pytest.raises(TrustedTimeError, match="No trusted time quorum"):
             asyncio.run(clock.synchronize())
         assert server.result(timeout=4.0) is (error == "Complete TLS exchange")
@@ -541,6 +575,56 @@ def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch
         assert process.returncode == -signal.SIGKILL
 
     asyncio.run(cancel_collection())
+
+
+def test_nts_uses_complete_measurements_within_the_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    worker = tmp_path / "worker.py"
+    records = "\n".join(
+        (
+            f"0 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
+            f"1 sample {_EPOCH + 1} {_EPOCH - 1} 10.0 11.0",
+            f"2 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 16.0",
+            f"3 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
+        )
+    )
+    worker.write_text(f"print({records!r}, end='')\n", encoding="utf-8")
+    monkeypatch.setattr(_nts, "_WORKER", worker)
+    monkeypatch.setattr(_nts, "monotonic", lambda: 10.0)
+
+    with caplog.at_level(logging.INFO, logger="p8472backup"):
+        assert asyncio.run(_nts.collect(_SOURCES, 5.0)) == [(_EPOCH - 1, _EPOCH + 1, 10.0, 11.0)]
+
+    assert caplog.messages[-3:] == [
+        "Trusted time source rejected host=two.example reason=invalid NTS measurement interval",
+        "Trusted time source rejected host=three.example reason=invalid NTS measurement interval",
+        "Trusted time source timed out host=four.example",
+    ]
+
+
+@pytest.mark.parametrize("mode", ("dev", "prod"))
+@pytest.mark.parametrize("detail", ("certificate backend unavailable", ""))
+def test_nts_worker_failure_reports_once_on_server_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], mode: str, detail: str) -> None:
+    (tmp_path / "server.toml").touch()
+    worker = tmp_path / "worker.py"
+    worker.write_text(f"import sys\nprint('worker output')\nsys.stderr.write({detail!r})\nraise SystemExit(2)\n", encoding="utf-8")
+    monkeypatch.setattr(_nts, "_WORKER", worker)
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.server.nts"))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("P8472BACKUP_ENV", mode)
+
+    with pytest.raises(SystemExit) as failure:
+        main.main()
+
+    assert failure.value.code == 1
+    reason = ascii(detail) if detail else "exit status 2"
+    error = f"Server stopped: Trusted time synchronization failed: Trusted time NTS worker failed: {reason}\n"
+    stdout, stderr = capsys.readouterr()
+    if mode == "prod":
+        assert not stdout
+        assert stderr == f"<6>Starting server\n<6>Getting trusted time with NTS\n<3>{error}"
+    else:
+        assert stdout == "INFO Starting server\nINFO Getting trusted time with NTS\n"
+        assert stderr == f"ERROR {error}"
 
 
 def test_server_logs_startup_failure_once_and_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:

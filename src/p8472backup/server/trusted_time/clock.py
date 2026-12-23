@@ -104,10 +104,8 @@ class TrustedTime:
         if (metrics := current_metrics.get()) is not None:
             metrics.last_sync.set(synchronized_at.timestamp())
             metrics.agreeing_sources.set(agreeing)
-        if agreeing < len(self._sources):
-            Log.warning("Trusted time synchronized with %d of %d sources agreeing", agreeing, len(self._sources))
-        else:
-            Log.info("Trusted time synchronized sources=%d now=%s timezone=UTC", agreeing, synchronized_at.isoformat(timespec="seconds"))
+        log = Log.warning if agreeing < len(self._sources) else Log.info
+        log("Trusted time synchronized agreeing=%d/%d now=%s", agreeing, len(self._sources), synchronized_at.isoformat(timespec="seconds"))
 
     async def run(self) -> None:
         """Refresh an initialized clock until failure or task cancellation."""
