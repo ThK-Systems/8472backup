@@ -10,6 +10,7 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client import main as client_main, recovery_state, state
 from p8472backup.client.recovery_state import export_state, import_state, recovery_keygen
+from p8472backup.common.log import Log
 
 
 @pytest.fixture
@@ -36,7 +37,7 @@ def registered_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_recovery_state_commands_round_trip(tmp_path: Path, registered_state: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(client_main.Log, "configure", lambda **_kwargs: None)
+    monkeypatch.setattr(Log, "configure", lambda **_kwargs: None)
     private, public = tmp_path / "offline-key", tmp_path / "recipient"
     sealed, restored = tmp_path / "export", tmp_path / "restored.toml"
     client_main.main(["recovery-keygen", str(private), str(public)])
