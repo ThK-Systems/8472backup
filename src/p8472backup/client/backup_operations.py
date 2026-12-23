@@ -163,7 +163,7 @@ class BackupOperations:
         except ValueError:
             raise ValueError(f"Invalid protected key response for key domain {key_id}") from None
         try:
-            return unprotect_key(protected_key, state.passphrase, client_id=state.client_id, key_id=key_id)
+            return unprotect_key(protected_key, state.passphrase, client_id=state.client_id, key_id=key_id, argon2id=state.argon2id)
         except InvalidTag:
             raise ValueError(f"Could not unlock key domain {key_id}: wrong passphrase or damaged protected key") from None
 

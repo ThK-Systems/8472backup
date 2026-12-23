@@ -134,7 +134,7 @@ def test_init_creates_state_and_refuses_to_register_again(client_home: Path, mon
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
         patch.object(Log, "error") as error,
-        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")),
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])),
         patch.object(RepositoryOperations, "_init_repository") as register,
     ):
         main.main(args)
@@ -184,7 +184,7 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     with (
         patch.object(Log, "configure"),
         patch.object(ClientConnection, "exchange") as exchange,
-        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")) as verify,
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])) as verify,
         patch.object(repository_operations, "prepare_ssh_connection", side_effect=AssertionError("Unexpected SSH setup")),
         patch("builtins.input", side_effect=AssertionError("Unexpected prompt") if unattended else ("Y", "Y")) as prompt,
     ):
@@ -358,6 +358,8 @@ def test_state_reports_conflicts_without_overwriting(pending_state: Path) -> Non
         pytest.fail("Invalid state was accepted")
     with pytest.raises(ValueError, match="Passphrase does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "different"):
         pytest.fail("Invalid state was accepted")
+    with pytest.raises(ValueError, match="Argon2id parameters do not match"), state.prepare_client_state("backup.example.net", ("firstset",), argon2id=(129, 3, 4)):
+        pytest.fail("A different Argon2id configuration was accepted")
     with pytest.raises(ValueError, match="Configured client ID does not match"), state.prepare_client_state("backup.example.net", ("firstset",), "original", client_id=UUID(int=1)):
         pytest.fail("A different client ID was accepted")
     with pytest.raises(ValueError, match="Requested SSH setup does not match the pending state"), state.prepare_client_state("backup.example.net", ("firstset",), ssh_preconfigured=True):

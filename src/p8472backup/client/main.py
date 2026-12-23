@@ -20,6 +20,7 @@ from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
 from p8472backup.protocol.backup import MAX_SNAPSHOT_COMMENT_CHARS
 from p8472backup.protocol.header import MAX_VERSION_BYTES, Action
+from p8472backup.protocol.protected_key import parse_argon2id
 
 
 class _MainParser(argparse.ArgumentParser):
@@ -50,6 +51,7 @@ def main(argv: list[str] | None = None) -> None:
     init_sets.add_argument("--path", metavar="PATH", help="Create and register one backup set for this path")
     init.add_argument("--hash", type=ObjectIdHash, choices=tuple(ObjectIdHash), default=ObjectIdHash.BLAKE3, help="Object ID hash for the new sets (default: blake3)")
     init.add_argument("--passphrase", help="Use this passphrase for the shared backup key domain")
+    init.add_argument("--argon2id", type=parse_argon2id, metavar="MEMORYM,PASSES,LANES", help="Set key protection costs (e.g. 256M,3,4; minimum 128M,3,4)")
     init.add_argument("--uuid", type=UUID, metavar="UUID", help="Use this UUID for the client registration")
     init.add_argument("--skip-ssh", action="store_true", help="Use prepared SSH with --uuid or P8472BACKUP_CLIENT_ID")
     init.add_argument("--unattended", action="store_true", help="Initialize without prompts (implies --skip-ssh)")
@@ -60,6 +62,17 @@ def main(argv: list[str] | None = None) -> None:
     domain.add_argument("--key-domain", type=UUID, metavar="UUID", help="Reuse an existing key domain (default: the repository's domain)")
     domain.add_argument("--new-key-domain", action="store_true", help="Create a separate key domain for this set")
     commands.add_parser("list-state", parents=[server_options], help="Show local client, set and key domain IDs")
+    recovery_keygen = commands.add_parser("recovery-keygen", help="Create an offline recovery recipient")
+    recovery_keygen.add_argument("private_key", type=Path, metavar="PRIVATE-KEY")
+    recovery_keygen.add_argument("public_key", type=Path, metavar="PUBLIC-KEY")
+    state_export = commands.add_parser("export-state", parents=[server_options], help="Encrypt one client's recovery state")
+    state_export.add_argument("--recipient", type=Path, required=True, metavar="PUBLIC-KEY")
+    state_export.add_argument("--fingerprint", required=True, metavar="SHA256")
+    state_export.add_argument("output", type=Path, metavar="EXPORT")
+    state_import = commands.add_parser("import-state", help="Decrypt an export to a new client state file")
+    state_import.add_argument("--private-key", type=Path, required=True, metavar="PRIVATE-KEY")
+    state_import.add_argument("source", type=Path, metavar="EXPORT")
+    state_import.add_argument("output", type=Path, metavar="STATE-TOML")
     repo_info = commands.add_parser("repo-info", parents=[server_options], help="Show repository information and pack storage usage")
     repo_info.add_argument("--set", dest="set_name", metavar="NAME", help="Show information for this registered backup set")
     remove_set = commands.add_parser("remove-set", parents=[server_options], help="Remove a backup set on the server")
@@ -133,6 +146,7 @@ def main(argv: list[str] | None = None) -> None:
                         selected_sets=args.sets,
                         path=args.path,
                         passphrase=args.passphrase,
+                        argon2id=args.argon2id,
                         skip_ssh=args.skip_ssh,
                         unattended=args.unattended,
                         id_hash=args.hash,
@@ -142,6 +156,18 @@ def main(argv: list[str] | None = None) -> None:
                     operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
                 case "list-state":
                     operations.list_state(server=args.server)
+                case "recovery-keygen":
+                    from p8472backup.client.recovery_state import recovery_keygen as generate_recovery_key
+
+                    print(generate_recovery_key(args.private_key, args.public_key))
+                case "export-state":
+                    from p8472backup.client.recovery_state import export_state
+
+                    export_state(args.server, args.recipient, args.fingerprint, args.output)
+                case "import-state":
+                    from p8472backup.client.recovery_state import import_state
+
+                    import_state(args.private_key, args.source, args.output)
                 case "repo-info":
                     operations.repo_info(server=args.server, name=args.set_name)
                 case "remove-set":

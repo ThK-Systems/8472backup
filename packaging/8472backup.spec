@@ -23,7 +23,7 @@ BuildRequires:  maturin
 BuildRequires:  pyproject-rpm-macros
 BuildRequires:  python3-devel >= 3.14
 BuildRequires:  python3dist(cython) >= 3.2
-BuildRequires:  python3dist(cryptography)
+BuildRequires:  python3dist(cryptography) >= 49.0.0
 BuildRequires:  python3dist(installer)
 BuildRequires:  python3dist(pip)
 BuildRequires:  python3dist(setuptools) >= 82.0.1
@@ -39,15 +39,15 @@ and server-enforced snapshot retention.
 Summary:        Encrypted backup repository server
 BuildArch:      noarch
 Requires:       python3 >= 3.14
-Requires:       python3dist(cryptography)
+Requires:       python3dist(cryptography) >= 49.0.0
 Requires:       python3dist(pyopenssl)
 Requires:       python3dist(prometheus-client)
 Requires:       ca-certificates
-Requires:       openssh-clients
+Requires:       openssh-clients >= 10.6
 Requires:       tzdata
 Requires(pre):  shadow-utils
 Requires(pre):  bash
-Recommends:     openssh-server
+Recommends:     openssh-server >= 10.6
 %{?systemd_requires}
 
 %description server
@@ -59,9 +59,9 @@ Summary:        Encrypted backup and recovery client
 License:        AGPL-3.0-only AND Apache-2.0 AND MIT AND Unicode-3.0 AND (Apache-2.0 WITH LLVM-exception)
 Requires:       python(abi) = %{python3_version}
 Provides:       bundled(python3dist(blake3)) = %{blake3_version}
-Requires:       python3dist(cryptography)
+Requires:       python3dist(cryptography) >= 49.0.0
 Requires:       python3dist(lz4)
-Requires:       openssh-clients
+Requires:       openssh-clients >= 10.6
 Recommends:     fuse3
 Recommends:     python3dist(pyfuse3)
 
@@ -128,7 +128,7 @@ install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8
 install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
     samples/client-config/*.toml samples/client-config/samples.exclude
 install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
-    samples/server-config/server-config.toml samples/systemd/8472backupd.service.d/10-strict.conf
+    samples/server-config/server-config.toml samples/server-config/sshd_config samples/systemd/8472backupd.service.d/10-strict.conf
 install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1
 install -D -t %{buildroot}%{_mandir}/man8 -m 0644 packaging/man/*.8
 install -D -m 0644 packaging/completions/8472backup %{buildroot}%{_datadir}/bash-completion/completions/8472backup

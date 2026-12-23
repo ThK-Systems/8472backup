@@ -15,7 +15,9 @@ from p8472backup.common.error import InconsistentStateError
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
-_PUBLIC_KEY_TYPES = (b"ssh-ed25519", b"ssh-mldsa44-ed25519")
+SSH_KEY_TYPE = "mldsa44-ed25519"
+SSH_KEY_ALGORITHM = f"ssh-{SSH_KEY_TYPE}"
+_PUBLIC_KEY_TYPES = (b"ssh-ed25519", SSH_KEY_ALGORITHM.encode("ascii"))
 _HOST_KEY_ALIAS = re.compile(r"[a-zA-Z0-9._:%-]+|\[[a-zA-Z0-9._:%-]+\]:[0-9]+")
 CLIENT_SSH_IDENTITY = "8472backup-client"
 
@@ -32,6 +34,12 @@ def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pin
             "-T",
             "-o",
             "BatchMode=yes",
+            "-o",
+            "KexAlgorithms=mlkem768x25519-sha256",
+            "-o",
+            f"HostKeyAlgorithms={SSH_KEY_ALGORITHM}",
+            "-o",
+            f"PubkeyAcceptedAlgorithms={SSH_KEY_ALGORITHM}",
             "-o",
             "StrictHostKeyChecking=yes",
             "-o",
@@ -101,7 +109,7 @@ def check_private_key(path: Path) -> None:
         raise PermissionError(f"SSH file must be a regular file owned by the current user with mode 0600: {path}")
 
 
-def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = "ed25519") -> tuple[Path, bytes]:
+def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = SSH_KEY_TYPE) -> tuple[Path, bytes]:
     """Create or reuse an SSH identity and publish its matching public key."""
     directory = ssh_directory()
     private = directory / name
@@ -128,6 +136,8 @@ def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = "ed25519") -
         if result.returncode != 0:
             raise ValueError(f"Unable to read the public key for SSH identity: {private}")
         key = normalize_public_key(result.stdout)
+        if key.split(b" ", 1)[0] != f"ssh-{key_type}".encode("ascii"):
+            raise ValueError(f"SSH identity {private} must use {key_type}. Provision and authorize a matching key for the existing client UUID.")
         entry = key + b" " + comment.encode("utf-8")
         saved = None
         mode = 0o600

@@ -59,6 +59,38 @@ The :doc:`integrations/ansible` collection saves client state automatically
 after registration and backup-set changes. It also provides a task to save
 state after manual changes.
 
+.. _pqc-state-export:
+
+Export state for an offline recovery key
+----------------------------------------
+
+Generate a recipient on an offline machine. Keep the private key in
+protected offline storage. Transfer the public key to the backup client
+and record the printed SHA-256 fingerprint independently.
+
+.. code-block:: console
+
+   $ 8472backup recovery-keygen recovery.key recovery.pub
+   $ 8472backup export-state --server backup.example.net \
+       --recipient recovery.pub --fingerprint VERIFIED_SHA256 backup.example.net.state
+
+Keep the encrypted export and its original state filename in your recovery
+copy. The export encrypts one server's state with HPKE using X-Wing
+(ML-KEM-768 and X25519), HKDF-SHA-256 and AES-256-GCM. Keep the export in
+trusted recovery storage so that the replacement client receives the export
+created by your backup client.
+
+On the replacement client, first create the state directories as described
+below. Attach the offline key and decrypt directly to a new state file.
+
+.. code-block:: console
+
+   $ 8472backup import-state --private-key /mnt/offline/recovery.key \
+       backup.example.net.state /var/lib/8472backup/state/backup.example.net.toml
+
+Then restore the SSH credentials and verify the host fingerprint as described
+below. Save them separately when preparing the recovery copy.
+
 Prepare the replacement client
 ------------------------------
 

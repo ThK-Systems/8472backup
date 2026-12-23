@@ -4,7 +4,7 @@ Quick Start
 This example backs up the client's ``Documents`` directory in push mode. First
 complete :doc:`installation` on both hosts. Run the commands on the client as
 the same user and replace ``backup-server.example.net`` with your server's
-address.
+address. The client and the :ref:`backup-sshd` require OpenSSH 10.6 or later.
 
 1. Initialize the client
 ------------------------

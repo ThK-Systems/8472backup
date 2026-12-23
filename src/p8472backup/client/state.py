@@ -17,7 +17,7 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.protocol.protected_key import ProtectedKey
+from p8472backup.protocol.protected_key import DEFAULT_ARGON2ID, Argon2idParameters, ProtectedKey, format_argon2id, parse_argon2id, validate_argon2id
 
 
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
@@ -51,6 +51,7 @@ class ClientState:
     backup_set_keys: dict[str, UUID] = field(default_factory=dict[str, UUID], kw_only=True)
     pending_backup_sets: dict[str, PendingBackupSet] = field(default_factory=dict[str, PendingBackupSet], kw_only=True)
     ssh_preconfigured: bool = field(default=False, kw_only=True)
+    argon2id: Argon2idParameters = field(default=DEFAULT_ARGON2ID, kw_only=True)
 
     def key_id_for_set(self, set_id: UUID) -> UUID:
         """Find the key domain of an archived set, including retired sets."""
@@ -78,6 +79,8 @@ class ClientState:
         )
         if self.repository_deleted:
             lines.append("repository_deleted = true")
+        if self.argon2id != DEFAULT_ARGON2ID:
+            lines.append(f'argon2id = "{format_argon2id(self.argon2id)}"')
         lines.extend(("", f'[key_domains."{key_id}"]', f"passphrase = {_quote(self.passphrase)}"))
         for domain in sorted(set(self.backup_set_keys.values()) - {self.default_key_id}):
             lines.extend(("", f'[key_domains."{domain}"]', f"passphrase = {_quote(self.passphrase)}"))
@@ -101,11 +104,20 @@ class ClientState:
 
 @contextmanager
 def prepare_client_state(
-    server: str, backup_sets: tuple[str, ...], passphrase: str | None = None, *, client_id: UUID | None = None, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, ssh_preconfigured: bool = False
+    server: str,
+    backup_sets: tuple[str, ...],
+    passphrase: str | None = None,
+    *,
+    client_id: UUID | None = None,
+    id_hash: ObjectIdHash = ObjectIdHash.BLAKE3,
+    ssh_preconfigured: bool = False,
+    argon2id: Argon2idParameters | None = None,
 ) -> Iterator[tuple[Path, ClientState, int]]:
     """Prepare state under lock and publish it after the caller writes and registers it."""
     if passphrase == "":
         raise ValueError("Passphrase must not be empty")
+    if argon2id is not None:
+        validate_argon2id(argon2id)
     fqdn, ip = _resolve_server(server)
     directory = _STATE_DIRECTORY
     root = directory.parent
@@ -146,6 +158,7 @@ def prepare_client_state(
                 backup_set_hashes=dict.fromkeys(backup_sets, id_hash),
                 backup_set_keys={name: uuid4() for name in backup_sets[1:]},
                 ssh_preconfigured=ssh_preconfigured,
+                argon2id=argon2id or DEFAULT_ARGON2ID,
             )
         else:
             if state.fqdn != fqdn or ((literal_ip or filename == ip) and state.ip != ip):
@@ -158,6 +171,8 @@ def prepare_client_state(
                 raise ValueError(f"Requested object ID hash {id_hash} does not match the pending state: {pending}")
             if passphrase is not None and passphrase != state.passphrase:
                 raise ValueError(f"Passphrase does not match the pending state: {pending}")
+            if argon2id is not None and argon2id != state.argon2id:
+                raise ValueError(f"Argon2id parameters do not match the pending state: {pending}")
             if state.ssh_preconfigured != ssh_preconfigured:
                 raise ValueError(f"Requested SSH setup does not match the pending state: {pending}")
 
@@ -310,72 +325,80 @@ def _read_state(path: Path) -> ClientState:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
             raise PermissionError(f"Client state must be a regular file owned by the client user with mode 0600: {path}")
-        try:
-            data = tomllib.load(stream)
-            server = data["server"]
-            client = data["client"]
-            repository_deleted = client.get("repository_deleted", False)
-            if not isinstance(repository_deleted, bool):
+        return parse_client_state(stream.read(), source=path)
+
+
+def parse_client_state(content: bytes, *, source: Path) -> ClientState:
+    """Validate a saved client state before using or publishing it."""
+    try:
+        data = tomllib.loads(content.decode("utf-8"))
+        server = data["server"]
+        client = data["client"]
+        argon2id = parse_argon2id(client["argon2id"]) if "argon2id" in client else DEFAULT_ARGON2ID
+        validate_argon2id(argon2id)
+        repository_deleted = client.get("repository_deleted", False)
+        if not isinstance(repository_deleted, bool):
+            raise ValueError
+        ssh_preconfigured = server.get("ssh_preconfigured", False)
+        if server["mode"] != "push" or not isinstance(ssh_preconfigured, bool):
+            raise ValueError
+        key = client["default_key_id"]
+        passphrase = data["key_domains"][key]["passphrase"]
+        if not isinstance(passphrase, str) or not passphrase:
+            raise ValueError
+        fqdn = server.get("fqdn")
+        if fqdn is not None and (not isinstance(fqdn, str) or _as_fqdn(fqdn) != fqdn):
+            raise ValueError
+        ip = server["ip"]
+        if not isinstance(ip, str):
+            raise ValueError
+        default_key_id = UUID(key)
+        backup_sets: dict[str, UUID] = {}
+        backup_set_keys: dict[str, UUID] = {}
+        backup_set_hashes: dict[str, ObjectIdHash] = {}
+        deleted_backup_sets: set[str] = set()
+        for name, entry in data["backup_sets"].items():
+            set_key = UUID(entry["key_id"])
+            if data["key_domains"][str(set_key)]["passphrase"] != passphrase:
                 raise ValueError
-            ssh_preconfigured = server.get("ssh_preconfigured", False)
-            if server["mode"] != "push" or not isinstance(ssh_preconfigured, bool):
+            if set_key != default_key_id:
+                backup_set_keys[name] = set_key
+            deleted = entry.get("deleted", False)
+            if not isinstance(deleted, bool):
                 raise ValueError
-            key = client["default_key_id"]
-            passphrase = data["key_domains"][key]["passphrase"]
-            if not isinstance(passphrase, str) or not passphrase:
-                raise ValueError
-            fqdn = server.get("fqdn")
-            if fqdn is not None and (not isinstance(fqdn, str) or _as_fqdn(fqdn) != fqdn):
-                raise ValueError
-            ip = server["ip"]
-            if not isinstance(ip, str):
-                raise ValueError
-            default_key_id = UUID(key)
-            backup_sets: dict[str, UUID] = {}
-            backup_set_keys: dict[str, UUID] = {}
-            backup_set_hashes: dict[str, ObjectIdHash] = {}
-            deleted_backup_sets: set[str] = set()
-            for name, entry in data["backup_sets"].items():
-                set_key = UUID(entry["key_id"])
-                if data["key_domains"][str(set_key)]["passphrase"] != passphrase:
-                    raise ValueError
-                if set_key != default_key_id:
-                    backup_set_keys[name] = set_key
-                deleted = entry.get("deleted", False)
-                if not isinstance(deleted, bool):
-                    raise ValueError
-                if deleted:
-                    deleted_backup_sets.add(name)
-                backup_sets[name] = UUID(entry["id"])
-                backup_set_hashes[name] = ObjectIdHash(entry["hash"])
-            pending_backup_sets: dict[str, PendingBackupSet] = {}
-            for name, value in data.get("pending_backup_sets", {}).items():
-                if isinstance(value, str):
-                    pending_backup_sets[name] = PendingBackupSet(ObjectIdHash(value), default_key_id)
+            if deleted:
+                deleted_backup_sets.add(name)
+            backup_sets[name] = UUID(entry["id"])
+            backup_set_hashes[name] = ObjectIdHash(entry["hash"])
+        pending_backup_sets: dict[str, PendingBackupSet] = {}
+        for name, value in data.get("pending_backup_sets", {}).items():
+            if isinstance(value, str):
+                pending_backup_sets[name] = PendingBackupSet(ObjectIdHash(value), default_key_id)
+            else:
+                domain = UUID(value["key_id"])
+                id_hash = ObjectIdHash(value["hash"])
+                if "protected_key" in value:
+                    set_id = UUID(value["set_id"])
+                    protected = ProtectedKey.from_record(loads(value["protected_key"]))
+                    pending_backup_sets[name] = PendingBackupSet(id_hash, domain, set_id, protected)
                 else:
-                    domain = UUID(value["key_id"])
-                    id_hash = ObjectIdHash(value["hash"])
-                    if "protected_key" in value:
-                        set_id = UUID(value["set_id"])
-                        protected = ProtectedKey.from_record(loads(value["protected_key"]))
-                        pending_backup_sets[name] = PendingBackupSet(id_hash, domain, set_id, protected)
-                    else:
-                        pending_backup_sets[name] = PendingBackupSet(id_hash, domain)
-            if pending_backup_sets.keys() & backup_sets.keys():
-                raise ValueError
-            return ClientState(
-                fqdn,
-                str(ip_address(ip)),
-                UUID(client["client_id"]),
-                default_key_id,
-                passphrase,
-                backup_sets,
-                frozenset(deleted_backup_sets),
-                repository_deleted,
-                backup_set_hashes=backup_set_hashes,
-                backup_set_keys=backup_set_keys,
-                pending_backup_sets=pending_backup_sets,
-                ssh_preconfigured=ssh_preconfigured,
-            )
-        except AttributeError, KeyError, RecursionError, TypeError, ValueError:
-            raise ValueError(f"Invalid client state: {path}") from None
+                    pending_backup_sets[name] = PendingBackupSet(id_hash, domain)
+        if pending_backup_sets.keys() & backup_sets.keys():
+            raise ValueError
+        return ClientState(
+            fqdn,
+            str(ip_address(ip)),
+            UUID(client["client_id"]),
+            default_key_id,
+            passphrase,
+            backup_sets,
+            frozenset(deleted_backup_sets),
+            repository_deleted,
+            backup_set_hashes=backup_set_hashes,
+            backup_set_keys=backup_set_keys,
+            pending_backup_sets=pending_backup_sets,
+            ssh_preconfigured=ssh_preconfigured,
+            argon2id=argon2id,
+        )
+    except AttributeError, KeyError, RecursionError, TypeError, ValueError:
+        raise ValueError(f"Invalid client state: {source}") from None

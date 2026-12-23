@@ -3445,7 +3445,7 @@ def test_ssh_init_reports_missing_server_storage(tmp_path: Path, connector_envir
     async def check() -> None:
         async with open_unix_socket(tmp_path / "server.sock"):
             with pytest.raises(ValueError, match="storage.storage_root is not configured on the server"):
-                await RepositoryOperations()._init_repository("127.0.0.1", state, ["ssh"], b"")
+                await RepositoryOperations()._init_repository("127.0.0.1", state, ["ssh"])
 
     with patch.object(repository_operations, "prepare_ssh_connection", return_value=[connector, str(state.client_id)]):
         asyncio.run(check())

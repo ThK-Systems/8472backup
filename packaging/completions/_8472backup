@@ -10,6 +10,9 @@ subcommands=(
     'init:Initialize a backup repository'
     'add-set:Register a backup set'
     'list-state:Show local registration state'
+    'recovery-keygen:Create an offline recovery recipient'
+    'export-state:Encrypt one client state'
+    'import-state:Decrypt a saved client state'
     'repo-info:Show repository information'
     'remove-set:Remove a backup set'
     'remove-repo:Remove the repository'
@@ -40,7 +43,7 @@ case "$state" in
     arguments)
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
         case "$words[1]" in
-            init|server-list) ;;
+            init|server-list|recovery-keygen|import-state) ;;
             show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
             *) completion_options+=('--server=[Select a registered server]:server:') ;;
         esac
@@ -48,12 +51,22 @@ case "$state" in
             backup|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
         esac
         case "$words[1]" in
+            recovery-keygen)
+                completion_options+=('1:private key:_files' '2:public key:_files')
+                ;;
+            export-state)
+                completion_options+=('--recipient=[Verified public key file]:public key:_files' '--fingerprint=[SHA-256 fingerprint]:fingerprint:' '1:encrypted export:_files')
+                ;;
+            import-state)
+                completion_options+=('--private-key=[Offline private key file]:private key:_files' '1:encrypted export:_files' '2:state TOML:_files')
+                ;;
             init)
                 completion_options+=(
                     '(--path)*--sets=[Select backup sets by name]:backup sets:'
                     '(--sets)--path=[Create a backup set for this path]:source path:_files'
                     '--hash=[Select the object ID hash]:hash algorithm:(sha256 blake3)'
                     '--passphrase=[Set the shared backup passphrase]:passphrase:'
+                    '--argon2id=[Set Argon2id memory in MiB, passes and lanes]:MEMORYM,PASSES,LANES:_nothing'
                     '--uuid=[Set the client UUID]:client UUID:_nothing'
                     '--skip-ssh[Use prepared SSH settings]'
                     '--unattended[Initialize without prompts using prepared SSH]'

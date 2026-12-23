@@ -77,9 +77,9 @@ interactive setup. Both packages report the change in the installation output.
 On a systemd host the packages install and start ``8472backupd.service``.
 The server needs working NTS time sources to start.
 
-The package includes example configuration files. Keep the SSH service
-reachable from the client and make sure you can authorize the client key for
-the ``backup`` account when you register the client.
+Client and server need OpenSSH 10.6 or later with hybrid key exchange and
+signatures. Configure the reachable :ref:`backup-sshd` and authorize the
+hybrid client key for the ``backup`` account when registering the client.
 
 See :doc:`server-config` for service operation and configuration options.
 

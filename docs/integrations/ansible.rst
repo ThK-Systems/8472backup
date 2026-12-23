@@ -232,8 +232,9 @@ Playbook with SSH setup
 -----------------------
 
 The example assumes verified Ansible SSH access as root to the client and
-both servers. The backup servers listen on SSH port 22, offer an Ed25519 host
-key, and already have the ``backup`` account and the 8472backup server running.
+both servers. Prepare OpenSSH 10.6 or later on both ends and configure the
+:ref:`backup-sshd` on each server. Set ``p8472backup_ssh_port`` to the backup
+listener's port and ``p8472backup_host_key`` to its hybrid public host key.
 Use the server names under which they are reachable from the client.
 
 The playbook reads each host key over the trusted admin SSH connection and
@@ -241,12 +242,10 @@ pins it under its hostname. The UUID is derived from the inventory names of
 the client and server. Keep both names stable for subsequent runs. The same
 UUID goes into the forced command on the backup server and the ``init`` task.
 
-Install ``ansible.posix`` for the ``authorized_key`` task. Run from
-``ansible-collection/examples/`` after editing the inventory.
+Run from ``ansible-collection/examples/`` after editing the inventory.
 
 .. code-block:: console
 
-   $ ansible-galaxy collection install ansible.posix
    $ ansible-playbook -i inventory.yml init.yml --ask-vault-pass
 
 Download :download:`inventory.yml <../../ansible-collection/examples/inventory.yml>`,

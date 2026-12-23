@@ -12,12 +12,11 @@ from socket import getfqdn
 from subprocess import DEVNULL, TimeoutExpired, run
 
 from p8472backup.client.state import ClientState
-from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_command, ssh_directory
+from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, SSH_KEY_TYPE, check_private_key, ensure_ssh_key_pair, known_host_entries, normalize_public_key, pin_known_host, ssh_command, ssh_directory
 from p8472backup.protocol.header import MAX_PUBLIC_KEY_BYTES
 
 
-_PQC_TYPE = "mldsa44-ed25519"
-_LOCAL_HOST_PUBLIC_KEY = Path("/etc/ssh/ssh_host_ed25519_key.pub")
+_LOCAL_HOST_PUBLIC_KEY = Path("/etc/ssh/ssh_host_mldsa44_ed25519_key.pub")
 _HOST_KEY_FINGERPRINT = re.compile(rb"^debug1: Server host key: ([A-Za-z0-9@._+-]+) (SHA256:[A-Za-z0-9+/]{43})\r?$", re.MULTILINE)
 
 
@@ -30,7 +29,7 @@ def local_host_public_key() -> bytes:
     return normalize_public_key(data)
 
 
-async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path | None = None) -> tuple[str, list[str], bytes]:
+async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path | None = None) -> tuple[str, list[str]]:
     """Verify the host before preparing the client identity for registration."""
     server, host_alias, known_hosts = await asyncio.to_thread(_server_host, state, server)
     pinned = not state.ssh_preconfigured and host_alias != server
@@ -44,23 +43,15 @@ async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path |
         else:
             # Retain the SSH destination when the supplied name differs from the saved server name.
             pin_alias = f"8472backup-server-{state.client_id}"
-    command, diagnostic = await _verify_host_key(server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, ssh_config=ssh_config, pinned=pinned, port=port)
-    return server, command, diagnostic
+    command = await _verify_host_key(server, host_alias, state.ip, known_hosts, pin_alias=pin_alias, ssh_config=ssh_config, pinned=pinned, port=port)
+    return server, command
 
 
-async def prepare_ssh_connection(server: str, state: ClientState, command: list[str], diagnostic: bytes, *, ssh_config: Path | None = None) -> list[str]:
+async def prepare_ssh_connection(server: str, state: ClientState, command: list[str], *, ssh_config: Path | None = None) -> list[str]:
     """Prepare the client identity and request its authorization on the verified host."""
     if ssh_config is None:
-        key_type = "ed25519"
-        if not (ssh_directory() / CLIENT_SSH_IDENTITY).exists(follow_symlinks=False):
-            signatures = re.search(rb"server-sig-algs=<([^>]*)>", diagnostic)
-            pqc = f"ssh-{_PQC_TYPE}".encode()
-            if signatures is not None and pqc in signatures[1].split(b","):
-                status, local_keys, _ = await _command_output("ssh", "-Q", "key")
-                if status == 0 and pqc in local_keys.splitlines():
-                    key_type = _PQC_TYPE
         comment = f"8472backup-{state.client_id}@{getfqdn()}"
-        identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment, key_type=key_type)
+        identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment)
         key = public_key.decode("utf-8")
         command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))
     else:
@@ -92,6 +83,7 @@ def registered_ssh_command(state: ClientState, *, server: str | None = None, ssh
         if not pinned:
             raise ValueError(f"No pinned SSH host key for {host_alias}")
     command = ssh_command(host_alias, state.ip, ssh_config=ssh_config, pinned_hosts=None if state.ssh_preconfigured else known_hosts, port=port)
+    command.extend(("-o", "PreferredAuthentications=publickey"))
     if ssh_config is None and not state.ssh_preconfigured:
         identity = known_hosts.parent / CLIENT_SSH_IDENTITY
         if identity.exists(follow_symlinks=False):
@@ -151,7 +143,7 @@ async def _verify_host_key(
     ssh_config: Path | None = None,
     pinned: bool = False,
     port: int | None = None,
-) -> tuple[list[str], bytes]:
+) -> list[str]:
     fingerprint: str | None = None
     command = ssh_command(alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts if pinned else None, port=port)
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
@@ -188,7 +180,7 @@ async def _verify_host_key(
             if status != 0 or value is None:
                 raise ValueError("Unable to determine the SSH server port")
             port = int(value[1])
-        _, keys, _ = await _command_output("ssh-keyscan", "-T", "5", "-p", str(port), "--", ip)
+        _, keys, _ = await _command_output("ssh-keyscan", "-t", SSH_KEY_TYPE, "-T", "5", "-p", str(port), "--", ip)
         aliases = (alias,) if alias == pin_alias else (alias, pin_alias)
         for line in keys.splitlines():
             fields = line.split()
@@ -208,7 +200,8 @@ async def _verify_host_key(
         offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
         if offered is None or offered[2].decode("ascii") != fingerprint:
             raise ValueError("The SSH host key does not match the trusted fingerprint")
-    return command, diagnostic
+    command.extend(("-o", "PreferredAuthentications=publickey"))
+    return command
 
 
 def _fingerprint(blob: bytes) -> str:

@@ -8,6 +8,7 @@ _8472backup()
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
             server-list server-version show-set-config init add-set list-state repo-info
+            recovery-keygen export-state import-state
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -19,9 +20,15 @@ _8472backup()
             options+=' --version'
             start=1
             ;;
-        server-list) ;;
+        server-list|recovery-keygen) ;;
+        export-state)
+            options+=' --server --recipient --fingerprint'
+            ;;
+        import-state)
+            options+=' --private-key'
+            ;;
         init)
-            options+=' --sets --path --hash --passphrase --uuid --skip-ssh --unattended'
+            options+=' --sets --path --hash --passphrase --argon2id --uuid --skip-ssh --unattended'
             ;;
         add-set)
             options+=' --server --hash --key-domain --new-key-domain'
@@ -57,7 +64,7 @@ _8472backup()
         backup|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
-    local value_options='--server --sets --path --hash --passphrase --uuid --key-domain --comment --set --newest --snapshot --strip-components -o'
+    local value_options='--server --sets --path --hash --passphrase --argon2id --uuid --key-domain --comment --set --newest --snapshot --strip-components --private-key --recipient --fingerprint -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"
@@ -83,10 +90,12 @@ _8472backup()
 
     case "$argument" in
         --hash) mapfile -t COMPREPLY < <(compgen -W 'sha256 blake3' -- "$cur") ;;
-        --path) _filedir ;;
+        --path|--private-key|--recipient) _filedir ;;
         '')
             if [[ -z $end_options && $cur == -* ]]; then
                 mapfile -t COMPREPLY < <(compgen -W "$options" -- "$cur")
+            elif [[ $command == recovery-keygen || $command == export-state || $command == import-state ]]; then
+                _filedir
             elif ((positional == 0)); then
                 case "$command" in
                     mount) _filedir -d ;;

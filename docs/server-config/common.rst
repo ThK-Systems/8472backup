@@ -24,6 +24,29 @@ the Unix socket. Keep the authorized keys and SSH settings under
 See the `packaged unit on GitHub
 <https://github.com/ThK-Systems/8472backup/blob/master/samples/systemd/8472backupd.service>`_.
 
+.. _backup-sshd:
+
+SSH for backups
+---------------
+
+Use OpenSSH 10.6 or later. Generate the hybrid host key with
+``sudo ssh-keygen -A`` and confirm that the backup listener uses
+``/etc/ssh/ssh_host_mldsa44_ed25519_key``. An independent backup listener can
+use the :download:`sample sshd configuration <../../samples/server-config/sshd_config>`.
+The sample uses port 2222. Set ``Port 2222`` in the matching client SSH
+configuration. On a shared machine, restrict the ``backup`` account to the
+backup listener with ``DenyUsers backup`` in the administrative listener.
+Validate the new configuration with ``sshd -t -f PATH`` before starting it.
+
+Authorize each hybrid client key using the existing restricted
+``8472backup-connector CLIENT-UUID`` command. For existing registrations,
+generate an ``mldsa44-ed25519`` client key and authorize it for the same
+UUID. For managed SSH, install it as ``~/.ssh/8472backup-client``. Verify the
+new host fingerprint independently before replacing the old pin, and keep
+the existing endpoint name and registration alias when updating the entry.
+Check ``8472backup server-version`` with the new keys before relying on
+scheduled backups.
+
 Service hardening
 -----------------
 

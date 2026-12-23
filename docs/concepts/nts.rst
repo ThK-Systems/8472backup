@@ -20,6 +20,13 @@ protects its integrity. The backup server compares sources to check that they
 agree on the time.
 See `RFC 8915 <https://www.rfc-editor.org/rfc/rfc8915.html>`__.
 
+For each source, the server first attempts TLS 1.3 with an ML-DSA server
+signature. This connection also needs a hybrid ML-KEM key exchange and a
+verified ML-DSA certificate path. If the TLS backend or source cannot
+negotiate that profile, the server logs ``Trusted time NTS fallback`` with
+the source and reason. The fallback uses standard TLS 1.3 with certificate
+and hostname validation. Accepted samples report their TLS profile.
+
 Each accepted reply contributes a range of plausible UTC times. The server
 requires overlapping ranges from a majority of its configured sources and
 rejects ambiguous agreement. Between synchronizations, it advances its UTC

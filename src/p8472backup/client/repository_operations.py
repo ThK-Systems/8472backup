@@ -22,14 +22,29 @@ from p8472backup.common.log import Log
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY
 from p8472backup.common.terminal import display_width
 from p8472backup.protocol.header import MAX_ERROR_BYTES, MAX_INIT_BYTES, MAX_LIST_BYTES, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, InitSubAction
-from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
+from p8472backup.protocol.protected_key import DEFAULT_ARGON2ID, KEY_SIZE, Argon2idParameters, ProtectedKey, format_argon2id
 
 
 class RepositoryOperations:
     """Run repository and backup-set commands against the selected server."""
 
-    def init(self, server: str, *, selected_sets: list[str] | None, passphrase: str | None, skip_ssh: bool, unattended: bool, id_hash: ObjectIdHash = ObjectIdHash.BLAKE3, path: str | None = None, client_id: UUID | None = None) -> None:
+    def init(
+        self,
+        server: str,
+        *,
+        selected_sets: list[str] | None,
+        passphrase: str | None,
+        skip_ssh: bool,
+        unattended: bool,
+        id_hash: ObjectIdHash = ObjectIdHash.BLAKE3,
+        path: str | None = None,
+        client_id: UUID | None = None,
+        argon2id: Argon2idParameters | None = None,
+    ) -> None:
         """Create client state and publish it after repository registration."""
+        if argon2id is not None and any(value < floor for value, floor in zip(argon2id, DEFAULT_ARGON2ID, strict=True)):
+            Log.warning("Ignoring --argon2id %s: minimum is %s in each field", format_argon2id(argon2id), format_argon2id(DEFAULT_ARGON2ID))
+            argon2id = None
         if not unattended:
             uid = geteuid()
             try:
@@ -65,12 +80,15 @@ class RepositoryOperations:
                 raise ValueError("Specify --uuid or set P8472BACKUP_CLIENT_ID to the UUID in the server's forced command")
             client_id = UUID(client_id_text)
 
-        with prepare_client_state(server, sets, passphrase, client_id=client_id, id_hash=id_hash, ssh_preconfigured=ssh_preconfigured) as (state_path, state, directory_fd), asyncio.Runner() as runner:
+        with (
+            prepare_client_state(server, sets, passphrase, client_id=client_id, id_hash=id_hash, ssh_preconfigured=ssh_preconfigured, argon2id=argon2id) as (state_path, state, directory_fd),
+            asyncio.Runner() as runner,
+        ):
             if ssh_preconfigured or path is not None:
                 ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
             else:
                 ssh_config = self._choose_ssh_config()
-            ssh_server, command, diagnostic = runner.run(verify_ssh_host(server, state, ssh_config=ssh_config))
+            ssh_server, command = runner.run(verify_ssh_host(server, state, ssh_config=ssh_config))
 
             if not state_path.exists(follow_symlinks=False):
                 write_client_state(state_path, state, directory_fd)
@@ -86,7 +104,7 @@ class RepositoryOperations:
                 print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
             if not ssh_preconfigured and path is None:
                 save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
-            runner.run(self._init_repository(ssh_server, state, command, diagnostic, ssh_config=ssh_config))
+            runner.run(self._init_repository(ssh_server, state, command, ssh_config=ssh_config))
 
         if unattended:
             return
@@ -271,9 +289,9 @@ class RepositoryOperations:
         """Generate a domain key and wrap it with the local passphrase."""
         from p8472backup.client.encryption import protect_key
 
-        return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+        return protect_key(token_bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id, argon2id=state.argon2id)
 
-    async def _init_repository(self, server: str, state: ClientState, command: list[str], diagnostic: bytes, *, ssh_config: Path | None = None) -> None:
+    async def _init_repository(self, server: str, state: ClientState, command: list[str], *, ssh_config: Path | None = None) -> None:
         """Register the client and its initial sets on the verified SSH server."""
         domains = {name: state.backup_set_keys.get(name, state.default_key_id) for name in state.backup_sets}
         registration: dict[str, object] = {
@@ -288,7 +306,7 @@ class RepositoryOperations:
         if state.ssh_preconfigured:
             command.extend(("--", server, "8472backup-connector"))
         else:
-            command = await prepare_ssh_connection(server, state, command, diagnostic, ssh_config=ssh_config)
+            command = await prepare_ssh_connection(server, state, command, ssh_config=ssh_config)
         await ClientConnection.exchange(Action.INIT, MAX_ERROR_BYTES, payload=payload, sub_action=InitSubAction.REGISTER, command=command)
 
     @staticmethod

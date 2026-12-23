@@ -214,7 +214,11 @@ def test_client_rejects_invalid_command_arguments(arguments: list[str], message:
 
 
 @pytest.mark.parametrize("unattended", (False, True))
-def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool) -> None:
+@pytest.mark.parametrize(
+    ("argon2id", "expected_argon2id"),
+    ((None, None), ("256M,3,4", (256, 3, 4)), ("127M,3,4", None), ("256M,2,4", None), ("256M,3,3", None)),
+)
+def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool, argon2id: str | None, expected_argon2id: tuple[int, int, int] | None) -> None:
     for name in ("second", "third", "unused"):
         (config_dir / f"{name}.toml").write_text(_SET_CONFIG, encoding="utf-8")
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
@@ -229,20 +233,27 @@ def test_init_collects_repeated_comma_separated_options(config_dir: Path, monkey
         patch.object(RepositoryOperations, "_confirm_state_backup") as confirm_backup,
         patch.object(Log, "configure"),
         patch.object(Log, "info") as info,
+        patch.object(Log, "warning") as warn,
         patch.object(Log, "error") as error,
         patch.object(repository_operations, "prepare_client_state", return_value=nullcontext((config_dir, state, -1))) as prepare_state,
-        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"], b"")),
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])),
         patch.object(RepositoryOperations, "_init_repository") as initialize,
     ):
         args = ["init", "backup.example.net", "--sets", "second,firstset", "--sets", "firstset, third"]
         if unattended:
             args.append("--unattended")
+        if argon2id is not None:
+            args.extend(("--argon2id", argon2id))
         main.main(args)
 
-    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=client_id, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=unattended)
-    initialize.assert_awaited_once_with("backup.example.net", state, ["ssh"], b"", ssh_config=None)
+    prepare_state.assert_called_once_with("backup.example.net", ("second", "firstset", "third"), None, client_id=client_id, id_hash=ObjectIdHash.BLAKE3, ssh_preconfigured=unattended, argon2id=expected_argon2id)
+    initialize.assert_awaited_once_with("backup.example.net", state, ["ssh"], ssh_config=None)
     assert confirm_user.call_count == choose_ssh.call_count == confirm_backup.call_count == (0 if unattended else 1)
     info.assert_not_called()
+    if argon2id is not None and expected_argon2id is None:
+        warn.assert_called_once_with("Ignoring --argon2id %s: minimum is %s in each field", argon2id, "128M,3,4")
+    else:
+        warn.assert_not_called()
     error.assert_not_called()
 
 

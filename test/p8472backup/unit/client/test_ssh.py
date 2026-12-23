@@ -117,7 +117,7 @@ def test_identity_rejects_writable_paths(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(ssh_keys, "_ssh_keygen", lambda *_: CompletedProcess([], 0, _KEY, b""))
     message = "SSH directory must be owned and writable only by the current user" if unsafe_directory else "Unsafe SSH public key file"
     with pytest.raises(PermissionError, match=message):
-        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="test")
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="test", key_type="ed25519")
     assert public.read_bytes() == _KEY
 
 
@@ -141,12 +141,12 @@ def test_unknown_loopback_host_enrolls_only_the_verified_key(tmp_path: Path, mon
     scan = b"untrusted.example.net ssh-ed25519 YWJj\nbackup.example.net " + _KEY + b"\n"
 
     with patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 2222\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]) as run:
-        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "127.0.0.1", store, pin_alias="pin"))
+        command = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "127.0.0.1", store, pin_alias="pin"))
 
     assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
     assert S_IMODE(store.stat().st_mode) == 0o600
     assert "HostKeyAlias=pin" in command and f'UserKnownHostsFile="{store}"' in command
-    assert run.await_args_list[2].args == ("ssh-keyscan", "-T", "5", "-p", "2222", "--", "127.0.0.1")
+    assert run.await_args_list[2].args == ("ssh-keyscan", "-t", "mldsa44-ed25519", "-T", "5", "-p", "2222", "--", "127.0.0.1")
 
 
 def test_unknown_loopback_host_rejects_mismatching_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -167,14 +167,14 @@ def test_unknown_remote_host_enrolls_verified_key(tmp_path: Path) -> None:
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _UNKNOWN), (0, b"port 22\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        command, _ = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
+        command = asyncio.run(ssh._verify_host_key("backup.example.net", "backup.example.net", "192.0.2.42", store, pin_alias="pin"))
 
     prompt.assert_called_once()
     assert _FINGERPRINT in prompt.call_args.args[0]
     assert "backup.example.net" in prompt.call_args.args[0]
     assert store.read_bytes() == b"backup.example.net,pin " + _KEY + b"\n"
     assert "HostKeyAlias=pin" in command and f'UserKnownHostsFile="{store}"' in command
-    assert run.await_args_list[-1].args[: len(command)] == tuple(command)
+    assert run.await_args_list[-1].args[: len(command) - 2] == tuple(command[:-2])
 
 
 @pytest.mark.parametrize("answer", ("no", EOFError()))
@@ -268,9 +268,14 @@ def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: Cli
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
-        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
-        command = asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic))
+        server, command = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
+        command = asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command))
     assert "StrictHostKeyChecking=yes" in command
+    assert "KexAlgorithms=mlkem768x25519-sha256" in command
+    assert "HostKeyAlgorithms=ssh-mldsa44-ed25519" in command
+    assert "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519" in command
+    assert "PreferredAuthentications=publickey" in command
+    assert public_key.startswith(b"ssh-mldsa44-ed25519 ")
     assert command[:3] == ["ssh", "-l", "backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     assert run.await_count == 2
@@ -287,9 +292,16 @@ def test_ssh_requires_a_resolved_user_for_the_authorization_prompt(tmp_path: Pat
         pytest.raises(ValueError, match="Unable to determine the SSH login user for backup.example.net"),
     ):
         config = tmp_path / "ssh_config"
-        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
-        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic, ssh_config=config))
+        server, command = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, ssh_config=config))
     prompt.assert_not_called()
+
+
+def test_managed_ssh_refuses_an_existing_classical_identity(pinned_state: ClientState) -> None:
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="old key", key_type="ed25519")
+    with pytest.raises(ValueError, match="must use mldsa44-ed25519"):
+        asyncio.run(ssh.prepare_ssh_connection("backup", pinned_state, ["ssh"]))
+    assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
 
 
 def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, pinned_state: ClientState) -> None:
@@ -299,8 +311,8 @@ def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, pinn
         pytest.raises(ValueError, match="SSH key installation was not confirmed"),
     ):
         config = tmp_path / "ssh_config"
-        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
-        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic, ssh_config=config))
+        server, command = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state, ssh_config=config))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, ssh_config=config))
 
     prompt.assert_called_once_with("Has the public key been installed? [y/N] ")
 
@@ -416,7 +428,7 @@ def test_enrollment_preserves_an_alternate_ssh_destination(tmp_path: Path, pinne
     pin_alias = f"8472backup-server-{pinned_state.client_id}"
 
     with patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"port 2222\n", b""), (0, scan, b""), (255, b"", _VERIFIED)]):
-        server, command, _ = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
+        server, command = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
 
     assert server == "backup"
     assert f"HostKeyAlias={pin_alias}" in command
@@ -431,8 +443,8 @@ def test_ssh_rejects_identity_with_wrong_permissions(tmp_path: Path, mode: int, 
     identity.chmod(mode)
 
     with patch.object(ssh, "_command_output", return_value=(255, b"", _VERIFIED)) as run, pytest.raises(PermissionError, match=r"mode 0600: .*8472backup-client$"):
-        server, command, diagnostic = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state))
-        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command, diagnostic))
+        server, command = asyncio.run(ssh.verify_ssh_host("backup.example.net", pinned_state))
+        asyncio.run(ssh.prepare_ssh_connection(server, pinned_state, command))
 
     run.assert_awaited_once()
     assert S_IMODE(identity.stat().st_mode) == mode

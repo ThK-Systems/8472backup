@@ -51,8 +51,23 @@ def protected_key() -> ProtectedKey:
 
 
 def test_restores_key_from_its_record(protected_key: ProtectedKey) -> None:
+    assert protected_key.to_record()["version"] == 1
     stored_key = ProtectedKey.from_record(protected_key.to_record())
     assert unprotect_key(stored_key, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID) == _ENCRYPTION_KEY
+
+
+def test_custom_argon2id_record_round_trip_and_local_cost_check() -> None:
+    parameters = (129, 3, 4)
+    stored = protect_key(_ENCRYPTION_KEY, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID, argon2id=parameters).to_record()
+    assert stored["version"] == 2
+    assert stored["argon2id"] == "129M,3,4"
+    key = ProtectedKey.from_record(stored)
+    assert unprotect_key(key, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID, argon2id=parameters) == _ENCRYPTION_KEY
+    with patch.object(encryption, "derive_protection_key") as derive, pytest.raises(ValueError, match="do not match the saved client state"):
+        unprotect_key(key, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID)
+    derive.assert_not_called()
+    with pytest.raises(ValueError, match="at least"):
+        ProtectedKey.from_record(stored | {"argon2id": "127M,3,4"})
 
 
 @pytest.mark.parametrize(
@@ -71,10 +86,29 @@ def test_rejects_tampered_protected_key(protected_key: ProtectedKey) -> None:
         unprotect_key(tampered, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID)
 
 
-@pytest.mark.parametrize("changes", ({"version": 2}, {"unknown": True}, {"salt": 16}, {"nonce": "!"}, {"ciphertext": ""}))
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"version": 2},
+        {"version": 3},
+        {"version": 2, "argon2id": 129},
+        {"version": 2, "argon2id": "128M,3,4"},
+        {"version": 2, "argon2id": "129,3,4"},
+        {"version": 2, "argon2id": "4194304M,3,4"},
+        {"unknown": True},
+        {"salt": 16},
+        {"nonce": "!"},
+        {"ciphertext": ""},
+    ),
+)
 def test_rejects_invalid_protected_key_records(protected_key: ProtectedKey, changes: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         ProtectedKey.from_record(protected_key.to_record() | changes)
+
+
+def test_rejects_protecting_a_key_of_the_wrong_size() -> None:
+    with pytest.raises(ValueError, match="Encryption key must contain 32 bytes"):
+        protect_key(b"", _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID)
 
 
 def test_encrypts_multiple_objects_and_restores_them_by_session_id() -> None:

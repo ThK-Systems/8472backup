@@ -389,6 +389,9 @@ def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.Monke
     ("host", "protocol", "cert_days", "refresh_days", "trust", "error"),
     [
         ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "bundle", "Complete TLS exchange"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "pqc", "Complete TLS exchange"),
+        ("127.0.0.1", ssl.TLSVersion.TLSv1_3, 0, None, "pqc", "Complete TLS exchange"),
+        ("two.example", ssl.TLSVersion.TLSv1_3, 0, None, "pqc", "certificate verify failed"),
         ("two.example", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "VerificationError"),
         ("one.example", ssl.TLSVersion.TLSv1_2, 0, None, "bundle", "protocol version"),
         ("one.example", ssl.TLSVersion.TLSv1_3, 10, 10, "directory", "Complete TLS exchange"),
@@ -419,7 +422,15 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
     hashes = pytest.importorskip("cryptography.hazmat.primitives.hashes")
     serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
 
-    ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+    if trust == "pqc":
+        mldsa = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.mldsa")
+        if not hasattr(openssl.SSL.Connection, "get_group_name") or ssl.OPENSSL_VERSION_INFO < (3, 5):
+            pytest.skip("OpenSSL ML-DSA and hybrid TLS support are required")
+        ca_key, leaf_key = mldsa.MLDSA44PrivateKey.generate(), mldsa.MLDSA44PrivateKey.generate()
+        algorithm = None
+    else:
+        ca_key, leaf_key = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+        algorithm = hashes.SHA256()
     ca_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Test CA")])
     leaf_name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "one.example")])
     now = datetime.now(UTC)
@@ -432,7 +443,7 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .add_extension(x509.KeyUsage(False, False, False, False, False, True, True, False, False), critical=True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-        .sign(ca_key, hashes.SHA256())
+        .sign(ca_key, algorithm)
     )
     leaf = (
         builder.subject_name(leaf_name)
@@ -442,7 +453,7 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
         .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
         .add_extension(x509.KeyUsage(True, False, False, False, False, False, False, False, False), critical=True)
         .add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-        .sign(ca_key, hashes.SHA256())
+        .sign(ca_key, algorithm)
     )
     ca_path, leaf_path, key_path = tmp_path / "ca.pem", tmp_path / "server.pem", tmp_path / "key.pem"
     ca_pem = ca.public_bytes(serialization.Encoding.PEM)
@@ -450,7 +461,7 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
     ca_dir.mkdir()
     monkeypatch.setenv("SSL_CERT_DIR", str(ca_dir))
     monkeypatch.setenv("SSL_CERT_FILE", str(ca_path))
-    if trust == "bundle":
+    if trust in ("bundle", "pqc"):
         ca_path.write_bytes(ca_pem)
     elif trust == "directory":
         name_hash = openssl.crypto.X509.from_cryptography(ca).subject_name_hash()
@@ -480,18 +491,22 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
         key_response = bytes.fromhex("800100020000 00040002000f 00050004636f6f6b") + struct.pack("!HHH", 7, 2, udp.getsockname()[1]) + bytes.fromhex("80000000")
 
         def serve() -> bool:
-            try:
-                tcp, _ = listener.accept()
-                with tcp:
-                    tcp.settimeout(3.0)
-                    with context.wrap_socket(tcp, server_side=True) as channel:
-                        if channel.recv(4096) != _nts._NTS_KEY_REQUEST:
-                            return False
-                        channel.sendall(key_response)
-                        channel.unwrap().close()
-            except OSError:
-                return False
-            return True
+            for attempt in range(1 if trust == "pqc" else 2):
+                try:
+                    tcp, _ = listener.accept()
+                    with tcp:
+                        tcp.settimeout(3.0)
+                        with context.wrap_socket(tcp, server_side=True) as channel:
+                            if channel.recv(4096) != _nts._NTS_KEY_REQUEST:
+                                return False
+                            channel.sendall(key_response)
+                            channel.unwrap().close()
+                except OSError:
+                    if attempt == 0 and trust != "pqc":
+                        continue
+                else:
+                    return True
+            return False
 
         server = pool.submit(serve)
         if not isolated_worker:
@@ -503,15 +518,18 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
             _nts._run_worker(_nts.monotonic() + 5.0, [host], clock.now() if refresh_days is not None else None)
             stdout, stderr = capsys.readouterr()
             assert not stderr
+            records = stdout.splitlines()
+            if trust != "pqc":
+                assert records.pop(0).startswith("0 fallback ")
             if error == "Complete TLS exchange":
-                index, outcome, lower, upper, sent, received = stdout.split()
-                assert (index, outcome) == ("0", "sample")
+                index, outcome, lower, upper, sent, received = records[0].split()
+                assert (index, outcome) == ("0", "pqc-sample" if trust == "pqc" else "sample")
                 assert float(lower) <= server_time <= float(upper)
                 assert float(sent) <= float(received)
                 assert udp.recv(4096)
                 receive.assert_called_once()
             else:
-                assert stdout.startswith("0 error ") and error in stdout
+                assert records[0].startswith("0 error ") and error in records[0]
                 receive.assert_not_called()
             assert server.result(timeout=4.0) is (error == "Complete TLS exchange")
             return

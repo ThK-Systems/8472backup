@@ -12,13 +12,21 @@ references to the archived source roots. The client decrypts these objects
 locally during recovery or when browsing a snapshot. SSH separately
 authenticates the connection and protects the traffic in transit.
 
-SSH client authentication
--------------------------
+.. _ssh-client-authentication:
 
-When creating a managed SSH identity, the client selects the hybrid
-``ssh-mldsa44-ed25519`` signature algorithm if local OpenSSH supports it and
-the server advertises it. Otherwise, it creates an Ed25519 identity. The
-client reuses an existing managed identity.
+Post-quantum SSH
+----------------
+
+Backup and recovery connections require OpenSSH 10.6 or later on both ends.
+The client requires ``mlkem768x25519-sha256`` (ML-KEM-768 and X25519) for key
+exchange and ``ssh-mldsa44-ed25519`` (ML-DSA-44 and Ed25519) for host and
+client authentication. OpenSSH aborts when no permitted algorithm is shared.
+Managed registration creates a hybrid client key. Prepared SSH configurations
+also require a verified hybrid host key and an authorized hybrid client key.
+See :ref:`backup-sshd` for the server configuration and key rotation.
+
+:ref:`pqc-state-export` protects a copy of the client state for an offline
+recipient. The backup server's time sources follow the policy in :doc:`nts`.
 
 Keys and passphrases
 --------------------
@@ -36,6 +44,12 @@ original client and key domain. The passphrase used for unattended backups
 is saved in the client's local state. Keep an encrypted copy of that state
 as described in :doc:`/disaster-recovery`. See
 `RFC 9106 <https://www.rfc-editor.org/rfc/rfc9106.html>`__.
+
+New registrations can raise the default costs of 128 MiB, three passes,
+and four lanes with ``init --argon2id``. For custom costs, preserve the
+client state with the effective parameters and use a server and recovery
+client that support the version 2 protected-key record. The client checks
+the server's parameters against its local state before running Argon2id.
 
 Authenticated objects
 ---------------------

@@ -98,7 +98,8 @@ See :doc:`/quick-start` for the setup steps.
 .. code-block:: text
 
    8472backup init SERVER [[--sets NAMES]... | --path PATH]
-       [--hash {sha256,blake3}] [--passphrase PASSPHRASE] [--uuid UUID]
+       [--hash {sha256,blake3}] [--passphrase PASSPHRASE]
+       [--argon2id MEMORYM,PASSES,LANES] [--uuid UUID]
        [--skip-ssh] [--unattended] [--help]
 
 * ``SERVER`` is the backup server's hostname or IP address.
@@ -110,6 +111,13 @@ See :doc:`/quick-start` for the setup steps.
   The default is ``blake3``.
 * ``--passphrase PASSPHRASE`` supplies the passphrase for the shared backup
   key domain. The client generates a passphrase by default.
+* ``--argon2id MEMORYM,PASSES,LANES`` sets the Argon2id costs for the new
+  registration. For example, ``--argon2id 256M,3,4`` uses 256 MiB of
+  memory, three passes and four lanes. The default and minimum in each
+  field are ``128M,3,4``. If any field is below the minimum, the client logs
+  a warning and ignores the entire option. A fresh registration then uses
+  the defaults. A retry reuses its saved costs. Budget the selected memory
+  for each simultaneous key unlock on the backup or recovery client.
 * ``--uuid UUID`` supplies the client UUID for SSH setup and registration.
 * ``--skip-ssh`` uses an already authorized SSH identity. Pass the UUID from
   the server's forced connector command with ``--uuid``. If you omit
@@ -121,6 +129,7 @@ See :doc:`/quick-start` for the setup steps.
 
    $ 8472backup init backup.example.net --path "$HOME/Documents"
    $ 8472backup init backup.example.net --sets Documents,Photos
+   $ 8472backup init backup.example.net --sets Documents --argon2id 256M,3,4
 
 .. _client-init-ssh:
 
@@ -185,6 +194,37 @@ the repository is marked for deletion.
 .. code-block:: console
 
    $ 8472backup list-state --server backup.example.net
+
+recovery-keygen
+^^^^^^^^^^^^^^^
+
+Generate or publish an offline recovery recipient and print its SHA-256
+fingerprint.
+
+.. code-block:: text
+
+   8472backup recovery-keygen PRIVATE-KEY PUBLIC-KEY [--help]
+
+export-state
+^^^^^^^^^^^^
+
+Encrypt the selected server's client state for a verified public recipient.
+
+.. code-block:: text
+
+   8472backup export-state [--server SERVER] --recipient PUBLIC-KEY
+       --fingerprint SHA256 EXPORT [--help]
+
+import-state
+^^^^^^^^^^^^
+
+Decrypt a saved export to a new private state TOML.
+
+.. code-block:: text
+
+   8472backup import-state --private-key PRIVATE-KEY EXPORT STATE-TOML [--help]
+
+See :ref:`pqc-state-export` for the offline key and restore procedure.
 
 repo-info
 ^^^^^^^^^

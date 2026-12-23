@@ -18,7 +18,12 @@ from importlib import import_module
 from ipaddress import IPv6Address, ip_address
 from pathlib import Path
 from secrets import token_bytes
-from typing import cast
+from select import select
+from typing import TYPE_CHECKING, cast
+
+
+if TYPE_CHECKING:
+    from OpenSSL.SSL import Connection, Context
 
 
 type Sample = tuple[float, float, float, float]  # UTC lower and upper bounds at monotonic receipt, then monotonic send and receipt.
@@ -41,6 +46,12 @@ _UNIQUE_ID = 0x0104
 _COOKIE = 0x0204
 _PLACEHOLDER = 0x0304
 _AUTHENTICATOR = 0x0404
+_PQ_GROUPS = frozenset({"x25519mlkem768", "secp256r1mlkem768", "secp384r1mlkem1024"})
+_MLDSA_OIDS = frozenset({"2.16.840.1.101.3.4.3.17", "2.16.840.1.101.3.4.3.18", "2.16.840.1.101.3.4.3.19"})
+
+
+class _PqcUnavailableError(Exception):
+    """The source did not establish a connection under the PQC profile."""
 
 
 def monotonic() -> float:
@@ -94,18 +105,28 @@ async def collect(sources: tuple[str, ...], timeout: float, verification_time: d
             break
         index_bytes, outcome, value = line.rstrip(b"\n").split(b" ", maxsplit=2)
         index = int(index_bytes)
-        pending.remove(index)
         host = sources[index]
+        if outcome == b"fallback":
+            Log.info("Trusted time NTS fallback host=%s reason=%s", host, value.decode("ascii"))
+            continue
+        pending.remove(index)
         if outcome == b"error":
             Log.warning("Trusted time source rejected host=%s reason=%s", host, value.decode("ascii"))
             continue
-        if outcome != b"sample":
+        if outcome not in (b"sample", b"pqc-sample"):
             raise ValueError("Invalid trusted time NTS worker record")
 
         lower, upper, sent, received = map(float, value.split())
         if math.isfinite(lower) and math.isfinite(upper) and lower <= upper and started <= sent <= received <= deadline:
             samples.append((lower, upper, sent, received))
-            Log.info("Trusted time NTS sample host=%s lower=%s upper=%s rtt=%.3fs", host, datetime.fromtimestamp(lower, UTC).isoformat(), datetime.fromtimestamp(upper, UTC).isoformat(), received - sent)
+            Log.info(
+                "Trusted time NTS sample host=%s lower=%s upper=%s rtt=%.3fs profile=%s",
+                host,
+                datetime.fromtimestamp(lower, UTC).isoformat(),
+                datetime.fromtimestamp(upper, UTC).isoformat(),
+                received - sent,
+                "pqc" if outcome == b"pqc-sample" else "tls1.3",
+            )
         else:
             Log.warning("Trusted time source rejected host=%s reason=invalid NTS measurement interval", host)
     for index in sorted(pending):
@@ -251,12 +272,55 @@ def _receive_response(udp: socket.socket, deadline: float, key: bytes, uid: byte
         return server_receive, server_transmit, uncertainty, received
 
 
-def _query(host: str, deadline: float, context: object, verification_time: datetime | None = None) -> Sample:
+def _pqc_handshake(connection: Connection, tcp: socket.socket, host: str, deadline: float) -> None:
+    """Authenticate the peer and require a hybrid key exchange before using TLS."""
+    tls = import_module("OpenSSL.SSL")
+    # OpenSSL validates the name in the TLS handshake. PyCA 49's separate path
+    # verifier accepts classical certificate keys but rejects ML-DSA keys.
+    lib = tls._lib
+    params = lib.SSL_get0_param(connection._ssl)
+    if params == tls._ffi.NULL:
+        raise _PqcUnavailableError("TLS hostname validation parameters are unavailable")
+    try:
+        ip = ip_address(host)
+    except ValueError:
+        name = host.encode("ascii")
+        lib.X509_VERIFY_PARAM_set_hostflags(params, lib.X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | lib.X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS)
+        configured = lib.X509_VERIFY_PARAM_set1_host(params, name, len(name))
+    else:
+        configured = lib.X509_VERIFY_PARAM_set1_ip(params, ip.packed, len(ip.packed))
+    if configured != 1:
+        raise _PqcUnavailableError("TLS hostname validation could not be configured")
+
+    tcp.setblocking(False)
+    try:
+        while True:
+            _remaining(deadline)
+            try:
+                connection.do_handshake()
+                break
+            except tls.WantReadError:
+                select([tcp], [], [], _remaining(deadline))
+            except tls.WantWriteError:
+                select([], [tcp], [], _remaining(deadline))
+    except tls.Error as error:
+        if lib.SSL_get_verify_result(connection._ssl) != lib.X509_V_OK:
+            raise
+        raise _PqcUnavailableError("server did not complete the ML-DSA handshake") from error
+    except TimeoutError as error:
+        raise _PqcUnavailableError("PQC handshake timed out") from error
+    tcp.setblocking(True)
+    if (connection.get_group_name() or "").lower() not in _PQ_GROUPS:
+        raise _PqcUnavailableError("TLS did not negotiate a hybrid ML-KEM group")
+
+
+def _query(host: str, deadline: float, context: Context, verification_time: datetime | None = None, *, require_pqc: bool = False) -> Sample:
     """Authenticate one source and return its UTC interval at receipt."""
     tls = import_module("OpenSSL.SSL")
     x509 = import_module("cryptography.x509")
     verification = import_module("cryptography.x509.verification")
-    with socket.create_connection((host, 4460), timeout=_remaining(deadline)) as tcp:
+    handshake_deadline = min(deadline, monotonic() + 1.0) if require_pqc else deadline
+    with socket.create_connection((host, 4460), timeout=_remaining(handshake_deadline)) as tcp:
         # The parent terminates the worker at the shared deadline, including blocked DNS and TLS.
         tcp.setblocking(True)
         connection = tls.Connection(context, tcp)
@@ -268,17 +332,24 @@ def _query(host: str, deadline: float, context: object, verification_time: datet
             connection.set_tlsext_host_name(host.encode("ascii"))
         else:
             subject = x509.IPAddress(ip)
-        connection.do_handshake()
+        if require_pqc:
+            _pqc_handshake(connection, tcp, host, handshake_deadline)
+        else:
+            connection.do_handshake()
         if connection.get_alpn_proto_negotiated() != _NTS_ALPN:
             raise ValueError("NTS-KE ALPN not negotiated")
         # VERIFY_PEER has validated the chain against OpenSSL's trust store.
         chain = connection.get_verified_chain(as_cryptography=True)
         if not chain:
             raise ValueError("Missing verified NTS-KE TLS certificate chain")
-        policy = verification.PolicyBuilder().store(verification.Store([chain[-1]]))
-        if verification_time is not None:
-            policy = policy.time(verification_time)
-        policy.build_server_verifier(subject).verify(chain[0], chain[1:-1])
+        if require_pqc:
+            if any(cert.public_key_algorithm_oid.dotted_string not in _MLDSA_OIDS for cert in chain) or any(cert.signature_algorithm_oid.dotted_string not in _MLDSA_OIDS for cert in chain[:-1]):
+                raise _PqcUnavailableError("verified certificate path does not use ML-DSA")
+        else:
+            policy = verification.PolicyBuilder().store(verification.Store([chain[-1]]))
+            if verification_time is not None:
+                policy = policy.time(verification_time)
+            policy.build_server_verifier(subject).verify(chain[0], chain[1:-1])
         validity = (cast(datetime, chain[0].not_valid_before_utc).timestamp(), cast(datetime, chain[0].not_valid_after_utc).timestamp())
         if validity[1] - validity[0] >= _NTP_ERA:
             raise ValueError("TLS certificate validity does not identify a unique NTP era")
@@ -321,11 +392,8 @@ def _query(host: str, deadline: float, context: object, verification_time: datet
     return lower, upper, sent, received
 
 
-def _run_worker(deadline: float, sources: list[str], verification_time: datetime | None = None) -> None:
-    """Check all sources with the same certificate verification time during a refresh."""
+def _tls_context(verification_time: datetime | None) -> Context:
     tls = import_module("OpenSSL.SSL")
-    crypto_errors = import_module("cryptography.exceptions")
-    verification = import_module("cryptography.x509.verification")
     context = tls.Context(tls.TLS_CLIENT_METHOD)
     context.set_min_proto_version(tls.TLS1_3_VERSION)
     context.set_verify(tls.VERIFY_PEER)
@@ -336,16 +404,44 @@ def _run_worker(deadline: float, sources: list[str], verification_time: datetime
             raise RuntimeError("NTS-KE TLS context has no certificate store")
         store.set_time(verification_time)
     context.set_alpn_protos([_NTS_ALPN])
-    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
-        queries = {pool.submit(_query, source, deadline, context, verification_time): index for index, source in enumerate(sources)}
-        for query in as_completed(queries):
-            index = queries[query]
+    return cast("Context", context)
+
+
+def _run_worker(deadline: float, sources: list[str], verification_time: datetime | None = None) -> None:
+    """Check all sources with the same certificate verification time during a refresh."""
+    tls = import_module("OpenSSL.SSL")
+    crypto_errors = import_module("cryptography.exceptions")
+    verification = import_module("cryptography.x509.verification")
+    context = _tls_context(verification_time)
+    pqc_context = None
+    # pyOpenSSL exposes the negotiated group but has no public signature-list setter.
+    set_signatures = getattr(getattr(tls, "_lib", None), "SSL_CTX_set1_sigalgs_list", None)
+    if set_signatures is not None and hasattr(tls.Connection, "get_group_name"):
+        candidate = _tls_context(verification_time)
+        if set_signatures(candidate._context, b"mldsa44:mldsa65:mldsa87") == 1:
+            pqc_context = candidate
+
+    def query(index: int, source: str) -> tuple[str, Sample]:
+        if pqc_context is not None:
             try:
-                sample = query.result()
+                return "pqc-sample", _query(source, deadline, pqc_context, verification_time, require_pqc=True)
+            except _PqcUnavailableError as error:
+                reason = str(error)
+        else:
+            reason = "local TLS backend cannot attempt the PQC profile"
+        print(index, "fallback", ascii(reason), flush=True)
+        return "sample", _query(source, deadline, context, verification_time)
+
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        queries = {pool.submit(query, index, source): index for index, source in enumerate(sources)}
+        for future in as_completed(queries):
+            index = queries[future]
+            try:
+                profile, sample = future.result()
             except (OSError, ValueError, tls.Error, verification.VerificationError, crypto_errors.InvalidTag, crypto_errors.UnsupportedAlgorithm) as error:
                 print(index, "error", type(error).__name__, ascii(str(error)[:256]), flush=True)
             else:
-                print(index, "sample", *sample, flush=True)
+                print(index, profile, *sample, flush=True)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from p8472backup.archive.datacontent import DATA_CONTENT_HEADER_SIZE, DataConten
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, OBJECT_NONCE_SIZE, SESSION_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.protocol.protected_key import KEY_SIZE, NONCE_SIZE, SALT_SIZE, ProtectedKey
+from p8472backup.protocol.protected_key import DEFAULT_ARGON2ID, KEY_SIZE, NONCE_SIZE, SALT_SIZE, Argon2idParameters, ProtectedKey, format_argon2id, validate_argon2id
 
 
 _AES_BLOCK_SIZE = 16
@@ -34,31 +34,43 @@ _ID_CONTEXTS = {
 type ArchiveContent = DataContent | MetaContent | SnapshotRootContent
 
 
-def derive_protection_key(passphrase: str, salt: bytes) -> bytes:
+def derive_protection_key(passphrase: str, salt: bytes, *, argon2id: Argon2idParameters = DEFAULT_ARGON2ID) -> bytes:
     """Derive a key to protect stored key material using Argon2id."""
     if not passphrase:
         raise ValueError("Passphrase must not be empty")
     if len(salt) != SALT_SIZE:
         raise ValueError("Protection salt must contain 16 bytes")
-    kdf = Argon2id(salt=salt, length=KEY_SIZE, iterations=3, lanes=4, memory_cost=128 * 1024)
+    validate_argon2id(argon2id)
+    memory, passes, lanes = argon2id
+    kdf = Argon2id(salt=salt, length=KEY_SIZE, iterations=passes, lanes=lanes, memory_cost=memory * 1024)
     return kdf.derive(passphrase.encode("utf-8"))
 
 
-def protect_key(encryption_key: bytes, passphrase: str, *, client_id: UUID, key_id: UUID) -> ProtectedKey:
+def _protection_aad(client_id: UUID, key_id: UUID, argon2id: Argon2idParameters) -> bytes:
+    if argon2id == DEFAULT_ARGON2ID:
+        context = _PROTECTION_CONTEXT
+    else:
+        context = b"8472backup AES-256-GCM key protection v2\0" + format_argon2id(argon2id).encode("ascii") + b"\0"
+    return context + client_id.bytes + key_id.bytes
+
+
+def protect_key(encryption_key: bytes, passphrase: str, *, client_id: UUID, key_id: UUID, argon2id: Argon2idParameters = DEFAULT_ARGON2ID) -> ProtectedKey:
     """Encrypt the durable encryption key for this client and key domain."""
     if len(encryption_key) != KEY_SIZE:
         raise ValueError("Encryption key must contain 32 bytes")
     salt = token_bytes(SALT_SIZE)
     nonce = token_bytes(NONCE_SIZE)
-    cipher = AESGCM(derive_protection_key(passphrase, salt))
-    aad = _PROTECTION_CONTEXT + client_id.bytes + key_id.bytes
-    return ProtectedKey(salt, nonce, cipher.encrypt(nonce, encryption_key, aad))
+    cipher = AESGCM(derive_protection_key(passphrase, salt, argon2id=argon2id))
+    aad = _protection_aad(client_id, key_id, argon2id)
+    return ProtectedKey(salt, nonce, cipher.encrypt(nonce, encryption_key, aad), argon2id)
 
 
-def unprotect_key(protected_key: ProtectedKey, passphrase: str, *, client_id: UUID, key_id: UUID) -> bytes:
+def unprotect_key(protected_key: ProtectedKey, passphrase: str, *, client_id: UUID, key_id: UUID, argon2id: Argon2idParameters = DEFAULT_ARGON2ID) -> bytes:
     """Authenticate and decrypt the key for the original client and domain."""
-    cipher = AESGCM(derive_protection_key(passphrase, protected_key.salt))
-    aad = _PROTECTION_CONTEXT + client_id.bytes + key_id.bytes
+    if protected_key.argon2id != argon2id:
+        raise ValueError("Protected key Argon2id parameters do not match the saved client state")
+    cipher = AESGCM(derive_protection_key(passphrase, protected_key.salt, argon2id=argon2id))
+    aad = _protection_aad(client_id, key_id, argon2id)
     return cipher.decrypt(protected_key.nonce, protected_key.ciphertext, aad)
 
 

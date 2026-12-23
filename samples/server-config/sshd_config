@@ -1,0 +1,14 @@
+# Dedicated OpenSSH 10.6+ listener for 8472backup.
+Port 2222
+PidFile /run/8472backup-sshd.pid
+HostKey /etc/ssh/ssh_host_mldsa44_ed25519_key
+KexAlgorithms mlkem768x25519-sha256
+HostKeyAlgorithms ssh-mldsa44-ed25519
+PubkeyAcceptedAlgorithms ssh-mldsa44-ed25519
+AllowUsers backup
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+UsePAM yes
