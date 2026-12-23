@@ -1,4 +1,8 @@
 ### [23.12.2026]
+- Release `0.3.3`
+- Highlight the two post-quantum encryption paragraphs in the same style as the restore example.
+- Describe AES-256-GCM as the post-quantum symmetric protection for backup data.
+- Add PQC to the hero and explain hybrid SSH and the NTS fallback under Encryption and retention.
 - Release `0.3.2`
 - Remove the redundant divider below the ransomware origin story.
 - Convert the ransomware animation from GIF to lossless animated WebP.

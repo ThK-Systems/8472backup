@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#073b3e">
   <title>8472backup — Backup history, protected.</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="assets/style.css?v=36">
+  <link rel="stylesheet" href="assets/style.css?v=37">
   <script src="assets/site.js?v=6" defer></script>
 </head>
 <body>
@@ -69,7 +69,7 @@
           <p class="boundary-note"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6zM8 12l3 3 5-6"/></svg> Protection deadlines are enforced by the server.</p>
         </div>
       </div>
-      <div class="hero-bottom"><span>Self-hosted on Linux</span><span>Push &amp; pull (planned) over SSH</span><span>Client-side encryption</span><span>AGPL-3.0</span></div>
+      <div class="hero-bottom"><span>Self-hosted on Linux</span><span>Push &amp; pull (planned) over SSH</span><span>Client-side encryption</span><span>PQC</span><span>AGPL-3.0</span></div>
     </section>
 
     <div class="documentation">
@@ -136,7 +136,10 @@
           <p class="section-label">KEYS &amp; STORAGE</p>
           <h2>Encryption and retention</h2>
           <p>A <strong>key domain</strong> defines which backup sets share encryption key material and can deduplicate data with one another. A client can use one key domain for all its sets or separate key domains for individual sets. The server manages the stored backups while the data decryption keys remain on the client side.</p>
-          <p>File contents and filesystem metadata, including file names and directory structure, are encrypted on the client. The server retains the management metadata it needs for snapshots, object references, and storage cleanup. Deduplication stays within a client's key domain; data is not shared across different clients.</p>
+          <div class="pqc-summary">
+            <p>File contents and filesystem metadata, including file names and directory structure, are encrypted on the client with <strong>AES-256-GCM</strong>. This provides authenticated symmetric encryption suitable for post-quantum protection. The server retains the management metadata it needs for snapshots, object references, and storage cleanup. Deduplication stays within a client's key domain; data is not shared across different clients.</p>
+            <p>8472backup requires <strong>hybrid post-quantum cryptography (PQC)</strong> for SSH key exchange and for both host and client authentication. Encrypted client-state exports also use hybrid PQC. For Network Time Security (NTS), the server first tries TLS 1.3 with hybrid key exchange and ML-DSA authentication. Public NTS providers known to the project do not yet support this full profile. If the time source or the local TLS library cannot negotiate it, the server falls back to standard TLS 1.3 with certificate and hostname validation.</p>
+          </div>
           <p>The server stores retention rules for each backup set. Those rules determine which snapshots are kept once their minimum protection period ends.</p>
           <p>Preview which snapshots the current rules would remove with <code>8472backup prune --dry-run</code>. See <a href="https://8472backup.readthedocs.io/en/latest/#retention" target="_blank" rel="noopener noreferrer">Encryption and retention in the documentation <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a>.</p>
           <figure class="encryption-figure"><img src="assets/encryption-retention-color.webp" width="960" height="640" alt="The decryption key stays beside the client laptop; encrypted documents are sent to stored snapshots with a clock representing server-managed retention." loading="lazy"></figure>

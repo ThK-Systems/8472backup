@@ -595,7 +595,7 @@ figcaption {
   padding:0 8px 22px;
   font-size:.95rem
 }
-.mount-example {
+.mount-example,.pqc-summary {
   margin:24px 0;
   padding:22px 24px;
   border-left:3px solid #80b6ab;
@@ -604,7 +604,7 @@ figcaption {
 .mount-example h3 {
   margin-bottom:10px
 }
-.mount-example p {
+.mount-example p,.pqc-summary p {
   font-size:.9rem
 }
 #quick-start h3 {
