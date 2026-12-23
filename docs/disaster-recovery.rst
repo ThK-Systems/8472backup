@@ -145,7 +145,7 @@ and record the printed SHA-256 fingerprint independently.
 
 .. code-block:: console
 
-   $ 8472backup recovery-keygen recovery.key recovery.pub
+   $ 8472backup keygen-recovery recovery.key recovery.pub
    $ 8472backup export-state --server backup.example.net \
        --recipient recovery.pub --fingerprint VERIFIED_SHA256 backup.example.net.state
 

@@ -40,7 +40,7 @@ def test_recovery_state_commands_round_trip(tmp_path: Path, registered_state: Pa
     monkeypatch.setattr(Log, "configure", lambda **_kwargs: None)
     private, public = tmp_path / "offline-key", tmp_path / "recipient"
     sealed, restored = tmp_path / "export", tmp_path / "restored.toml"
-    client_main.main(["recovery-keygen", str(private), str(public)])
+    client_main.main(["keygen-recovery", str(private), str(public)])
     fingerprint = capsys.readouterr().out.strip()
     client_main.main(["export-state", "--server", "backup.example.net", "--recipient", str(public), "--fingerprint", fingerprint, str(sealed)])
     assert b"representative test passphrase" not in sealed.read_bytes()

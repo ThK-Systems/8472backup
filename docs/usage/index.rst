@@ -195,7 +195,7 @@ the repository is marked for deletion.
 
    $ 8472backup list-state --server backup.example.net
 
-recovery-keygen
+keygen-recovery
 ^^^^^^^^^^^^^^^
 
 Generate or publish an offline recovery recipient and print its SHA-256
@@ -203,7 +203,7 @@ fingerprint.
 
 .. code-block:: text
 
-   8472backup recovery-keygen PRIVATE-KEY PUBLIC-KEY [--help]
+   8472backup keygen-recovery PRIVATE-KEY PUBLIC-KEY [--help]
 
 export-state
 ^^^^^^^^^^^^

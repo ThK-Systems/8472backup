@@ -8,7 +8,7 @@ _8472backup()
     if ((cword == 1)) && [[ $cur != -* && $split != true ]]; then
         mapfile -t COMPREPLY < <(compgen -W '
             server-list server-version show-set-config init add-set list-state repo-info
-            recovery-keygen export-state import-state
+            keygen-recovery export-state import-state
             remove-set remove-repo remove-snapshot backup list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
@@ -20,7 +20,7 @@ _8472backup()
             options+=' --version'
             start=1
             ;;
-        server-list|recovery-keygen) ;;
+        server-list|keygen-recovery) ;;
         export-state)
             options+=' --server --recipient --fingerprint'
             ;;
@@ -94,7 +94,7 @@ _8472backup()
         '')
             if [[ -z $end_options && $cur == -* ]]; then
                 mapfile -t COMPREPLY < <(compgen -W "$options" -- "$cur")
-            elif [[ $command == recovery-keygen || $command == export-state || $command == import-state ]]; then
+            elif [[ $command == keygen-recovery || $command == export-state || $command == import-state ]]; then
                 _filedir
             elif ((positional == 0)); then
                 case "$command" in

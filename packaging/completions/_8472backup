@@ -10,7 +10,7 @@ subcommands=(
     'init:Initialize a backup repository'
     'add-set:Register a backup set'
     'list-state:Show local registration state'
-    'recovery-keygen:Create an offline recovery recipient'
+    'keygen-recovery:Create an offline recovery recipient'
     'export-state:Encrypt one client state'
     'import-state:Decrypt a saved client state'
     'repo-info:Show repository information'
@@ -43,7 +43,7 @@ case "$state" in
     arguments)
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
         case "$words[1]" in
-            init|server-list|recovery-keygen|import-state) ;;
+            init|server-list|keygen-recovery|import-state) ;;
             show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
             *) completion_options+=('--server=[Select a registered server]:server:') ;;
         esac
@@ -51,7 +51,7 @@ case "$state" in
             backup|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
         esac
         case "$words[1]" in
-            recovery-keygen)
+            keygen-recovery)
                 completion_options+=('1:private key:_files' '2:public key:_files')
                 ;;
             export-state)

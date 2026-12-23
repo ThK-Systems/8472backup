@@ -62,9 +62,9 @@ def main(argv: list[str] | None = None) -> None:
     domain.add_argument("--key-domain", type=UUID, metavar="UUID", help="Reuse an existing key domain (default: the repository's domain)")
     domain.add_argument("--new-key-domain", action="store_true", help="Create a separate key domain for this set")
     commands.add_parser("list-state", parents=[server_options], help="Show local client, set and key domain IDs")
-    recovery_keygen = commands.add_parser("recovery-keygen", help="Create an offline recovery recipient")
-    recovery_keygen.add_argument("private_key", type=Path, metavar="PRIVATE-KEY")
-    recovery_keygen.add_argument("public_key", type=Path, metavar="PUBLIC-KEY")
+    keygen_recovery = commands.add_parser("keygen-recovery", help="Create an offline recovery recipient")
+    keygen_recovery.add_argument("private_key", type=Path, metavar="PRIVATE-KEY")
+    keygen_recovery.add_argument("public_key", type=Path, metavar="PUBLIC-KEY")
     state_export = commands.add_parser("export-state", parents=[server_options], help="Encrypt one client's recovery state")
     state_export.add_argument("--recipient", type=Path, required=True, metavar="PUBLIC-KEY")
     state_export.add_argument("--fingerprint", required=True, metavar="SHA256")
@@ -156,7 +156,7 @@ def main(argv: list[str] | None = None) -> None:
                     operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
                 case "list-state":
                     operations.list_state(server=args.server)
-                case "recovery-keygen":
+                case "keygen-recovery":
                     from p8472backup.client.recovery_state import recovery_keygen as generate_recovery_key
 
                     print(generate_recovery_key(args.private_key, args.public_key))
