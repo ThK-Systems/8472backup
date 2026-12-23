@@ -1,7 +1,7 @@
 # 8472backup
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
-[![Language](https://img.shields.io/badge/language-python-green)](#)
+[![Language: Python/Cython](https://img.shields.io/badge/language-Python%2FCython-green)](#)
 [![Test](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml)
 [![Lint](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml)
 [![PQC: hybrid](https://img.shields.io/badge/PQC-hybrid-blue)](https://8472backup.readthedocs.io/en/latest/concepts/encryption.html#ssh-client-authentication)
