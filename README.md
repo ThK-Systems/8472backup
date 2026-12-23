@@ -2,7 +2,10 @@
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue)](LICENSE)
 [![Language](https://img.shields.io/badge/language-python-green)](#)
+[![Test](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/test.yml)
+[![Lint](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml/badge.svg?branch=master)](https://github.com/ThK-Systems/8472backup/actions/workflows/lint.yml)
 [![coverage](https://codecov.io/gh/ThK-Systems/8472backup/branch/master/graph/badge.svg)](https://codecov.io/gh/ThK-Systems/8472backup)
+[![Release](https://img.shields.io/github/v/release/ThK-Systems/8472backup?include_prereleases)](https://github.com/ThK-Systems/8472backup/releases)
 
 <img src="resources/8472backup-logo-1024x273.webp" alt="8472backup" height="100">
 
