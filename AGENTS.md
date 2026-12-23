@@ -48,12 +48,4 @@ And for python:
   decisions so Thomas can understand and maintain the code independently.
 - Do not require an AI service to build, test, or run the project.
 
-And for the project '8472backup'
-- /web/CHANGELOG - Entries and tages ordered by day
-- Sync documentation between projects MDs (e.g. README.md) & /web & /doc where /doc is of most relevance
-- man pages are kept small and only list the commands  with options and arguments and a brief (one-line) description of the command, but do not explain the arguments or description
-- Every new command to client `8472backup` must be synched with /docs and man page and shell completions
 
-For websites:
-- Use webp images
-- Maintain a consistent corporate identity.
