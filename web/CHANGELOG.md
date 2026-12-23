@@ -1,3 +1,6 @@
+### [23.12.2026]
+- Add a Christmas Nativity illustration beside the Beta badge with a Christmas greeting.
+
 ### [20.12.2026]
 - Release `0.3.0`
 - Add Copy buttons to Quick Start commands and show both ways to unmount after the restore test.

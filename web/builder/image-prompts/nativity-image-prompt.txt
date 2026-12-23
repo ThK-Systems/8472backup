@@ -1,0 +1,3 @@
+Generated with the built-in ImageGen tool.
+
+Use case: stylized-concept. A tiny Christmas icon for the 8472backup website header. Create one unmistakably Christian Nativity emblem: a simple manger containing the swaddled infant Jesus, with the four-pointed Star of Bethlehem centered directly above. Flat, bold cut-paper shapes, understated and warm, using only deep petrol #082e34 and warm gold #e7bc49, with a small pale cream highlight on the swaddle. Very simple shapes and high contrast so it remains clear when displayed at just 26 pixels square. Square canvas, centered icon filling most of the canvas with a thin clear margin. Transparent background, no white or colored tile, no shadow, no outline frame, no other figures, no text or watermark.

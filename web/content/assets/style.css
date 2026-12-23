@@ -104,6 +104,10 @@ h3 {
   align-items:center;
   gap:16px
 }
+.nativity-mark {
+  display:block;
+  flex-shrink:0
+}
 .work-in-progress {
   display:inline-flex;
   align-items:center;
