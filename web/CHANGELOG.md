@@ -1,4 +1,5 @@
 ### [23.12.2026]
+- Release `0.3.1`
 - Add a Christmas Nativity illustration beside the Beta badge with a Christmas greeting.
 
 ### [20.12.2026]
