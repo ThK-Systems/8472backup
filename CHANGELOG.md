@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Explain BorgBackup's influence on 8472backup, how to start fresh from Borg, and how to propose features on Read the Docs.
+
 ### [1.0.0-beta.4]
 
 - Require hybrid post-quantum SSH key exchange and authentication. Before upgrading, prepare both SSH endpoints with OpenSSH 10.6 or later, authorize hybrid client keys for the existing UUIDs, and verify the new host keys before updating their pins.

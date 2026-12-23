@@ -132,6 +132,7 @@ production. Testers and feedback are welcome.
    monitoring
    integrations/index
    concepts
+   borgbackup
 
 .. only:: not latex
 
