@@ -12,6 +12,7 @@ import pytest
 
 from p8472backup.client import ssh
 from p8472backup.client.state import ClientState
+from p8472backup.common import ssh_keys
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.ssh_keys import CLIENT_SSH_IDENTITY, ensure_ssh_key_pair, known_host_entries, normalize_public_key
 
@@ -23,6 +24,101 @@ _HOST_KEY = b"debug1: Server host key: ssh-ed25519 " + _FINGERPRINT.encode() + b
 _UNKNOWN = _HOST_KEY + b"No ED25519 host key is known for backup.example.net and you have requested strict checking.\nHost key verification failed.\n"
 _HOST_CHANGED = b"WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.\n"
 _VERIFIED = _HOST_KEY + b"debug1: SSH2_MSG_SERVICE_ACCEPT received\n"
+
+
+def test_pin_preserves_unrelated_records_and_is_idempotent(tmp_path: Path) -> None:
+    store = tmp_path / "known_hosts"
+    original = b"other.example.net " + _KEY
+    store.write_bytes(original)
+    store.chmod(0o600)
+    aliases = ("backup.example.net", "backup-pin")
+
+    ssh_keys.pin_known_host(store, aliases, _KEY)
+    expected = original + b"\nbackup.example.net,backup-pin " + _KEY + b"\n"
+    assert store.read_bytes() == expected
+    ssh_keys.pin_known_host(store, aliases, _KEY)
+    assert store.read_bytes() == expected
+
+
+@pytest.mark.parametrize("record", (b"@cert-authority backup-pin " + _KEY, b"backup-pin ssh-ed25519 " + b64encode(pack("!I", 11) + b"ssh-ed25519" + pack("!I", 32) + bytes(32))))
+def test_pin_refuses_to_replace_existing_trust(tmp_path: Path, record: bytes) -> None:
+    store = tmp_path / "known_hosts"
+    store.write_bytes(record + b"\n")
+    store.chmod(0o600)
+    with pytest.raises(InconsistentStateError, match="differs from the pinned key"):
+        ssh_keys.pin_known_host(store, ("backup-pin",), _KEY)
+    assert store.read_bytes() == record + b"\n"
+
+
+def test_host_keys_fail_closed_if_openssh_cannot_read_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = tmp_path / "known_hosts"
+    original = b"backup-pin " + _KEY + b"\n"
+    store.write_bytes(original)
+    store.chmod(0o600)
+    monkeypatch.setattr(ssh_keys, "_ssh_keygen", lambda *_: CompletedProcess([], 1, b"", b"unable to read the key file"))
+    with pytest.raises(ValueError, match="Unable to read SSH host keys"):
+        ssh_keys.pin_known_host(store, ("backup-pin",), _KEY)
+    assert store.read_bytes() == original
+
+
+@pytest.mark.parametrize(("private_exists", "message"), ((False, "Unable to generate"), (True, "Unable to read the public key")))
+def test_failed_key_generation_or_read_leaves_no_public_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, private_exists: bool, message: str) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".ssh"
+    directory.mkdir(mode=0o700)
+    private = directory / CLIENT_SSH_IDENTITY
+    if private_exists:
+        private.write_bytes(b"test identity")
+        private.chmod(0o600)
+    monkeypatch.setattr(ssh_keys, "_ssh_keygen", lambda *_: CompletedProcess([], 2, b"", b"test failure"))
+    with pytest.raises(ValueError, match=message):
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="test")
+    assert tuple(directory.iterdir()) == ((private,) if private_exists else ())
+
+
+def test_existing_public_file_without_private_identity_is_not_overwritten(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".ssh"
+    directory.mkdir(mode=0o700)
+    public = directory / f"{CLIENT_SSH_IDENTITY}.pub"
+    public.write_bytes(_KEY)
+    with pytest.raises(InconsistentStateError, match="exists without its private key"):
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="test")
+    assert tuple(directory.iterdir()) == (public,)
+    assert public.read_bytes() == _KEY
+
+
+@pytest.mark.parametrize(("failure", "error", "message"), (("missing", FileNotFoundError, "ssh-keygen was not found in PATH"), ("timeout", ValueError, "ssh-keygen timed out")))
+def test_host_key_lookup_reports_an_unavailable_ssh_keygen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, error: type[Exception], message: str) -> None:
+    store = tmp_path / "known_hosts"
+    original = b"backup-pin " + _KEY + b"\n"
+    store.write_bytes(original)
+    store.chmod(0o600)
+    monkeypatch.setattr(ssh_keys, "which", lambda _name: "/usr/bin/ssh-keygen" if failure == "timeout" else None)
+    with patch.object(ssh_keys, "run", side_effect=TimeoutExpired("ssh-keygen", 5)), pytest.raises(error, match=message):
+        known_host_entries(store, "backup-pin")
+    assert store.read_bytes() == original
+
+
+@pytest.mark.parametrize("unsafe_directory", (True, False))
+def test_identity_rejects_writable_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe_directory: bool) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    directory = tmp_path / ".ssh"
+    directory.mkdir(mode=0o700)
+    private = directory / CLIENT_SSH_IDENTITY
+    private.write_bytes(b"test identity")
+    private.chmod(0o600)
+    public = private.with_suffix(".pub")
+    public.write_bytes(_KEY)
+    if unsafe_directory:
+        directory.chmod(0o770)
+    else:
+        public.chmod(0o660)
+    monkeypatch.setattr(ssh_keys, "_ssh_keygen", lambda *_: CompletedProcess([], 0, _KEY, b""))
+    message = "SSH directory must be owned and writable only by the current user" if unsafe_directory else "Unsafe SSH public key file"
+    with pytest.raises(PermissionError, match=message):
+        ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="test")
+    assert public.read_bytes() == _KEY
 
 
 @pytest.fixture

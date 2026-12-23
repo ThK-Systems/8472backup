@@ -141,6 +141,85 @@ def test_device_node_creation_uses_archived_device_number(tmp_path: Path, monkey
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    (
+        ({"flags": 1 << 31}, "Invalid archived filesystem flags"),
+        ({"hardlink": ""}, "Invalid archived hardlink"),
+        ({"size": 1}, "Invalid archived file size"),
+    ),
+)
+def test_restore_refuses_unusable_inode_metadata_without_creating_files(tmp_path: Path, fields: dict[str, int | str], message: str) -> None:
+    path = tmp_path / "report"
+    entry = MetaContent({"type": "file", "mode": "0600", "mtime_ns": 10, "size": 0} | fields)
+    read = Mock(side_effect=AssertionError("Invalid metadata cannot be used to read archive data"))
+
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), read, read, None))
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("kind", ("file", "directory"))
+def test_restore_keeps_inode_when_flag_application_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    path = tmp_path / "restored"
+    fields = {"type": kind, "mode": "0600", "mtime_ns": 10, "flags": 0}
+    if kind == "file":
+        fields["size"] = 0
+    entry = MetaContent(fields)
+    state = _RestoredMetadata()
+    monkeypatch.setattr(restore_operations, "set_flags", Mock(side_effect=PermissionError(errno.EPERM, "filesystem flags denied")))
+
+    async def empty(_: Iterable[object]) -> AsyncGenerator[MetaContent]:
+        entries: tuple[MetaContent, ...] = ()
+        for item in entries:
+            yield item
+
+    assert asyncio.run(_write_entry(entry, path, PurePosixPath("/restored"), state, empty, empty, None))
+    assert path.is_dir() if kind == "directory" else path.read_bytes() == b""
+    assert state.failed
+
+
+def test_restore_rejects_an_invalid_owner_before_changing_existing_attributes(tmp_path: Path) -> None:
+    path = tmp_path / "report"
+    path.write_bytes(b"existing contents")
+    path.chmod(0o640)
+    entry = MetaContent({"type": "file", "mode": "0700", "mtime_ns": 10, "uid": -1})
+    with pytest.raises(ValueError, match="Invalid archived owner"):
+        _apply_attributes(entry, path, PurePosixPath("/report"), _RestoredMetadata(), 0)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o640
+    assert path.read_bytes() == b"existing contents"
+
+
+@pytest.mark.parametrize(("size", "message"), ((2, "exceed the archived file size"), (4, "do not match the archived file size")))
+def test_restore_rejects_chunks_of_the_wrong_size(tmp_path: Path, size: int, message: str) -> None:
+    path = tmp_path / "staged"
+    entry = MetaContent({"type": "file", "mode": "0600", "mtime_ns": 10, "size": size}, chunk_ids=(bytes(32),))
+
+    async def read_ahead(refs: Iterable[tuple[ObjectId, int]]) -> AsyncGenerator[ArchiveContent]:
+        assert tuple(refs) == ((bytes(32), TYPE_DATA),)
+        yield DataContent(COMPRESSION_NONE, 3, b"abc")
+
+    with pytest.raises(ValueError, match=message):
+        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), Mock(), read_ahead, None))
+
+
+def test_restore_refuses_to_publish_over_a_new_destination(tmp_path: Path) -> None:
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    destination = tmp_path / "report"
+    destination.mkdir()
+    (destination / "keep").write_bytes(b"existing file")
+
+    parent = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with pytest.raises(FileExistsError):
+            restore_operations._publish_entry(staged, parent, PurePosixPath("/report"), set(), overwrite=False)
+    finally:
+        os.close(parent)
+    assert staged.is_dir()
+    assert (destination / "keep").read_bytes() == b"existing file"
+
+
 def test_device_node_backup_uses_only_metadata(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     node = Path("/dev/null")
     info = node.stat()

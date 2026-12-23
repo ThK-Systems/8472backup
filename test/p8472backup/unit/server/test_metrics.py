@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import socket
 from collections.abc import Iterator
 from contextlib import closing
@@ -19,7 +20,7 @@ from p8472backup.server.config import ServerConfig
 from p8472backup.server.metrics import ServerMetrics, current_metrics, open_metrics_endpoint
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
-from p8472backup.server.snapshot_service import SnapshotService
+from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SnapshotService
 from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime
 
@@ -159,3 +160,48 @@ def test_repository_metrics_follow_snapshots_cleanup_and_compaction(tmp_path: Pa
     assert sample("p8472backup_compaction_pending", repository_labels) == 0
     assert sample("p8472backup_compaction_last_net_reclaimed_bytes", repository_labels) == pack_bytes
     assert sample("p8472backup_operations_total", {"operation": "compact", "result": "success"}) == 1
+
+
+def test_repository_metrics_keep_last_valid_inventory_on_read_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    monkeypatch.setattr(trusted_time, "server_clock", Mock(bounds=lambda: (now, now)), raising=False)
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    repository = ServerFacade(tmp_path, server_fqdn="backup.example.net").init_repository(client_id, {set_id: key_id})
+    metrics = ServerMetrics(backup_jobs_limit=1, memory_budget_bytes=128 * 1024**2)
+    labels = {"client_id": str(client_id)}
+    status_metric = "p8472backup_repository_pack_bytes"
+    register = repository.path / SNAPSHOT_REGISTRY_NAME
+    valid = register.read_bytes()
+
+    async def check() -> None:
+        await metrics.refresh_repositories(tmp_path, timedelta(days=7))
+        assert metrics.registry.get_sample_value(status_metric, labels) == 0
+        metrics.compaction_reclaimed.labels(str(client_id)).set(10)
+
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(RepositoryService, "list_client_ids", Mock(side_effect=PermissionError("test storage unavailable")))
+            await metrics.refresh_repositories(tmp_path, timedelta(days=7))
+        assert metrics.registry.get_sample_value(status_metric, labels) == 0
+
+        register.write_text('{"version": 999, "snapshots": {}}', encoding="utf-8")
+        await metrics.refresh_repositories(tmp_path, timedelta(days=7))
+        assert metrics.registry.get_sample_value(status_metric, labels) == 0
+        detached = tmp_path / "detached-register"
+        detached.write_bytes(valid)
+        register.unlink()
+        register.symlink_to(detached)
+        await metrics.refresh_repositories(tmp_path, timedelta(days=7))
+        assert metrics.registry.get_sample_value(status_metric, labels) == 0
+
+        repository.path.rename(tmp_path / "removed-repository")
+        await metrics.refresh_repositories(tmp_path, timedelta(days=7))
+        assert metrics.registry.get_sample_value(status_metric, labels) is None
+        assert metrics.registry.get_sample_value("p8472backup_compaction_last_net_reclaimed_bytes", labels) is None
+
+    with caplog.at_level(logging.WARNING, logger="p8472backup"):
+        asyncio.run(check())
+    assert caplog.messages == [
+        "Metrics refresh could not list repositories reason=PermissionError",
+        f"Metrics refresh failed client_id={client_id} reason=ValueError",
+        f"Metrics refresh failed client_id={client_id} reason=InconsistentStateError",
+    ]

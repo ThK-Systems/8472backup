@@ -2,7 +2,26 @@ from unittest.mock import patch
 
 import pytest
 
+from p8472backup.archive.compression import compress, decode_block, decompress, encode_block
 from p8472backup.archive.datacontent import COMPRESSION_LZ4, COMPRESSION_NONE, COMPRESSION_ZSTD, DataContent
+
+
+def test_archive_rejects_truncated_headers_and_oversized_blocks() -> None:
+    with pytest.raises(ValueError, match="Incomplete content block header"):
+        decode_block(b"\0", 128)
+    with pytest.raises(ValueError, match="Content block exceeds the object size limit"):
+        encode_block(b"data", COMPRESSION_NONE, 3)
+    with pytest.raises(ValueError, match="Unsupported compression"):
+        compress(b"data", 99)
+    with pytest.raises(ValueError, match="Uncompressed data length"):
+        decompress(b"data", COMPRESSION_NONE, 5)
+
+
+@pytest.mark.parametrize(("algorithm", "module", "label"), ((COMPRESSION_LZ4, "lz4.frame", "LZ4"), (COMPRESSION_ZSTD, "compression.zstd", "Zstandard")))
+def test_archive_reports_invalid_compressed_frames(algorithm: int, module: str, label: str) -> None:
+    pytest.importorskip(module)
+    with pytest.raises(ValueError, match=f"Invalid {label} frame"):
+        decompress(b"not a compressed frame", algorithm, 128)
 
 
 class TestDataContent:

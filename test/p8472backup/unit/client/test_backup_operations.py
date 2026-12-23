@@ -11,7 +11,7 @@ from io import BytesIO
 from json import dumps
 from pathlib import Path
 from typing import BinaryIO
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -26,7 +26,7 @@ from p8472backup.client.chunker import iter_chunks
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.state import ClientState
-from p8472backup.protocol.header import Action, PruneStatus
+from p8472backup.protocol.header import Action, FrameHeader, PruneStatus
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
@@ -98,6 +98,46 @@ def test_maintenance_does_not_retry_after_losing_the_operation_reply() -> None:
         asyncio.run(backup_client._maintenance_result(Action.PRUNE, ["ssh"], payload=b"{}"))
 
     assert [call.args[0] for call in exchange.await_args_list] == [Action.VERSION, Action.PRUNE]
+
+
+def test_maintenance_rejects_non_numeric_result() -> None:
+    with patch.object(ClientConnection, "exchange", side_effect=(b"supported", b"no report")) as exchange:
+        with pytest.raises(ValueError, match="Invalid prune result"):
+            asyncio.run(backup_client._maintenance_result(Action.PRUNE, ["ssh"], payload=b"{}"))
+    assert [call.args[0] for call in exchange.await_args_list] == [Action.VERSION, Action.PRUNE]
+
+
+@pytest.mark.parametrize("reply", (b"a" * 64, b"c" * 32), ids=("duplicate", "not-announced"))
+def test_backup_rejects_unexpected_missing_ids(reply: bytes) -> None:
+    connection = Mock(spec=ClientConnection)
+    connection.read_response = AsyncMock(return_value=reply)
+    with pytest.raises(ValueError, match="Server requested invalid object IDs"):
+        asyncio.run(backup_client._read_missing_ids(connection, Mock(spec=FrameHeader), (b"a" * 32, b"b" * 32)))
+
+
+def test_cancelling_a_backup_hook_kills_and_reaps_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def check() -> None:
+        running = asyncio.Event()
+        killed = asyncio.Event()
+
+        async def wait() -> int:
+            running.set()
+            await killed.wait()
+            return -9
+
+        process = Mock(wait=AsyncMock(side_effect=wait), kill=Mock(side_effect=killed.set))
+        spawn = AsyncMock(return_value=process)
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+        hooks = asyncio.create_task(backup_client._run_scripts(tmp_path, "before-backup", ["prepare", "next"]))
+        await asyncio.wait_for(running.wait(), 2)
+        hooks.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(hooks, 2)
+        process.kill.assert_called_once_with()
+        assert process.wait.await_count == 2
+        spawn.assert_awaited_once()
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize(

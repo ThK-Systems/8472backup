@@ -39,7 +39,7 @@ from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
-from p8472backup.client.restore_operations import _find_entry, decode_metadata_batch, decode_object_batch
+from p8472backup.client.restore_operations import _find_entry, decode_metadata_batch, decode_object_batch, select_snapshot
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
@@ -1559,7 +1559,7 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
 
 
 @pytest.mark.parametrize("operation", ("recover", "restore"))
-@pytest.mark.parametrize("failure_point", ("metadata", "publish"))
+@pytest.mark.parametrize("failure_point", ("metadata", "publish", "acl"))
 def test_restore_commands_report_filesystem_errors(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], operation: str, failure_point: str) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
@@ -1603,7 +1603,16 @@ def test_restore_commands_report_filesystem_errors(tmp_path: Path, version_envir
             raise OSError(errno.ENOSPC, "No space left on device", src, None, dst)
         rename(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
 
-    if failure_point == "metadata":
+    removexattr = os.removexattr
+
+    def reject_staged_acl(path: str | Path, name: str, *, follow_symlinks: bool = True) -> None:
+        if name == "system.posix_acl_default" and ".8472backup-recover-" in str(path):
+            raise PermissionError(errno.EPERM, "injected ACL failure")
+        removexattr(path, name, follow_symlinks=follow_symlinks)
+
+    if failure_point == "acl":
+        monkeypatch.setattr(os, "removexattr", reject_staged_acl)
+    elif failure_point == "metadata":
         monkeypatch.setattr(os, "setxattr", reject_one_attribute)
     else:
         monkeypatch.setattr(os, "rename", reject_staged_rename)
@@ -1633,11 +1642,30 @@ def test_restore_commands_report_filesystem_errors(tmp_path: Path, version_envir
         assert diagnostics == [f"ERROR {operation.capitalize()} failed: [Errno {errno.ENOSPC}] No space left on device: {str(source.relative_to('/'))!r}"]
         return
 
-    assert diagnostics == [f"WARNING Could not restore 'user.denied' for {str(blocked.relative_to('/'))!r}: injected attribute failure"]
+    if failure_point == "acl":
+        affected = (source, alias) if operation == "restore" else (source,)
+        assert sorted(diagnostics) == sorted(f"WARNING Could not restore inherited ACL for {str(path.relative_to('/'))!r}: injected ACL failure" for path in affected)
+    else:
+        assert diagnostics == [f"WARNING Could not restore 'user.denied' for {str(blocked.relative_to('/'))!r}: injected attribute failure"]
     assert (installed / "blocked").read_bytes() == b"first"
     assert (installed / "other").read_bytes() == b"second"
     if operation == "restore":
         assert (output / alias.relative_to("/")).stat().st_ino == (installed / "blocked").stat().st_ino
+
+
+@pytest.mark.parametrize("reply", (bytes(31), bytes(32)), ids=("truncated", "wrong-snapshot"))
+def test_recovery_rejects_an_invalid_snapshot_selection(reply: bytes) -> None:
+    snapshot_id = UUID(int=1)
+    with patch.object(ClientConnection, "exchange", return_value=reply) as exchange, pytest.raises(ValueError, match="Invalid recovery selection response"):
+        asyncio.run(select_snapshot(["ssh"], Action.RECOVER, name="docs", snapshot_id=snapshot_id))
+    (request,) = exchange.await_args_list
+    assert json.loads(request.kwargs["payload"]) == {"name": "docs", "snapshot": str(snapshot_id)}
+
+
+def test_recovery_rejects_an_oversized_selection_before_connecting() -> None:
+    with patch.object(ClientConnection, "exchange") as exchange, pytest.raises(ValueError, match="Recovery selection exceeds the maximum size"):
+        asyncio.run(select_snapshot(["ssh"], Action.RECOVER, name="a" * header.MAX_SET_REQUEST_BYTES, snapshot_id=None))
+    exchange.assert_not_called()
 
 
 def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1764,6 +1792,9 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     (docs / "pivot").symlink_to(tmp_path)
     (docs / "traverse").symlink_to(f"pivot/../{tmp_path.name}/note")
     (docs / "escape").symlink_to("../../../../../../../../etc/passwd")
+    (docs / "dangling").symlink_to("missing/../note")
+    (docs / "file-traversal").symlink_to("report/../note")
+    (docs / "loop").symlink_to("loop/..")
     small = docs / "small"
     small.mkdir()
     small_files = {name: b"contents of " + name for name in (b"a", b"b", b"c", b"d")}
@@ -1812,7 +1843,12 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         operations, path, options = fuse.init.call_args.args
         assert path == str(mountpoint) and "ro" in options
         snapshots: list[bytes] = []
-        await operations.readdir(1, 0, snapshots)
+        handle = await operations.opendir(1, None)
+        with patch.object(fuse, "readdir_reply", side_effect=lambda token, *args: not token and readdir_reply(token, *args)):
+            await operations.readdir(handle, 0, snapshots)
+        assert len(snapshots) == 1
+        await operations.readdir(handle, len(snapshots), snapshots)
+        await operations.releasedir(handle)
         assert set(snapshots) == {old_name, latest_name}
         assert (await operations.getattr(1, None)).st_mtime_ns == old_mtime_ns + 10**9
         old_inode, latest_inode = await browse(operations, (old_name,)), await browse(operations, (latest_name,))
@@ -1821,13 +1857,28 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             prefix = await browse(operations, visible(docs)[:1], old_inode)
             assert (await operations.getattr(prefix, None)).st_mtime_ns == old_mtime_ns
         new_file = await browse(operations, visible(report), latest_inode)
+        assert (await operations.lookup(latest_inode, b".", None)).st_ino == latest_inode
+        assert (await operations.lookup(latest_inode, b"..", None)).st_ino == 1
+        for use_directory in (
+            operations.lookup(new_file, b"child", None),
+            operations.opendir(new_file, None),
+        ):
+            with pytest.raises(FuseError) as not_directory:
+                await use_directory
+            assert not_directory.value.errno == errno.ENOTDIR
+        with pytest.raises(FuseError) as not_file:
+            await operations.open(latest_inode, os.O_RDONLY, None)
+        assert not_file.value.errno == errno.EISDIR
+        with pytest.raises(FuseError) as not_link:
+            await operations.readlink(new_file, None)
+        assert not_link.value.errno == errno.EINVAL
         assert await operations.read(new_file, 0, 3) == b"new"
         note_inode = await browse(operations, visible(note), old_inode)
         assert await operations.read(note_inode, 0, 30) == b"second root"
         folder = await browse(operations, visible(docs), old_inode)
         files: list[bytes] = []
         await operations.readdir(folder, 0, files)
-        assert set(files) == {b"report", b"hardlink", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"small"}
+        assert set(files) == {b"report", b"hardlink", b"symlink", b"absolute", b"pivot", b"traverse", b"escape", b"dangling", b"file-traversal", b"loop", b"small"}
         small_inode = await browse(operations, (b"small",), folder)
         read_records = unix_socket._read_object_records
         batch_rejected = False
@@ -1864,6 +1915,13 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         for name, target in ((b"absolute", report), (b"traverse", note)):
             link = await browse(operations, (name,), folder)
             assert await operations.readlink(link, None) == from_root + b"/".join(visible(target))
+        for name, unresolved in ((b"dangling", b"missing"), (b"file-traversal", b"report/.")):
+            link = await browse(operations, (name,), folder)
+            assert await operations.readlink(link, None) == from_root + b"/".join((*visible(docs), unresolved))
+        loop = await browse(operations, (b"loop",), folder)
+        with pytest.raises(FuseError) as cycle:
+            await operations.readlink(loop, None)
+        assert cycle.value.errno == errno.ELOOP
         escape = await browse(operations, (b"escape",), folder)
         if absolute_path:
             assert await operations.readlink(escape, None) == from_root + b"etc"
@@ -1988,6 +2046,59 @@ def test_mount_snapshot_names_extend_colliding_uuid_prefixes(monkeypatch: pytest
         assert selected.mtime_ns - group.children[b"2026-12-14-031303_6c698da10"].mtime_ns == 100_000_000
         with pytest.raises(ValueError, match="Invalid snapshot timestamp"):
             mount._mount_tree(listing.replace(b"+00:00", b"+01:00"), name="docs", snapshot_id=None)
+    finally:
+        sys.modules.pop(mount.__name__, None)
+
+
+def test_mount_rejects_invalid_listing_before_exposing_any_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    fuse_asyncio = SimpleNamespace()
+    monkeypatch.setitem(sys.modules, "pyfuse3", SimpleNamespace(Operations=object, asyncio=fuse_asyncio))
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse_asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    set_id, snapshot_id = str(uuid4()), str(uuid4())
+    snapshot = [snapshot_id, "2026-01-01T00:00:00+00:00"]
+    try:
+        for listing, name, message in (
+            ([], "", "Empty backup set name"),
+            ({}, None, "Invalid mount listing"),
+            ([None], None, "Invalid mount listing row"),
+            ([[set_id, "docs"]], None, "Invalid mount listing row"),
+            ([[set_id, None, []]], None, "Invalid backup set"),
+            ([[set_id, "docs", []], [set_id, "other", []]], None, "Duplicate backup set"),
+            ([[set_id, "docs", [snapshot_id]]], None, "Invalid snapshot"),
+            ([[set_id, "docs", [[snapshot_id, None]]]], None, "Invalid snapshot"),
+            ([[set_id, "docs", [snapshot, snapshot]]], None, "Duplicate snapshot"),
+            ([[set_id, "legacy/set", [snapshot]]], None, "Set name cannot be a directory entry"),
+        ):
+            with pytest.raises(ValueError, match=message):
+                mount._mount_tree(json.dumps(listing).encode(), name=name, snapshot_id=None)
+        chosen = mount._mount_tree(json.dumps([[set_id, "legacy/set", [snapshot]]]).encode(), name="legacy/set", snapshot_id=None)
+        assert set(chosen.children) == {b"2026-01-01-000000"}
+    finally:
+        sys.modules.pop(mount.__name__, None)
+
+
+def test_mount_validates_attributes_before_exposing_archived_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    fuse_asyncio = SimpleNamespace()
+    fuse = SimpleNamespace(Operations=object, EntryAttributes=lambda: SimpleNamespace(st_birthtime_ns=0), asyncio=fuse_asyncio)
+    monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse_asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    try:
+        device = MetaContent({"type": "character-device", "mode": "0600", "mtime_ns": 10, "btime_ns": 11, "major": 1, "minor": 3})
+        attributes = mount._attributes(2, mount._Entry(metadata=device))
+        assert attributes.st_rdev == os.makedev(1, 3)
+        assert (attributes.st_mtime_ns, attributes.st_birthtime_ns) == (10, 11)
+        for metadata, message in (
+            ({"type": "directory", "uid": -1}, "Invalid archived owner"),
+            ({"type": "file", "size": 1}, "Invalid archived file size or chunk list"),
+            ({"type": "directory", "blocks": -1}, "Invalid archived block count"),
+            ({"type": "symlink", "target_b64": ""}, "Invalid archived symlink target"),
+            ({"type": "symlink"}, "Missing archived target_b64"),
+        ):
+            entry = mount._Entry(metadata=MetaContent({"mode": "0700", "mtime_ns": 10, **metadata}))
+            with pytest.raises(ValueError, match=message):
+                mount._attributes(2, entry)
     finally:
         sys.modules.pop(mount.__name__, None)
 

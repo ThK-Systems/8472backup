@@ -1,16 +1,18 @@
 import asyncio
 import errno
+import json
 import logging
 import socket
 import stat
 from pathlib import Path
 from struct import pack
 from unittest.mock import AsyncMock, Mock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, Action, FrameHeader, InitSubAction
+from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, Action, CheckSubAction, FrameHeader, InitSubAction
+from p8472backup.server import unix_socket
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
 
@@ -47,6 +49,9 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(PROTOCOL_VERSION, 6, 0, 1, "REMOVE_REPO", "Invalid remove-repo request header", id="remove-repo-payload"),
         pytest.param(PROTOCOL_VERSION, 7, 0, 4097, "LIST", "Invalid list request header", id="list-payload"),
         pytest.param(PROTOCOL_VERSION, Action.GET_PROTECTED_KEY, 0, 0, "GET_PROTECTED_KEY", "Invalid protected key request header", id="protected-key-payload"),
+        pytest.param(PROTOCOL_VERSION, Action.INIT, InitSubAction.REGISTER, 0, "INIT", "Invalid init request header", id="init-payload"),
+        pytest.param(PROTOCOL_VERSION, Action.INIT, 99, 0, "INIT", "Invalid init sub-action", id="init-sub-action"),
+        pytest.param(PROTOCOL_VERSION, Action.CHECK, CheckSubAction.REPOSITORY, 1, "CHECK", "Invalid check request header", id="check-payload"),
     ),
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
@@ -90,6 +95,9 @@ def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptur
         (Action.LIST, True, b'{"client_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid list request"),
         (Action.LIST, True, b"[]", ERROR_SUB_ACTION, b"Invalid list request"),
         (Action.LIST, True, b'{"newest":null}', ERROR_SUB_ACTION, b"Invalid list request"),
+        (Action.LIST, True, b'{"name":" "}', ERROR_SUB_ACTION, b"Invalid list request"),
+        (Action.ADD_SET, True, b'{"name":42,"key_id":"00000000-0000-0000-0000-000000000001"}', ERROR_SUB_ACTION, b"Invalid add-set request"),
+        (Action.ADD_SET, True, b'{"name":"docs","key_id":"00000000-0000-0000-0000-000000000001","set_id":42,"protected_key":{}}', ERROR_SUB_ACTION, b"Invalid add-set request"),
         (Action.GET_PROTECTED_KEY, False, bytes(CLIENT_ID_BYTES), ERROR_SUB_ACTION, b"Retrieving a protected key is not authorized on this connection"),
     ],
 )
@@ -120,6 +128,67 @@ def test_socket_rejects_unauthorized_or_invalid_repository_requests(tmp_path: Pa
     facade.remove_repository.assert_not_called()
     facade.list.assert_not_called()
     facade.get_protected_key.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    (
+        ({"extra": None}, "Invalid init request"),
+        ({"client_id": None}, "Invalid init request"),
+        ({"backup_sets": {"00000000-0000-0000-0000-000000000002": None}}, "Invalid backup set in init request"),
+        ({"backup_sets": {"00000000-0000-0000-0000-000000000002": {"key_id": "00000000-0000-0000-0000-000000000003", "name": 1}}}, "Invalid backup set in init request"),
+        (
+            {"backup_sets": dict.fromkeys(("00000000-0000-0000-0000-000000000002", "00000000000000000000000000000002"), {"key_id": "00000000-0000-0000-0000-000000000003", "name": "docs"})},
+            "Duplicate backup set ID",
+        ),
+        ({"protected_keys": []}, "Invalid protected keys in init request"),
+    ),
+)
+def test_repository_registration_rejects_invalid_records_before_writing(fields: dict[str, object], message: str, caplog: pytest.LogCaptureFixture) -> None:
+    client_id = UUID(int=1)
+    facade = Mock(spec=ServerFacade)
+    payload = {"client_id": str(client_id), "backup_sets": {}, "protected_keys": {}} | fields
+    assert unix_socket._init_repository(facade, json.dumps(payload).encode(), client_id) == b"Repository initialization failed"
+    facade.init_repository.assert_not_called()
+    assert caplog.messages == [f"Init request failed reason=ValueError detail={message!r}"]
+
+
+@pytest.mark.parametrize(("action", "sub_action", "response_sub_action"), ((Action.INIT, InitSubAction.REGISTER, InitSubAction.ERROR), (Action.ADD_SET, 0, ERROR_SUB_ACTION)))
+def test_repository_requests_report_unconfigured_storage(tmp_path: Path, action: Action, sub_action: int, response_sub_action: int) -> None:
+    async def check() -> None:
+        path = tmp_path / "server.sock"
+        message = b"storage.storage_root is not configured on the server"
+        async with open_unix_socket(path):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            try:
+                identity = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
+                request = FrameHeader(PROTOCOL_VERSION, action, sub_action, 42, 2)
+                writer.write(identity.to_bytes() + uuid4().bytes + request.to_bytes() + b"{}")
+                await writer.drain()
+                assert await FrameHeader.read_from(reader) == FrameHeader(PROTOCOL_VERSION, action, response_sub_action, 42, len(message))
+                assert await reader.readexactly(len(message)) == message
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    asyncio.run(asyncio.wait_for(check(), timeout=2))
+
+
+def test_incomplete_socket_request_closes_cleanly(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    async def check() -> None:
+        path = tmp_path / "server.sock"
+        async with open_unix_socket(path):
+            reader, writer = await asyncio.open_unix_connection(str(path))
+            try:
+                writer.write(FrameHeader(PROTOCOL_VERSION, Action.VERSION, 0, 42, 0).to_bytes()[:3])
+                writer.write_eof()
+                assert await reader.read() == b""
+            finally:
+                writer.close()
+                await writer.wait_closed()
+
+    asyncio.run(asyncio.wait_for(check(), timeout=2))
+    assert caplog.messages == ["Incomplete Unix socket request"]
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

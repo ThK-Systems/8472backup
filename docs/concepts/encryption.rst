@@ -12,6 +12,14 @@ references to the archived source roots. The client decrypts these objects
 locally during recovery or when browsing a snapshot. SSH separately
 authenticates the connection and protects the traffic in transit.
 
+SSH client authentication
+-------------------------
+
+When creating a managed SSH identity, the client selects the hybrid
+``ssh-mldsa44-ed25519`` signature algorithm if local OpenSSH supports it and
+the server advertises it. Otherwise, it creates an Ed25519 identity. The
+client reuses an existing managed identity.
+
 Keys and passphrases
 --------------------
 

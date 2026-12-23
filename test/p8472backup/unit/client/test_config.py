@@ -331,6 +331,37 @@ def test_client_rss_target_rejects_non_positive_integers(config_dir: Path, value
         client_rss_headroom(config_dir)
 
 
+@pytest.mark.parametrize(
+    ("content", "message"),
+    (
+        ("[unknown]\non = true\n", "unsupported tables"),
+        ("common = true\n", "common must be a table"),
+        ('[common]\npaths = ["/source"]\n', "common supports only"),
+        ("[cleanup]\nunknown = true\n", "unsupported cleanup option"),
+        ("[backup]\nmax_rss = 64\n", "backup supports only"),
+        ('[ssh]\nconfig = ""\n', "ssh.config must be a non-empty path"),
+    ),
+)
+def test_client_config_rejects_options_that_would_be_ignored(config_dir: Path, content: str, message: str) -> None:
+    path = config_dir / "client.toml"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        read_client_config(path)
+
+
+@pytest.mark.parametrize(("content", "message"), (("common = true\n", "common must be a table"), ("[common]\npaths = []\n", "common.paths must contain")))
+def test_backup_set_requires_at_least_one_valid_source(config_dir: Path, content: str, message: str) -> None:
+    path = config_dir / "firstset.toml"
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        load_backup_set(path, client_config={})
+
+
+def test_client_disables_read_ahead_if_rss_is_unavailable(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "unavailable")
+    assert client_rss_headroom(config_dir) == 0
+
+
 @pytest.mark.parametrize("confirmation", ("Y", "y"))
 def test_backup_confirmation_accepts_only_one_letter_y(confirmation: str) -> None:
     with patch("builtins.input", side_effect=("n", "Yes", "Y ", confirmation)) as answer:

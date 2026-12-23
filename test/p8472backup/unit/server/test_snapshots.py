@@ -1,3 +1,5 @@
+import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -10,12 +12,13 @@ from p8472backup.archive.datacontent import COMPRESSION_NONE, DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.common.error import InconsistentStateError
-from p8472backup.server import trusted_time
+from p8472backup.common.error import InconsistentStateError, MemoryBusyError
+from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository import Repository
 from p8472backup.server.repository_service import RepositoryService
-from p8472backup.server.snapshot_service import SnapshotService
+from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snapshot
+from p8472backup.server.snapshot_service import COMPACTION_MARKER, RUN_MARKER_PREFIX, SNAPSHOT_REGISTRY_NAME, SnapshotService
 from p8472backup.server.trusted_time import TrustedTime
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
@@ -25,6 +28,7 @@ _CLIENT_ID = UUID(int=2)
 _BACKUP_SET_ID = UUID(int=3)
 _KEY_DOMAIN_ID = UUID(int=4)
 _COMMITTED_AT = datetime(2026, 1, 1, tzinfo=UTC)
+_SNAPSHOT = Snapshot(UUID(int=5), _BACKUP_SET_ID, b"r" * 32, _COMMITTED_AT, _COMMITTED_AT + timedelta(days=7), ObjectCatalogue(frozenset({b"r" * 32})))
 
 
 @pytest.fixture
@@ -39,6 +43,162 @@ def snapshot_service(monkeypatch: pytest.MonkeyPatch) -> SnapshotService:
     clock.bounds.side_effect = lambda: (clock.now(),) * 2
     monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
     return SnapshotService()
+
+
+@pytest.mark.parametrize(
+    ("record", "message"),
+    (
+        (None, "Invalid snapshot register"),
+        ({"version": 999}, "Invalid snapshot register"),
+        ({"snapshots": []}, "Invalid snapshot register"),
+        ({"snapshots": {str(UUID(int=5)): None}}, "Invalid snapshot register entry"),
+        ({"snapshots": {str(UUID(int=5)): str(UUID(int=99))}}, "Invalid snapshot register entry"),
+    ),
+)
+def test_snapshot_listing_rejects_corrupt_register(repository: Repository, snapshot_service: SnapshotService, record: dict[str, object] | None, message: str) -> None:
+    register = repository.path / SNAPSHOT_REGISTRY_NAME
+    valid = json.loads(register.read_text(encoding="utf-8"))
+    register.write_text(json.dumps(None if record is None else valid | record), encoding="utf-8")
+
+    with RepositoryLock(repository.path) as lock, pytest.raises(ValueError, match=message):
+        snapshot_service.list_snapshot_entries(repository, lock, backup_set_id=None, protection_duration=timedelta(days=7))
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    (
+        (None, "Invalid snapshot metadata"),
+        ({"version": 999}, "Unsupported snapshot format"),
+        ({"root_id": None}, "Invalid snapshot metadata"),
+        ({"catalogue_sha256": "00"}, "Invalid snapshot catalogue checksum"),
+    ),
+)
+def test_snapshot_metadata_rejects_corrupt_records(repository: Repository, snapshot_service: SnapshotService, fields: dict[str, object] | None, message: str) -> None:
+    snapshot_id = UUID(int=5)
+    record = {
+        "version": SNAPSHOT_VERSION,
+        "snapshot_id": str(snapshot_id),
+        "client_id": str(_CLIENT_ID),
+        "backup_set_id": str(_BACKUP_SET_ID),
+        "root_id": "aa" * 32,
+        "catalogue_sha256": "bb" * 32,
+        "committed_at": _COMMITTED_AT.isoformat(),
+        "protected_until": (_COMMITTED_AT + timedelta(days=7)).isoformat(),
+    }
+
+    with pytest.raises(ValueError, match=message):
+        snapshot_service.decode_snapshot_metadata(repository, _BACKUP_SET_ID, snapshot_id, None if fields is None else record | fields)
+
+
+def test_backup_admission_requires_cleanup_if_automatic_cleanup_fails(repository: Repository, snapshot_service: SnapshotService, caplog: pytest.LogCaptureFixture) -> None:
+    backup_set = repository.get_active_backup_set(_BACKUP_SET_ID)
+    directory = repository.snapshots_root / str(_BACKUP_SET_ID)
+    with RepositoryLock(repository.path) as lock:
+        with patch.object(snapshot_service, "cleanup", side_effect=OSError("test storage unavailable")):
+            with pytest.raises(InconsistentStateError, match="Cleanup required after backup memory admission failed"):
+                with snapshot_service.backup_run(repository, backup_set, lock, auto_cleanup=False) as snapshot_id:
+                    raise MemoryBusyError("test memory pressure")
+        marker = directory / f"{RUN_MARKER_PREFIX}{snapshot_id}"
+        assert marker.is_file()
+        assert snapshot_service.cleanup(repository, backup_set, lock) == 1
+        assert not marker.exists()
+    assert any("Automatic cleanup failed" in message and f"snapshot_id={snapshot_id}" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize(
+    ("protection", "pack_size", "message"),
+    ((timedelta(days=-1), 1024, "protection duration must be nonnegative"), (timedelta(), 0, "Pack target size must be positive")),
+)
+def test_snapshot_rejects_invalid_settings_without_writing(repository: Repository, snapshot_service: SnapshotService, protection: timedelta, pack_size: int, message: str) -> None:
+    register = repository.path / SNAPSHOT_REGISTRY_NAME
+    before = register.read_bytes()
+    with RepositoryLock(repository.path) as lock, pytest.raises(ValueError, match=message):
+        snapshot_service.create_snapshot(repository, _BACKUP_SET_ID, iter(()), lock=lock, protection_duration=protection, target_size=pack_size)
+    assert register.read_bytes() == before
+
+
+@pytest.mark.parametrize(("threshold", "pack_size", "message"), ((101, 1024, "Compaction threshold"), (20, 0, "Pack target size")))
+def test_compaction_rejects_invalid_settings_before_marking_repository(repository: Repository, snapshot_service: SnapshotService, threshold: int, pack_size: int, message: str) -> None:
+    with RepositoryLock(repository.path) as lock, pytest.raises(ValueError, match=message):
+        snapshot_service.compact(repository, lock, threshold_percent=threshold, target_size=pack_size)
+    assert not (repository.path / COMPACTION_MARKER).exists()
+
+
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    (
+        (replace(_SNAPSHOT, version=999), "Unsupported snapshot format"),
+        (replace(_SNAPSHOT, committed_at=_COMMITTED_AT.replace(tzinfo=None)), "timestamps must include a time zone"),
+        (replace(_SNAPSHOT, protected_until=_COMMITTED_AT - timedelta(days=1)), "protection deadline precedes commit time"),
+        (replace(_SNAPSHOT, _catalogue=ObjectCatalogue(frozenset())), "Snapshot root is missing"),
+    ),
+)
+def test_snapshot_writer_rejects_invalid_records_before_publication(repository: Repository, snapshot_service: SnapshotService, invalid: Snapshot, message: str) -> None:
+    path = repository.snapshot_file(_BACKUP_SET_ID, invalid.snapshot_id)
+    with RepositoryLock(repository.path) as lock, pytest.raises(ValueError, match=message):
+        snapshot_service._save_snapshot(invalid, repository, path, lock, temporary_prefix=".test-")
+    assert not path.exists()
+    assert not path.with_suffix(".catalog").exists()
+
+
+def test_duplicate_snapshot_commit_preserves_published_files(repository: Repository, snapshot_service: SnapshotService) -> None:
+    root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+    with RepositoryLock(repository.path) as lock:
+        snapshot = snapshot_service.create_snapshot(repository, _BACKUP_SET_ID, iter(((root, BytesIO(b"r")),)), lock=lock)
+        path = repository.snapshot_file(_BACKUP_SET_ID, snapshot.snapshot_id)
+        files = (path, path.with_suffix(".catalog"), repository.path / SNAPSHOT_REGISTRY_NAME)
+        original = [file.read_bytes() for file in files]
+        with pytest.raises(FileExistsError, match="Snapshot already exists"):
+            snapshot_service.create_snapshot(repository, _BACKUP_SET_ID, iter(()), lock=lock, snapshot_id=snapshot.snapshot_id)
+        assert [file.read_bytes() for file in files] == original
+
+
+def test_compaction_preserves_unexpected_marker_directory(repository: Repository, snapshot_service: SnapshotService) -> None:
+    marker = repository.path / COMPACTION_MARKER
+    marker.mkdir()
+    original = marker / "keep"
+    original.write_bytes(b"existing file")
+    with RepositoryLock(repository.path) as lock, pytest.raises(InconsistentStateError, match="Unexpected compaction marker path"):
+        snapshot_service.compact(repository, lock, threshold_percent=20)
+    assert original.read_bytes() == b"existing file"
+
+
+def test_snapshot_repair_requires_a_recovery_copy(repository: Repository, snapshot_service: SnapshotService, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(metadata_recovery.MetadataRecovery, "open", Mock(return_value=None))
+    path = repository.path / SNAPSHOT_REGISTRY_NAME
+    original = path.read_bytes()
+    with RepositoryLock(repository.path) as lock, pytest.raises(InconsistentStateError, match="No snapshot metadata recovery copy exists"):
+        snapshot_service.repair_snapshot_metadata(repository, lock)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("operation", ("read", "list", "rebuild", "compact", "cleanup"))
+def test_snapshot_operations_keep_memory_pressure_retryable(repository: Repository, snapshot_service: SnapshotService, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    backup_set = repository.get_active_backup_set(_BACKUP_SET_ID)
+    root = Object(TYPE_SNAPSHOT, b"r" * 32, 1)
+    with RepositoryLock(repository.path) as lock:
+        snapshot = snapshot_service.create_snapshot(repository, _BACKUP_SET_ID, iter(((root, BytesIO(b"r")),)), lock=lock)
+        pressure = MemoryBusyError("test memory pressure")
+        fail = Mock(side_effect=pressure)
+        with pytest.raises(MemoryBusyError) as error:
+            match operation:
+                case "read":
+                    monkeypatch.setattr(snapshot_service, "_check_catalogue", fail)
+                    snapshot_service.open_snapshot(repository, backup_set, snapshot.snapshot_id, lock)
+                case "list":
+                    monkeypatch.setattr(snapshot_service, "_read_snapshot_metadata", fail)
+                    snapshot_service.list_snapshot_entries(repository, lock, backup_set_id=None, protection_duration=timedelta(days=7))
+                case "rebuild":
+                    monkeypatch.setattr(LocationIndex, "rebuild_from_packs", fail)
+                    snapshot_service.rebuild_index(repository, backup_set, lock)
+                case "compact":
+                    monkeypatch.setattr(LocationIndex, "load_from", fail)
+                    snapshot_service.compact(repository, lock, threshold_percent=20)
+                case "cleanup":
+                    monkeypatch.setattr(snapshot_service, "_read_registry", fail)
+                    snapshot_service.cleanup(repository, backup_set, lock)
+        assert error.value is pressure
+    assert repository.snapshot_file(_BACKUP_SET_ID, snapshot.snapshot_id).is_file()
 
 
 def test_snapshot_catalogue_resolves_objects_through_saved_index(tmp_path: Path, repository: Repository, snapshot_service: SnapshotService) -> None:

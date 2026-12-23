@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
@@ -97,4 +98,26 @@ def test_find_by_client_id_rejects_invalid_metadata(tmp_path: Path) -> None:
     (path / "repository.json").write_bytes(b"{}")
 
     with pytest.raises(ValueError, match="Unsupported repository metadata format"):
+        RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)
+
+
+@pytest.mark.parametrize(
+    ("fields", "message", "error"),
+    (
+        ({"client_id": None}, "Invalid repository metadata", ValueError),
+        ({"client_id": str(UUID(int=9))}, "Repository client ID does not match", ValueError),
+        ({"deleted": 1}, "Invalid repository deletion state", ValueError),
+        ({"backup_sets": {str(_BACKUP_SET_ID): None}}, "Invalid repository backup set metadata", ValueError),
+        ({"backup_sets": {str(_BACKUP_SET_ID): {"key_id": None, "deleted": False}}}, "Invalid repository backup set metadata", ValueError),
+        ({"deleted": True}, "Deleted repository contains active backup sets", InconsistentStateError),
+    ),
+)
+def test_repository_rejects_inconsistent_durable_metadata(tmp_path: Path, fields: dict[str, object], message: str, error: type[Exception]) -> None:
+    path = tmp_path / str(_CLIENT_ID)
+    RepositoryService().init_repository(path, _CLIENT_ID, ((_BACKUP_SET_ID, _KEY_ID),))
+    metadata_file = path / "repository.json"
+    metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
+    metadata_file.write_text(json.dumps(metadata | fields), encoding="utf-8")
+
+    with pytest.raises(error, match=message):
         RepositoryService.find_by_client_id(tmp_path, _CLIENT_ID)

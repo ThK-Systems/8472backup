@@ -1,9 +1,10 @@
 import tomllib
+from dataclasses import replace
 from json import loads
 from os import geteuid
 from pathlib import Path
 from pwd import getpwuid
-from socket import AF_INET, SOCK_STREAM
+from socket import AF_INET, AF_INET6, SOCK_STREAM
 from stat import S_IMODE
 from unittest.mock import patch
 from uuid import UUID
@@ -236,6 +237,78 @@ def test_state_uses_ip_and_generates_passphrase(client_home: Path) -> None:
     saved = tomllib.loads(path.read_text(encoding="utf-8"))
     assert saved["server"] == {"ip": "192.0.2.42", "mode": "push"}
     assert len(saved["key_domains"][saved["client"]["default_key_id"]]["passphrase"]) == 64
+
+
+@pytest.mark.parametrize(
+    ("original", "replacement"),
+    (
+        ("[client]", "[client]\nrepository_deleted = 1"),
+        ('passphrase = "original"', 'passphrase = ""'),
+        ('fqdn = "backup.example.net"', 'fqdn = "BACKUP.EXAMPLE.NET"'),
+        ('ip = "192.0.2.42"', "ip = 42"),
+        ('hash = "blake3"', 'hash = "blake3"\ndeleted = "yes"'),
+    ),
+)
+def test_state_refuses_invalid_account_and_repository_fields(client_home: Path, original: str, replacement: str) -> None:
+    with state.prepare_client_state("backup.example.net", ("firstset",), "original") as (pending, saved_state, directory_fd):
+        state.write_client_state(pending, saved_state, directory_fd)
+    path = pending.with_suffix("")
+    content = path.read_text(encoding="utf-8")
+    assert original in content
+    path.write_text(content.replace(original, replacement, 1), encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
+        pytest.fail("The invalid client state was accepted")
+
+
+def test_state_preserves_scope_of_a_link_local_server(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(state, "getaddrinfo", lambda *args, **kwargs: [(AF_INET6, SOCK_STREAM, 0, "", ("fe80::1", 0, 0, 2))])
+    with state.prepare_client_state("fe80::1%2", ("firstset",)) as (pending, saved_state, directory_fd):
+        assert saved_state.ip == "fe80::1%2"
+        state.write_client_state(pending, saved_state, directory_fd)
+    with state.locked_client_state("fe80::1%2") as (_, registered, _):
+        assert registered.ip == saved_state.ip
+
+
+def test_state_rejects_an_empty_passphrase_before_creating_files(client_home: Path) -> None:
+    with pytest.raises(ValueError, match="Passphrase must not be empty"), state.prepare_client_state("backup.example.net", ("firstset",), ""):
+        pytest.fail("The empty passphrase was accepted")
+    assert not list(client_home.iterdir())
+
+
+@pytest.mark.parametrize(("server", "message"), ((" backup.example.net", "Expected a backup server"), ("backup.example.net", "Backup server has no IP address")))
+def test_state_rejects_an_unusable_server_before_creating_files(client_home: Path, monkeypatch: pytest.MonkeyPatch, server: str, message: str) -> None:
+    monkeypatch.setattr(state, "getaddrinfo", lambda *args, **kwargs: [])
+    with pytest.raises(ValueError, match=message), state.prepare_client_state(server, ("firstset",)):
+        pytest.fail("The unusable server was accepted")
+    assert not list(client_home.iterdir())
+
+
+@pytest.mark.parametrize("damage", ("conflicting-passphrase", "duplicate-set"))
+def test_invalid_set_state_is_rejected(client_home: Path, damage: str) -> None:
+    with state.prepare_client_state("backup.example.net", ("firstset", "secondset"), "original") as (pending, saved, directory_fd):
+        state.write_client_state(pending, saved, directory_fd)
+    path = pending.with_suffix("")
+    content = path.read_text(encoding="utf-8")
+    assert content.count('passphrase = "original"') == 2
+    if damage == "conflicting-passphrase":
+        head, marker, tail = content.rpartition('passphrase = "original"')
+        assert marker
+        content = head + 'passphrase = "different"' + tail
+    else:
+        content += '\n[pending_backup_sets]\nfirstset = "blake3"\n'
+    path.write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
+        pytest.fail("The conflicting state was accepted")
+    assert path.read_text(encoding="utf-8") == content
+
+
+def test_state_rejects_non_utf8_text_without_publishing_a_file(client_home: Path) -> None:
+    invalid_text = chr(0xD800)
+    with pytest.raises(ValueError, match="Client state requires valid UTF-8"), state.prepare_client_state("backup.example.net", ("firstset",)) as (pending, saved, directory_fd):
+        state.write_client_state(pending, replace(saved, passphrase=invalid_text), directory_fd)
+    assert not list((client_home / "8472backup" / "state").iterdir())
+    with pytest.raises(ValueError, match="No client state files"), state.locked_client_state(None):
+        pytest.fail("A failed state write was published")
 
 
 def test_select_existing_state_by_name_or_ip(client_home: Path) -> None:

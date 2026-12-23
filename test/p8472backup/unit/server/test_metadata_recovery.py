@@ -96,7 +96,7 @@ def test_repair_restores_verified_protected_metadata(backed_up: tuple[ServerFaca
         assert output.getvalue() == b"r"
 
 
-@pytest.mark.parametrize("damage", ("generation", "snapshot-json", "catalogue", "pack"))
+@pytest.mark.parametrize("damage", ("generation", "invalid-generation", "invalid-record", "prepared-gap", "snapshot-json", "catalogue", "pack"))
 def test_repair_rejects_a_damaged_copy_or_missing_objects(backed_up: tuple[ServerFacade, Repository, Snapshot, Mock], damage: str) -> None:
     facade, repo, snapshot, _ = backed_up
     register = repo.path / SNAPSHOT_REGISTRY_NAME
@@ -105,11 +105,16 @@ def test_repair_rejects_a_damaged_copy_or_missing_objects(backed_up: tuple[Serve
     catalogue = metadata.with_suffix(".catalog")
     register.unlink()
     catalogue.unlink()
-    if damage == "generation":
+    if damage in ("generation", "invalid-generation", "invalid-record", "prepared-gap"):
         confirmed = _copy_directory() / "confirmed.json"
-        data: dict[str, object] = json.loads(confirmed.read_text(encoding="utf-8"))
-        data["generation"] = 42
-        confirmed.write_text(json.dumps(data), encoding="utf-8")
+        data = json.loads(confirmed.read_text(encoding="utf-8"))
+        if damage == "prepared-gap":
+            prepared = _copy_directory() / "prepared.json"
+            register_copy = metadata_recovery._RegisterGeneration(data["generation"] + 2, data["register"])
+            prepared.write_text(json.dumps(register_copy.record()), encoding="utf-8")
+        else:
+            data["generation"] = -1 if damage == "invalid-generation" else 42
+            confirmed.write_text(json.dumps([] if damage == "invalid-record" else data), encoding="utf-8")
     elif damage == "snapshot-json":
         copied_metadata.write_bytes(copied_metadata.read_bytes() + b"\n")
     elif damage == "catalogue":
@@ -121,6 +126,36 @@ def test_repair_rejects_a_damaged_copy_or_missing_objects(backed_up: tuple[Serve
         facade.repair_snapshot_metadata(_CLIENT)
     assert not register.exists()
     assert not catalogue.exists()
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    (
+        ("missing", "Metadata recovery identity is missing"),
+        ("symlink", "Unexpected metadata recovery identity path"),
+        ("invalid", "Invalid metadata recovery identity"),
+        ("copy-symlink", "Unexpected metadata recovery path"),
+    ),
+)
+def test_repair_rejects_an_invalid_recovery_location(backed_up: tuple[ServerFacade, Repository, Snapshot, Mock], damage: str, message: str) -> None:
+    facade, repo, _, _ = backed_up
+    identity = repo.path / ".metadata-recovery"
+    register = repo.path / SNAPSHOT_REGISTRY_NAME
+    original = register.read_bytes()
+    if damage == "invalid":
+        identity.write_text("{}", encoding="utf-8")
+    elif damage == "copy-symlink":
+        confirmed = _copy_directory() / "confirmed.json"
+        moved = confirmed.with_suffix(".moved")
+        confirmed.rename(moved)
+        confirmed.symlink_to(moved)
+    else:
+        identity.unlink()
+        if damage == "symlink":
+            identity.symlink_to(register)
+    with pytest.raises(InconsistentStateError, match=message):
+        facade.repair_snapshot_metadata(_CLIENT)
+    assert register.read_bytes() == original
 
 
 @pytest.mark.parametrize("phase", ("before-primary", "after-primary", "after-confirmation"))

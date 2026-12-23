@@ -267,8 +267,19 @@ def test_suspend_during_clock_measurement_is_detected_on_the_same_read(monkeypat
 
 def test_nts_reads_fragmented_key_response() -> None:
     reply = bytes.fromhex("800100020000 00040002000f 00050004636f6f6b 80000000")
-    chunks = iter((reply[:3], reply[3:13], reply[13:]))
+    chunks = iter((reply[:3], reply[3:13], reply[13:17], reply[17:]))
     assert _nts._read_key_response(lambda _size: next(chunks, b"")) == (None, 123, b"cook")
+
+
+@pytest.mark.parametrize(("payload", "message"), ((b"\x00\x01", "Truncated NTP extension"), (b"\x00\x01\x00\x08", "Invalid NTP extension length")))
+def test_nts_rejects_truncated_reply_extensions(payload: bytes, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        tuple(_nts._extensions(payload))
+
+
+def test_nts_rejects_an_unset_timestamp() -> None:
+    with pytest.raises(ValueError, match="Missing NTP timestamp"):
+        _nts._timestamp(bytes(8), 0, 0)
 
 
 @pytest.mark.parametrize("tail", [b"", b"\x00\x00\x00\x00", b"\x80\x00\x00\x00trailing"])
@@ -277,6 +288,32 @@ def test_nts_rejects_invalid_key_response_end(tail: bytes) -> None:
     chunks = iter((reply,))
     with pytest.raises(ValueError, match="End of Message"):
         _nts._read_key_response(lambda _size: next(chunks, b""))
+
+
+@pytest.mark.parametrize(
+    ("records", "message"),
+    (
+        ("80000000", "did not negotiate"),
+        ("800200020000", "reported an error"),
+        ("000300020000", "reported an error or warning"),
+        ("00050000", "Empty NTS cookie"),
+        ("000100020000", "Invalid NTS-KE negotiation record"),
+        ("800100020000 800100020000", "Invalid NTS-KE negotiation record"),
+        ("80090000", "Unknown critical NTS-KE record"),
+        ("800100020000 00040002000f 00050004636f6f6b 000700020000 80000000", "Invalid negotiated NTP port"),
+    ),
+)
+def test_nts_rejects_unusable_key_negotiation_records(records: str, message: str) -> None:
+    receive = Mock(side_effect=(bytes.fromhex(records), b""))
+    with pytest.raises(ValueError, match=message):
+        _nts._read_key_response(receive)
+
+
+def test_nts_limits_outstanding_key_negotiation_data() -> None:
+    # A peer may send optional records, but the total response size is bounded.
+    record = struct.pack("!HH", 9, 4092) + bytes(4092)
+    with pytest.raises(ValueError, match="response exceeds 64 KiB"):
+        _nts._read_key_response(lambda _size: record)
 
 
 def test_ntp_timestamp_unfolds_across_2036_rollover() -> None:
@@ -359,6 +396,7 @@ def test_nts_discards_invalid_datagrams_until_deadline(monkeypatch: pytest.Monke
         ("127.0.0.1", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "Complete TLS exchange"),
         ("127.0.0.2", ssl.TLSVersion.TLSv1_3, 0, None, "directory", "VerificationError"),
         ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "untrusted", "certificate verify failed"),
+        ("one.example", ssl.TLSVersion.TLSv1_3, 0, None, "bundle", "NTS-KE ALPN not negotiated"),
     ],
 )
 def test_nts_tls_checks_identity_and_closes_with_alert(
@@ -430,7 +468,7 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = context.maximum_version = protocol
-    context.set_alpn_protocols(["ntske/1"])
+    context.set_alpn_protocols(["http/1.1" if error == "NTS-KE ALPN not negotiated" else "ntske/1"])
     context.load_cert_chain(leaf_path, key_path)
     with socket.socket() as listener, socket.socket(type=socket.SOCK_DGRAM) as udp, ThreadPoolExecutor(max_workers=1) as pool:
         listener.bind(("127.0.0.1", 0))
