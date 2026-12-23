@@ -20,7 +20,7 @@ from p8472backup.server.lock import RepositoryLock
 
 DEFAULT_STATE_DIRECTORY = Path("/var/lib/8472backup")
 state_directory_override: ContextVar[Path | None] = ContextVar("state_directory_override", default=None)
-_IDENTITY_FILE = ".metadata-recovery"
+RECOVERY_IDENTITY_NAME = ".metadata-recovery"
 _CONFIRMED_FILE = "confirmed.json"
 _PREPARED_FILE = "prepared.json"
 _COPY_BLOCK_SIZE = 64 * 1024
@@ -54,18 +54,15 @@ class MetadataRecovery:
         self._directory = self._root / "recovery" / str(client_id) / str(identity)
 
     @classmethod
-    def open(cls, repository: Path, client_id: UUID, lock: RepositoryLock, *, detached: bool = False) -> MetadataRecovery | None:
+    def open(cls, repository: Path, client_id: UUID, lock: RepositoryLock) -> MetadataRecovery:
         """Read the identity of the copy associated with this repository."""
-        path = repository / _IDENTITY_FILE
+        path = repository / RECOVERY_IDENTITY_NAME
         if path.is_symlink():
             raise InconsistentStateError("Unexpected metadata recovery identity path")
         try:
             entry = read_json(path, lock, workspace="recovery identity")
-        except FileNotFoundError:
-            client_directory = server_state_directory() / "recovery" / str(client_id)
-            if not detached and client_directory.is_dir() and any(client_directory.iterdir()):
-                raise InconsistentStateError("Metadata recovery identity is missing") from None
-            return None
+        except FileNotFoundError as error:
+            raise InconsistentStateError("Metadata recovery identity is missing") from error
         if not is_json_object(entry) or not isinstance(identity := entry.get("id"), str):
             raise InconsistentStateError("Invalid metadata recovery identity")
         if entry.get("client_id") != str(client_id):
@@ -73,21 +70,18 @@ class MetadataRecovery:
         return cls(repository, client_id, UUID(identity), lock)
 
     @classmethod
-    def initialize(cls, repository: Path, client_id: UUID, lock: RepositoryLock, register: dict[str, object], snapshots: Iterable[Path] = (), *, protected_key_files: Iterable[Path] = ()) -> MetadataRecovery:
-        """Install a copy before enabling recovery for a new or verified repository."""
+    def initialize(cls, repository: Path, client_id: UUID, lock: RepositoryLock, register: dict[str, object], *, protected_key_files: Iterable[Path] = ()) -> None:
+        """Create the initial recovery copy for a new repository."""
         identity = uuid4()
         recovery = cls(repository, client_id, identity, lock)
         directory = recovery._path(recovery._directory)
         for parent in (recovery._root, directory.parent.parent, directory.parent, directory):
             parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             sync_directory(parent.parent)
-        for path in snapshots:
-            recovery.save_snapshot(path)
         for primary in protected_key_files:
             recovery.save_protected_key(primary)
         write_json_file(directory / _CONFIRMED_FILE, _RegisterGeneration(0, register).record())
-        write_json(repository / _IDENTITY_FILE, lock, {"client_id": str(client_id), "id": str(identity)})
-        return recovery
+        write_json(repository / RECOVERY_IDENTITY_NAME, lock, {"client_id": str(client_id), "id": str(identity)})
 
     def save_protected_key(self, primary: Path) -> None:
         """Store an encrypted domain key and its digest before enabling the domain."""
@@ -99,7 +93,7 @@ class MetadataRecovery:
         self._copy_with_digest(primary, stored)
 
     def _path(self, path: Path) -> Path:
-        self._lock.require_held_for(self._repository / _IDENTITY_FILE)
+        self._lock.require_held_for(self._repository / RECOVERY_IDENTITY_NAME)
         if path.resolve() != path:
             raise InconsistentStateError("Unexpected metadata recovery path")
         return path

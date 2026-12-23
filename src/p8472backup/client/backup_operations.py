@@ -34,12 +34,10 @@ from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_SNAPSHOT_COMMENT_CHARS, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.header import (
     BACKUP_FINISH_REPLY_BYTES,
-    MAINTENANCE_REPORT,
     MAX_LIST_BYTES,
     MAX_MAINTENANCE_REPORT_BYTES,
     MAX_PROTECTED_KEY_BYTES,
     MAX_SET_REQUEST_BYTES,
-    MAX_VERSION_BYTES,
     UUID_BYTES,
     Action,
     BackupSubAction,
@@ -597,12 +595,8 @@ class BackupOperations:
                 print("\n".join(snapshots))
             Log.info("Dry run for %s: %d snapshot%s would be removed.", scope, len(snapshots), "" if len(snapshots) == 1 else "s")
         else:
-            result = asyncio.run(_maintenance_result(Action.PRUNE, command, payload=payload))
-            if result is None:
-                Log.info("Pruning completed for %s.", scope)
-            else:
-                removed = int(result)
-                Log.info("Removed %d snapshot%s from %s.", removed, "" if removed == 1 else "s", scope)
+            removed = int(asyncio.run(_maintenance_result(Action.PRUNE, command, payload=payload)))
+            Log.info("Removed %d snapshot%s from %s.", removed, "" if removed == 1 else "s", scope)
 
     @staticmethod
     def cleanup(*, server: str | None, name: str | None) -> None:
@@ -612,13 +606,9 @@ class BackupOperations:
             raise ValueError("Cleanup request exceeds the maximum size")
         with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
-        result = asyncio.run(_maintenance_result(Action.CLEANUP, command, payload=payload))
+        removed = int(asyncio.run(_maintenance_result(Action.CLEANUP, command, payload=payload)))
         scope = repr(name) if name is not None else "all active backup sets"
-        if result is None:
-            Log.info("Cleanup completed for %s.", scope)
-        else:
-            removed = int(result)
-            Log.info("Cleaned up %d interrupted backup run%s in %s.", removed, "" if removed == 1 else "s", scope)
+        Log.info("Cleaned up %d interrupted backup run%s in %s.", removed, "" if removed == 1 else "s", scope)
 
     @staticmethod
     def compact(*, server: str | None) -> None:
@@ -626,21 +616,12 @@ class BackupOperations:
         with locked_client_state(server) as (_, state, _):
             command = ClientConnection.ssh_command_for_state(state)
         report = asyncio.run(_maintenance_result(Action.COMPACT, command))
-        Log.info("%s", report if report is not None else "Compaction completed.")
+        Log.info("%s", report)
 
 
-async def _maintenance_result(action: Action, command: list[str], *, payload: bytes = b"") -> str | None:
-    """Request a report when the server supports one, running maintenance only once."""
-    try:
-        await ClientConnection.exchange(Action.VERSION, MAX_VERSION_BYTES, sub_action=MAINTENANCE_REPORT, command=command)
-    except asyncio.IncompleteReadError as error:
-        # Older servers close the read-only version probe without replying.
-        if error.partial:
-            raise
-        await ClientConnection.exchange(action, 0, payload=payload, command=command, timeout=None)
-        return None
-
-    response = await ClientConnection.exchange(action, MAX_MAINTENANCE_REPORT_BYTES, payload=payload, sub_action=MAINTENANCE_REPORT, command=command, timeout=None)
+async def _maintenance_result(action: Action, command: list[str], *, payload: bytes = b"") -> str:
+    """Run maintenance once and validate its report."""
+    response = await ClientConnection.exchange(action, MAX_MAINTENANCE_REPORT_BYTES, payload=payload, command=command, timeout=None)
     report = response.decode("ascii")
     if not (report.isprintable() if action == Action.COMPACT else report.isdecimal()):
         raise ValueError(f"Invalid {action.name.lower()} result")

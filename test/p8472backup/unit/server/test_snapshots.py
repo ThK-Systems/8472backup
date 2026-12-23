@@ -163,11 +163,11 @@ def test_compaction_preserves_unexpected_marker_directory(repository: Repository
     assert original.read_bytes() == b"existing file"
 
 
-def test_snapshot_repair_requires_a_recovery_copy(repository: Repository, snapshot_service: SnapshotService, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(metadata_recovery.MetadataRecovery, "open", Mock(return_value=None))
+def test_snapshot_repair_requires_a_recovery_copy(repository: Repository, snapshot_service: SnapshotService) -> None:
+    (repository.path / metadata_recovery.RECOVERY_IDENTITY_NAME).unlink()
     path = repository.path / SNAPSHOT_REGISTRY_NAME
     original = path.read_bytes()
-    with RepositoryLock(repository.path) as lock, pytest.raises(InconsistentStateError, match="No snapshot metadata recovery copy exists"):
+    with RepositoryLock(repository.path) as lock, pytest.raises(InconsistentStateError, match="Metadata recovery identity is missing"):
         snapshot_service.repair_snapshot_metadata(repository, lock)
     assert path.read_bytes() == original
 

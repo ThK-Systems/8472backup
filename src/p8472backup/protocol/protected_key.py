@@ -56,10 +56,13 @@ class ProtectedKey:
 
     def to_record(self) -> dict[str, object]:
         """Encode the binary fields as Base64 in the versioned JSON record."""
-        record: dict[str, object] = {"version": 1, "salt": b64encode(self.salt).decode("ascii"), "nonce": b64encode(self.nonce).decode("ascii"), "ciphertext": b64encode(self.ciphertext).decode("ascii")}
-        if self.argon2id != DEFAULT_ARGON2ID:
-            record.update(version=2, argon2id=format_argon2id(self.argon2id))
-        return record
+        return {
+            "version": 2,
+            "salt": b64encode(self.salt).decode("ascii"),
+            "nonce": b64encode(self.nonce).decode("ascii"),
+            "ciphertext": b64encode(self.ciphertext).decode("ascii"),
+            "argon2id": format_argon2id(self.argon2id),
+        }
 
     @classmethod
     def from_record(cls, record: object) -> Self:
@@ -68,21 +71,16 @@ class ProtectedKey:
             raise ValueError("Invalid protected key record")
         fields = cast(Mapping[object, object], record)
         version = fields.get("version")
-        if type(version) is not int or version not in (1, 2):
+        if type(version) is not int or version != 2:
             raise ValueError("Unsupported protected key record version")
-        expected = {"version", "salt", "nonce", "ciphertext"}
-        if version == 2:
-            expected.add("argon2id")
-        if set(fields) != expected:
+        if set(fields) != {"version", "salt", "nonce", "ciphertext", "argon2id"}:
             raise ValueError("Invalid protected key record")
-        argon2id = DEFAULT_ARGON2ID
-        if version == 2:
-            settings = fields["argon2id"]
-            if not isinstance(settings, str):
-                raise ValueError("Invalid protected key Argon2id parameters")
-            argon2id = parse_argon2id(settings)
-            if argon2id == DEFAULT_ARGON2ID or format_argon2id(argon2id) != settings:
-                raise ValueError("Invalid protected key Argon2id parameters")
+        settings = fields["argon2id"]
+        if not isinstance(settings, str):
+            raise ValueError("Invalid protected key Argon2id parameters")
+        argon2id = parse_argon2id(settings)
+        if format_argon2id(argon2id) != settings:
+            raise ValueError("Invalid protected key Argon2id parameters")
         salt, nonce, ciphertext = fields["salt"], fields["nonce"], fields["ciphertext"]
         if not isinstance(salt, str) or not isinstance(nonce, str) or not isinstance(ciphertext, str):
             raise ValueError("Invalid protected key fields")

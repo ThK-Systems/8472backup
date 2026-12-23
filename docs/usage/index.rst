@@ -449,9 +449,7 @@ compact
 ^^^^^^^
 
 Reclaim unused pack space in the repository on the selected server. The client
-reports the net change in pack size on stderr when the server supplies
-maintenance results. Older servers receive the same maintenance request and
-the client confirms completion.
+reports the net change in pack size on stderr.
 
 .. code-block:: text
 

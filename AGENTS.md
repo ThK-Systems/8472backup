@@ -54,6 +54,7 @@ And for the project '8472backup'
 - man pages are kept small and only list the commands  with options and arguments and a brief (one-line) description of the command, but do not explain the arguments or description
 - Every new command to client `8472backup` must be synched with /docs and man page and shell completions
 - Test coverage 97% or beyond
+- Breaking changes are allowed until 1.0.0!!!
 
 For websites:
 - Use webp images

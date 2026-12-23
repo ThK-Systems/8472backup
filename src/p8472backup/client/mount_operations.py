@@ -45,7 +45,6 @@ from p8472backup.protocol.header import (
     MAX_LIST_BYTES,
     MAX_METADATA_BATCH_BYTES,
     MAX_METADATA_BATCH_IDS,
-    MOUNT_LIST_WITH_TIMESTAMPS,
     MOUNT_READ_FAILED,
     MOUNT_REPOSITORY_BUSY,
     MOUNT_SNAPSHOT_UNAVAILABLE,
@@ -821,7 +820,7 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
         command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
     cache_limit = min(_CACHE_LIMIT, client_rss_headroom(config_directory) // 4)
     async with ClientConnection.open(command) as connection:
-        data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, payload=MOUNT_LIST_WITH_TIMESTAMPS, sub_action=MountSubAction.LIST)
+        data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
         tree = _mount_tree(data, name=name, snapshot_id=snapshot_id)
         operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready, absolute_path=absolute_path)
         await operations.load_roots(operations.root)

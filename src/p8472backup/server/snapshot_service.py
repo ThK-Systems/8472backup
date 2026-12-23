@@ -209,8 +209,7 @@ class SnapshotService:
             return 0
 
         recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is not None:
-            recovery.confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
+        recovery.confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
 
         directories = [repository.index_directory, repository.packs_root / str(backup_set.key_id)]
         set_metadata_directory = repository.backup_set_file(set_id).parent
@@ -228,8 +227,7 @@ class SnapshotService:
         for path in unpublished:
             path.unlink(missing_ok=True)
             path.with_suffix(".catalog").unlink(missing_ok=True)
-            if recovery is not None:
-                recovery.remove_snapshot(path)
+            recovery.remove_snapshot(path)
 
         # Sync even directories where an earlier attempt already unlinked the files.
         for parent in directories:
@@ -300,7 +298,7 @@ class SnapshotService:
             _catalogue=catalogue,
             comment=comment,
         )
-        recovery = self._metadata_recovery(repository, lock)
+        recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
         self._save_snapshot(snapshot, repository, path, lock, temporary_prefix=temporary_prefix)
         recovery.save_snapshot(path)
         registry.snapshots[snapshot_id] = backup_set_id
@@ -448,8 +446,6 @@ class SnapshotService:
     def repair_snapshot_metadata(self, repository: Repository, lock: RepositoryLock) -> int:
         """Restore verified snapshot metadata from the current recovery generation."""
         recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is None:
-            raise InconsistentStateError("No snapshot metadata recovery copy exists")
         path = repository.path / SNAPSHOT_REGISTRY_NAME
         if lock.require_held_for(path) != path:
             raise InconsistentStateError("Unexpected snapshot register path")
@@ -578,7 +574,7 @@ class SnapshotService:
                     raise InconsistentStateError(self._check_file_error(repository, path, error)) from error
 
         trusted_time.server_clock.now()
-        self._metadata_recovery(repository, lock).confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
+        MetadataRecovery.open(repository.path, repository.client_id, lock).confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
         # Confirm the manifest and the retry marker before modifying pack storage.
         self._mark_compaction_pending(marker)
         for set_id in dict.fromkeys(registry.pending_deletions.values()):
@@ -922,7 +918,7 @@ class SnapshotService:
         if expired:
             recovery = self._write_registry(repository, lock, registry)
         else:
-            recovery = self._metadata_recovery(repository, lock)
+            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
             recovery.confirm_register(repository.path / SNAPSHOT_REGISTRY_NAME)
 
         for snapshot_id in pending:
@@ -946,9 +942,7 @@ class SnapshotService:
         except FileNotFoundError as error:
             raise InconsistentStateError("Snapshot register is missing") from error
         parsed = self._decode_registry(repository, lock, registry)
-        recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is not None:
-            recovery.verify_register(registry)
+        MetadataRecovery.open(repository.path, repository.client_id, lock).verify_register(registry)
         return parsed
 
     def _decode_registry(self, repository: Repository, lock: RepositoryLock, registry: object) -> _SnapshotRegistry:
@@ -968,7 +962,7 @@ class SnapshotService:
                 if backup_set.deleted and set_id not in pending_sets and not os.path.lexists(directory):
                     continue
                 if any(entry.suffix == ".snapshot" for entry in directory.iterdir()):
-                    raise InconsistentStateError("Repository contains development snapshot records that require conversion")
+                    raise InconsistentStateError("Repository contains unsupported development snapshot records")
         return _SnapshotRegistry(snapshots, pending_deletions)
 
     @staticmethod
@@ -996,42 +990,9 @@ class SnapshotService:
 
     def _write_registry(self, repository: Repository, lock: RepositoryLock, registry: _SnapshotRegistry, *, temporary_prefix: str | None = None) -> MetadataRecovery:
         data = self._encode_registry(registry)
-        recovery = self._metadata_recovery(repository, lock)
+        recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
         recovery.publish_register(repository.path / SNAPSHOT_REGISTRY_NAME, data, temporary_prefix=temporary_prefix)
         return recovery
-
-    def _metadata_recovery(self, repository: Repository, lock: RepositoryLock) -> MetadataRecovery:
-        recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is not None:
-            return recovery
-
-        # Establish the first generation for an intact pre-recovery repository.
-        raw = read_json(repository.path / SNAPSHOT_REGISTRY_NAME, lock, workspace="snapshot register")
-        registry = self._decode_registry(repository, lock, raw)
-        for set_id, backup_set in repository.backup_sets.items():
-            directory = self._backup_directory(repository.snapshots_root / str(set_id), lock)
-            if backup_set.deleted and not os.path.lexists(directory):
-                continue
-            for path in directory.iterdir():
-                if path.suffix not in (".json", ".catalog"):
-                    continue
-                snapshot_id = UUID(path.stem)
-                owner = registry.snapshots.get(snapshot_id) or registry.pending_deletions.get(snapshot_id)
-                if owner == set_id:
-                    continue
-                if owner is None and (directory / f"{RUN_MARKER_PREFIX}{snapshot_id}").is_file():
-                    continue
-                raise InconsistentStateError(f"Unregistered snapshot metadata: {path.name}")
-        findings: list[str] = []
-        for key_id, snapshots in self._snapshots_by_key(repository, registry).items():
-            self._check_key_domain(repository, lock, key_id, snapshots, findings)
-        if findings:
-            raise InconsistentStateError("\n".join(findings))
-        register = self._encode_registry(registry)
-        if raw != register:
-            raise InconsistentStateError("Cannot initialize recovery for a noncanonical snapshot register")
-        paths = (repository.snapshot_file(set_id, snapshot_id) for snapshot_id, set_id in registry.snapshots.items())
-        return MetadataRecovery.initialize(repository.path, repository.client_id, lock, register, paths)
 
     def _is_protected(self, metadata: _SnapshotMetadata, earliest: datetime, protection_duration: timedelta) -> bool:
         return earliest <= self.protection_deadline(metadata, protection_duration)
@@ -1085,8 +1046,7 @@ class SnapshotService:
         record = self.decode_snapshot_metadata(repository, backup_set_id, snapshot_id, metadata)
         if recovery is None:
             recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-        if recovery is not None:
-            recovery.verify_snapshot(path, copy=from_copy)
+        recovery.verify_snapshot(path, copy=from_copy)
         return record
 
     def decode_snapshot_metadata(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, metadata: object) -> _SnapshotMetadata:

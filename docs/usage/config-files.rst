@@ -12,11 +12,9 @@ by backup sets.
 8472backup uses the first directory that contains ``client.toml`` or a backup
 set file. It checks the following locations in order.
 
-1. The directory set by ``P8472BACKUP_CONFIG_DIR`` or, if that is unset,
-   ``8472BACKUP_CONFIG_DIR``.
+1. The directory set by ``P8472BACKUP_CONFIG_DIR``.
 2. ``~/.config/8472backup``.
-3. ``~/.8472backup``.
-4. ``/etc/8472backup``.
+3. ``/etc/8472backup``.
 
 Keep both file types in the selected directory. Relative source paths, SSH
 configuration paths, rule-file paths, and hook paths start in that directory.

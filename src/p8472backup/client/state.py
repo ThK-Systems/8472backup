@@ -89,13 +89,7 @@ class ClientState:
             lines.extend(("", f"[backup_sets.{_quote(name)}]", f'id = "{set_id}"', f'key_id = "{domain}"', f'hash = "{self.backup_set_hashes[name]}"'))
             if name in self.deleted_backup_sets:
                 lines.append("deleted = true")
-        default_requests = {name: pending for name, pending in self.pending_backup_sets.items() if pending.key_id == self.default_key_id and pending.protected_key is None}
-        if default_requests:
-            lines.extend(("", "[pending_backup_sets]"))
-            lines.extend(f'{_quote(name)} = "{pending.id_hash}"' for name, pending in default_requests.items())
         for name, pending in self.pending_backup_sets.items():
-            if name in default_requests:
-                continue
             lines.extend(("", f"[pending_backup_sets.{_quote(name)}]", f'hash = "{pending.id_hash}"', f'key_id = "{pending.key_id}"'))
             if pending.protected_key is not None:
                 lines.extend((f'set_id = "{pending.set_id}"', f"protected_key = {_quote(dumps(pending.protected_key.to_record()))}"))
@@ -372,17 +366,14 @@ def parse_client_state(content: bytes, *, source: Path) -> ClientState:
             backup_set_hashes[name] = ObjectIdHash(entry["hash"])
         pending_backup_sets: dict[str, PendingBackupSet] = {}
         for name, value in data.get("pending_backup_sets", {}).items():
-            if isinstance(value, str):
-                pending_backup_sets[name] = PendingBackupSet(ObjectIdHash(value), default_key_id)
+            domain = UUID(value["key_id"])
+            id_hash = ObjectIdHash(value["hash"])
+            if "protected_key" in value:
+                set_id = UUID(value["set_id"])
+                protected = ProtectedKey.from_record(loads(value["protected_key"]))
+                pending_backup_sets[name] = PendingBackupSet(id_hash, domain, set_id, protected)
             else:
-                domain = UUID(value["key_id"])
-                id_hash = ObjectIdHash(value["hash"])
-                if "protected_key" in value:
-                    set_id = UUID(value["set_id"])
-                    protected = ProtectedKey.from_record(loads(value["protected_key"]))
-                    pending_backup_sets[name] = PendingBackupSet(id_hash, domain, set_id, protected)
-                else:
-                    pending_backup_sets[name] = PendingBackupSet(id_hash, domain)
+                pending_backup_sets[name] = PendingBackupSet(id_hash, domain)
         if pending_backup_sets.keys() & backup_sets.keys():
             raise ValueError
         return ClientState(

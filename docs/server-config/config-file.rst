@@ -9,12 +9,10 @@ See the `server-config.toml example on GitHub
 <https://github.com/ThK-Systems/8472backup/blob/master/samples/server-config/server-config.toml>`_.
 
 The server reads the first ``server.toml`` it finds. It checks the directory
-set by ``P8472BACKUP_CONFIG_DIR`` or ``8472BACKUP_CONFIG_DIR`` first, then
-``~/.config/8472backup``, ``~/.8472backup``, and ``/etc/8472backup``. The first
-environment variable takes precedence. ``~`` is the home directory of the
-account running the process. Relative paths start at the directory containing
-the file. The SSH connector uses this same search order to find the daemon's
-socket setting.
+set by ``P8472BACKUP_CONFIG_DIR`` first, then ``~/.config/8472backup`` and
+``/etc/8472backup``. ``~`` is the home directory of the account running the
+process. Relative paths start at the directory containing the file. The SSH
+connector uses this same search order to find the daemon's socket setting.
 
 Run :ref:`the local configuration test <admin-command-test>` before restarting
 ``8472backupd.service`` to apply changes. See :doc:`common` when changing paths

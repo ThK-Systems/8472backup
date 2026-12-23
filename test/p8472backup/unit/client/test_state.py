@@ -283,7 +283,7 @@ def test_state_rejects_an_unusable_server_before_creating_files(client_home: Pat
     assert not list(client_home.iterdir())
 
 
-@pytest.mark.parametrize("damage", ("conflicting-passphrase", "duplicate-set"))
+@pytest.mark.parametrize("damage", ("conflicting-passphrase", "duplicate-set", "legacy-pending-set"))
 def test_invalid_set_state_is_rejected(client_home: Path, damage: str) -> None:
     with state.prepare_client_state("backup.example.net", ("firstset", "secondset"), "original") as (pending, saved, directory_fd):
         state.write_client_state(pending, saved, directory_fd)
@@ -294,8 +294,10 @@ def test_invalid_set_state_is_rejected(client_home: Path, damage: str) -> None:
         head, marker, tail = content.rpartition('passphrase = "original"')
         assert marker
         content = head + 'passphrase = "different"' + tail
+    elif damage == "duplicate-set":
+        content += f'\n[pending_backup_sets.firstset]\nhash = "blake3"\nkey_id = "{saved.default_key_id}"\n'
     else:
-        content += '\n[pending_backup_sets]\nfirstset = "blake3"\n'
+        content += '\n[pending_backup_sets]\nthirdset = "blake3"\n'
     path.write_text(content, encoding="utf-8")
     with pytest.raises(ValueError, match="Invalid client state"), state.locked_client_state(None):
         pytest.fail("The conflicting state was accepted")

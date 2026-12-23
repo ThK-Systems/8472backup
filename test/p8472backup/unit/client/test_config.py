@@ -21,20 +21,18 @@ from p8472backup.common.log import Log
 def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     override = tmp_path / "override"
     user_config = tmp_path / ".config" / "8472backup"
-    legacy_config = tmp_path / ".8472backup"
     system_config = tmp_path / "etc" / "8472backup"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", "~/override")
     monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", system_config)
 
-    directories = (override, user_config, legacy_config, system_config)
+    directories = (override, user_config, system_config)
     for directory in directories:
         directory.mkdir(parents=True)
         (directory / "set.toml").touch()
 
     (user_config / "nested.toml").mkdir()
     (user_config / "nested.toml" / "set.toml").touch()
-    (legacy_config / "README").touch()
 
     for directory in directories:
         assert config.find_config_dir() == directory
@@ -44,24 +42,27 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
 
 
 def test_find_config_dir_accepts_client_config_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
-    monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     (tmp_path / "client.toml").write_text("[ssh]\n", encoding="utf-8")
     assert config.find_config_dir() == tmp_path
 
 
-def test_find_config_dir_skips_missing_and_non_directory_locations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    override = tmp_path / "override"
-    override.touch()
+@pytest.mark.parametrize("old_override", (False, True))
+def test_find_config_dir_ignores_legacy_locations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old_override: bool) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(override))
     monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", tmp_path / "missing")
-
-    legacy_config = tmp_path / ".8472backup"
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("8472BACKUP_CONFIG_DIR", raising=False)
+    legacy_config = tmp_path / ("override" if old_override else ".8472backup")
     legacy_config.mkdir()
     (legacy_config / "set.toml").touch()
-
-    assert config.find_config_dir() == legacy_config
+    if old_override:
+        monkeypatch.setenv("8472BACKUP_CONFIG_DIR", str(legacy_config))
+    else:
+        override_file = tmp_path / "not-a-directory"
+        override_file.touch()
+        monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(override_file))
+    assert config.find_config_dir() is None
 
 
 def test_client_ignores_server_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

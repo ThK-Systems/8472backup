@@ -92,19 +92,21 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, fai
 
 def test_maintenance_does_not_retry_after_losing_the_operation_reply() -> None:
     with (
-        patch.object(ClientConnection, "exchange", side_effect=(b"test version", asyncio.IncompleteReadError(b"", 18))) as exchange,
+        patch.object(ClientConnection, "exchange", side_effect=asyncio.IncompleteReadError(b"", 18)) as exchange,
         pytest.raises(asyncio.IncompleteReadError),
     ):
         asyncio.run(backup_client._maintenance_result(Action.PRUNE, ["ssh"], payload=b"{}"))
 
-    assert [call.args[0] for call in exchange.await_args_list] == [Action.VERSION, Action.PRUNE]
+    exchange.assert_awaited_once()
+    assert exchange.await_args_list[0].args[0] == Action.PRUNE
 
 
 def test_maintenance_rejects_non_numeric_result() -> None:
-    with patch.object(ClientConnection, "exchange", side_effect=(b"supported", b"no report")) as exchange:
+    with patch.object(ClientConnection, "exchange", return_value=b"no report") as exchange:
         with pytest.raises(ValueError, match="Invalid prune result"):
             asyncio.run(backup_client._maintenance_result(Action.PRUNE, ["ssh"], payload=b"{}"))
-    assert [call.args[0] for call in exchange.await_args_list] == [Action.VERSION, Action.PRUNE]
+    exchange.assert_awaited_once()
+    assert exchange.await_args_list[0].args[0] == Action.PRUNE
 
 
 @pytest.mark.parametrize("reply", (b"a" * 64, b"c" * 32), ids=("duplicate", "not-announced"))

@@ -40,9 +40,9 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("protocol_version", "action", "sub_action", "payload_length", "action_name", "message"),
     (
-        pytest.param(1, 1, 0, 0, "VERSION", "Unsupported protocol version 1", id="protocol-version"),
+        pytest.param(3, 1, 0, 0, "VERSION", "Unsupported protocol version 3", id="previous-protocol-version"),
         pytest.param(PROTOCOL_VERSION, 99, 0, 0, "UNKNOWN(99)", "Unsupported action 99", id="action"),
-        pytest.param(PROTOCOL_VERSION, 1, 2, 0, "VERSION", "Invalid version request header", id="sub-action"),
+        pytest.param(PROTOCOL_VERSION, 1, 1, 0, "VERSION", "Invalid version request header", id="removed-maintenance-probe"),
         pytest.param(PROTOCOL_VERSION, 1, 0, 2**63, "VERSION", "Invalid version request header", id="payload"),
         pytest.param(PROTOCOL_VERSION, 3, 0, 0, "UNKNOWN(3)", "Unsupported action 3", id="removed-set-mode"),
         pytest.param(PROTOCOL_VERSION, 5, 0, 0, "REMOVE_SET", "Invalid remove-set request header", id="remove-set-payload"),

@@ -46,10 +46,10 @@ as described in :doc:`/disaster-recovery`. See
 `RFC 9106 <https://www.rfc-editor.org/rfc/rfc9106.html>`__.
 
 New registrations can raise the default costs of 128 MiB, three passes,
-and four lanes with ``init --argon2id``. For custom costs, preserve the
-client state with the effective parameters and use a server and recovery
-client that support the version 2 protected-key record. The client checks
-the server's parameters against its local state before running Argon2id.
+and four lanes with ``init --argon2id``. Version 2 protected-key records
+always store the effective parameters. The client checks them against its
+local state before running Argon2id. Repositories with version 1 records
+require an earlier release for restore.
 
 Authenticated objects
 ---------------------

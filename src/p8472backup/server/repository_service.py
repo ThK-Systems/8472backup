@@ -17,7 +17,7 @@ from p8472backup.server import trusted_time
 from p8472backup.server.admission import OperationKind, reserve_operation
 from p8472backup.server.json_file import is_json_object, read_json, sync_directory, write_json
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.server.metadata_recovery import MetadataRecovery
+from p8472backup.server.metadata_recovery import RECOVERY_IDENTITY_NAME, MetadataRecovery
 from p8472backup.server.metrics import observe_operation
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME, SNAPSHOT_REGISTRY_VERSION, SnapshotService
@@ -248,15 +248,14 @@ class RepositoryService:
             raise InconsistentStateError(f"Key domain storage already exists. {_INTERRUPTED_BACKUP_SET_REGISTRATION}")
 
         if protected_key is not None:
+            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
             key_file = repository.protected_key_file(key_id)
             if not continuing:
                 lock.require_held_for(repository.keys_directory).mkdir(mode=0o700, exist_ok=True)
                 write_json(key_file, lock, protected_key.to_record())
             sync_directory(repository.keys_directory)
             sync_directory(repository.path)
-            recovery = MetadataRecovery.open(repository.path, repository.client_id, lock)
-            if recovery is not None:
-                recovery.save_protected_key(key_file)
+            recovery.save_protected_key(key_file)
         self._create_backup_set_storage(repository, (new_set,), lock, existing_key_ids=existing_key_ids, resume_empty=continuing)
         self._write_metadata(replace(repository, backup_sets={**repository.backup_sets, backup_set_id: new_set}), lock)
         Log.info("Backup set registered client_id=%s backup_set_id=%s", repository.client_id, backup_set_id)
@@ -400,9 +399,8 @@ class RepositoryService:
                     trusted_time.server_clock.now()
                     # A rename can be visible after a failed parent directory sync.
                     sync_directory(directory.parent)
-                    recovery = MetadataRecovery.open(directory, client_id, lock, detached=True)
-                    if recovery is not None:
-                        recovery.remove()
+                    if os.path.lexists(directory / RECOVERY_IDENTITY_NAME):
+                        MetadataRecovery.open(directory, client_id, lock).remove()
                     shutil.rmtree(directory)
                     sync_directory(directory.parent)
         except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
@@ -449,7 +447,10 @@ class RepositoryService:
             metadata = read_json(path / REPOSITORY_METADATA_NAME, lock, workspace="repository metadata")
         except FileNotFoundError as error:
             self._raise_missing_repository_metadata(error)
-        return self.decode_metadata(path, metadata, client_id=client_id)
+        repository = self.decode_metadata(path, metadata, client_id=client_id)
+        if not os.path.lexists(path / RECOVERY_IDENTITY_NAME):
+            raise InconsistentStateError("Metadata recovery identity is missing")
+        return repository
 
     @staticmethod
     def decode_metadata(path: Path, metadata: object, *, client_id: UUID) -> Repository:

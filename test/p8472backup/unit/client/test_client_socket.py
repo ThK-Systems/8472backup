@@ -1991,11 +1991,9 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             command = [connector, str(state.client_id)]
             with pytest.raises(ValueError, match="Mounting is not authorized"):
                 await ClientConnection.exchange(Action.MOUNT, 0, command=[connector])
-            legacy = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
-            assert {row[1]: set(row[2]) for row in json.loads(legacy)} == {"first": {str(old.snapshot_id), str(latest.snapshot_id)}, "empty": set()}
-            with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
-                await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=b"\x02", sub_action=header.MountSubAction.LIST, command=command)
-            listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=header.MOUNT_LIST_WITH_TIMESTAMPS, sub_action=header.MountSubAction.LIST, command=command)
+            with pytest.raises(ValueError, match="Invalid mount request header"):
+                await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=b"\x01", sub_action=header.MountSubAction.LIST, command=command)
+            listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
             scope = set_id.bytes + old.snapshot_id.bytes
             with pytest.raises(ValueError, match="Invalid mount request header"):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope, sub_action=header.MountSubAction.OBJECT, command=command)
@@ -2528,9 +2526,9 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
     async def check() -> None:
         high_threshold = ServerFacade(tmp_path, server_fqdn="backup.example.net", compact_threshold_percent=100)
         async with open_unix_socket(socket_path, facade=high_threshold):
-            assert await _run_client(version_environment, "compact") == (0, b"", b"INFO Reclaimed 0 B (0 bytes).\n")
-            with patch.object(ServerFacade, "version", side_effect=ValueError("Invalid version request header")), patch.object(high_threshold, "compact", wraps=high_threshold.compact) as compact:
-                assert await _run_client(version_environment, "compact") == (0, b"", b"INFO Compaction completed.\n")
+            with patch.object(ServerFacade, "version") as version, patch.object(high_threshold, "compact", wraps=high_threshold.compact) as compact:
+                assert await _run_client(version_environment, "compact") == (0, b"", b"INFO Reclaimed 0 B (0 bytes).\n")
+                version.assert_not_called()
                 compact.assert_called_once_with(state.client_id)
             assert old_pack.is_file()
         async with open_unix_socket(socket_path, facade=facade):
@@ -3068,7 +3066,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
             published = {entry.backup_set_id: entry.snapshots[0].snapshot_id for entry in facade.list(state.client_id).backup_sets if entry.snapshots}
             async with ClientConnection.open(command) as connection:
-                listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, payload=header.MOUNT_LIST_WITH_TIMESTAMPS, sub_action=header.MountSubAction.LIST)
+                listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST)
                 tree = mount._mount_tree(listing, name=None, snapshot_id=None)
                 operations = mount._MountOperations(tree, connection, state, command, 0)
                 for name in ("first", "independent", "first"):
@@ -3114,7 +3112,7 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
             assert (status, stdout) == (1, b"")
             assert stderr == b"ERROR Add-set failed: 0 bytes read on a total of 18 expected bytes\n"
             pending = tomllib.loads(state_path.read_text(encoding="utf-8"))
-            assert pending == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": "sha256"}}
+            assert pending == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": {"hash": "sha256", "key_id": pending["client"]["default_key_id"]}}}
             committed = metadata.read_bytes()
             (second_id,) = (set_id for set_id, entry in json.loads(committed)["backup_sets"].items() if entry["name"] == "second")
 
@@ -3163,7 +3161,9 @@ def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_
             result = await _run_client(version_environment, "add-set", "second", "--server", "192.0.2.42")
         if conflict:
             assert result == (1, b"", b"ERROR Add-set failed: Backup set name conflicts with the existing registration\n")
-            assert tomllib.loads(state_path.read_text(encoding="utf-8")) == tomllib.loads(original.decode()) | {"pending_backup_sets": {"second": "blake3"}}
+            saved = tomllib.loads(original.decode())
+            expected = saved | {"pending_backup_sets": {"second": {"hash": "blake3", "key_id": saved["client"]["default_key_id"]}}}
+            assert tomllib.loads(state_path.read_text(encoding="utf-8")) == expected
             assert metadata.read_bytes() == committed
         else:
             assert result == (0, b"", b"INFO Registered backup set 'second'.\n")

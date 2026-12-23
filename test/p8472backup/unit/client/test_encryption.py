@@ -51,9 +51,19 @@ def protected_key() -> ProtectedKey:
 
 
 def test_restores_key_from_its_record(protected_key: ProtectedKey) -> None:
-    assert protected_key.to_record()["version"] == 1
-    stored_key = ProtectedKey.from_record(protected_key.to_record())
+    record = protected_key.to_record()
+    assert record["version"] == 2
+    assert record["argon2id"] == "128M,3,4"
+    stored_key = ProtectedKey.from_record(record)
     assert unprotect_key(stored_key, _PASSPHRASE, client_id=_CLIENT_ID, key_id=_KEY_ID) == _ENCRYPTION_KEY
+
+
+def test_rejects_version_one_protected_key_record(protected_key: ProtectedKey) -> None:
+    record = protected_key.to_record()
+    record.pop("argon2id", None)
+    record["version"] = 1
+    with pytest.raises(ValueError, match="Unsupported protected key record version"):
+        ProtectedKey.from_record(record)
 
 
 def test_custom_argon2id_record_round_trip_and_local_cost_check() -> None:
@@ -89,10 +99,8 @@ def test_rejects_tampered_protected_key(protected_key: ProtectedKey) -> None:
 @pytest.mark.parametrize(
     "changes",
     (
-        {"version": 2},
         {"version": 3},
         {"version": 2, "argon2id": 129},
-        {"version": 2, "argon2id": "128M,3,4"},
         {"version": 2, "argon2id": "129,3,4"},
         {"version": 2, "argon2id": "4194304M,3,4"},
         {"unknown": True},

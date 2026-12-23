@@ -14,7 +14,6 @@ from p8472backup.common.error import InconsistentStateError
 from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.repository import Repository
-from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot import Snapshot
 from p8472backup.server.snapshot_service import SNAPSHOT_REGISTRY_NAME
@@ -208,31 +207,18 @@ def test_repair_preserves_prune_and_does_not_resurrect_deleted_snapshots(backed_
     assert not old_file.exists()
 
 
-def test_existing_repository_builds_its_first_recovery_generation(backed_up: tuple[ServerFacade, Repository, Snapshot, Mock]) -> None:
-    facade, repo, old, _ = backed_up
-    shutil.rmtree(_copy_directory())
-    (repo.path / ".metadata-recovery").unlink()
-
-    new = _backup(facade, _OTHER_ROOT)
-
-    (repo.path / SNAPSHOT_REGISTRY_NAME).unlink()
-    assert facade.repair_snapshot_metadata(_CLIENT) == 1
-    snapshots = RepositoryService.find_by_client_id(repo.path.parent, _CLIENT).snapshots
-    assert {snapshot.snapshot_id for snapshot in snapshots} == {old.snapshot_id, new.snapshot_id}
-
-
-def test_initializing_a_copy_refuses_to_omit_old_snapshot_metadata(backed_up: tuple[ServerFacade, Repository, Snapshot, Mock]) -> None:
-    facade, repo, old, _ = backed_up
+def test_existing_repository_requires_its_recovery_identity(backed_up: tuple[ServerFacade, Repository, Snapshot, Mock]) -> None:
+    facade, repo, _, _ = backed_up
     shutil.rmtree(_copy_directory())
     identity = repo.path / ".metadata-recovery"
     identity.unlink()
     register = repo.path / SNAPSHOT_REGISTRY_NAME
-    register.write_text('{"version":1,"snapshots":{}}', encoding="utf-8")
-    path = repo.snapshot_file(_SET, old.snapshot_id)
-    original = path.read_bytes(), path.with_suffix(".catalog").read_bytes()
-
-    with pytest.raises(InconsistentStateError, match="Unregistered snapshot metadata"):
+    original = register.read_bytes()
+    original_files = sorted(repo.path.rglob("*"))
+    with pytest.raises(InconsistentStateError, match="Metadata recovery identity is missing"):
+        facade.list(_CLIENT)
+    with pytest.raises(InconsistentStateError, match="Metadata recovery identity is missing"):
         _backup(facade, _OTHER_ROOT)
-
     assert not identity.exists()
-    assert (path.read_bytes(), path.with_suffix(".catalog").read_bytes()) == original
+    assert register.read_bytes() == original
+    assert sorted(repo.path.rglob("*")) == original_files

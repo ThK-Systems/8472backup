@@ -25,7 +25,7 @@ _AES_BLOCK_SIZE = 16
 _MAX_SESSION_OBJECTS = 2**24
 _MAX_SESSION_BLOCKS = 2**32
 _SESSION_CONTEXT = b"8472backup AES-256-GCM write session v1\0"
-_PROTECTION_CONTEXT = b"8472backup AES-256-GCM key protection v1\0"
+_PROTECTION_CONTEXT = b"8472backup AES-256-GCM key protection v2\0"
 _ID_CONTEXTS = {
     ObjectIdHash.SHA256: b"8472backup SHA256 object ID v1\0",
     ObjectIdHash.BLAKE3: b"8472backup BLAKE3 object ID v1\0",
@@ -47,11 +47,7 @@ def derive_protection_key(passphrase: str, salt: bytes, *, argon2id: Argon2idPar
 
 
 def _protection_aad(client_id: UUID, key_id: UUID, argon2id: Argon2idParameters) -> bytes:
-    if argon2id == DEFAULT_ARGON2ID:
-        context = _PROTECTION_CONTEXT
-    else:
-        context = b"8472backup AES-256-GCM key protection v2\0" + format_argon2id(argon2id).encode("ascii") + b"\0"
-    return context + client_id.bytes + key_id.bytes
+    return _PROTECTION_CONTEXT + format_argon2id(argon2id).encode("ascii") + b"\0" + client_id.bytes + key_id.bytes
 
 
 def protect_key(encryption_key: bytes, passphrase: str, *, client_id: UUID, key_id: UUID, argon2id: Argon2idParameters = DEFAULT_ARGON2ID) -> ProtectedKey:

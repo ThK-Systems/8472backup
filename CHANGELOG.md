@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Adopt protocol version 4. Update the client, connector, and server together. Remove the `~/.8472backup` configuration path and `8472BACKUP_CONFIG_DIR` alias, automatic initialization of missing repository recovery metadata, and the short form of pending backup-set registrations. Version 2 protected-key records are now required, including at the default Argon2id costs. Use an earlier release to restore repositories with version 1 key records.
 - Explain BorgBackup's influence on 8472backup, how to start fresh from Borg, and how to propose features on Read the Docs.
 - Lead the disaster recovery guide with the Ansible Vault workflow and document manual recovery separately.
 - Rename the client command `recovery-keygen` to `keygen-recovery`.
