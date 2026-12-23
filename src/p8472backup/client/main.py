@@ -1,3 +1,4 @@
+# JJ
 """Run the local 8472backup client."""
 
 import argparse
@@ -208,3 +209,5 @@ async def _server_version(command: list[str]) -> str:
 if __name__ == "__main__":
     __package__ = __package__ or "p8472backup.client"
     main()
+
+# SDG
