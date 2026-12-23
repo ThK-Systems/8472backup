@@ -4,54 +4,14 @@ name: Test
 on:
   push:
     branches: ["**"]
-  pull_request: {}
+    paths: ["src/**", "test/**"]
+  pull_request:
+    paths: ["src/**", "test/**"]
   workflow_dispatch: {}
   workflow_call: {}
 
 jobs:
-  changes:
-    if: github.ref_type != 'tag' && (github.event_name == 'push' || github.event_name == 'pull_request')
-    runs-on: ubuntu-26.04
-    outputs:
-      docs_only: ${{ steps.diff.outputs.docs_only }}
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Detect documentation-only changes
-        id: diff
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            exit 0
-          fi
-
-          changed_files="$RUNNER_TEMP/changed-files"
-          if ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changed_files"; then
-            exit 0
-          fi
-
-          if [[ ! -s "$changed_files" ]]; then
-            exit 0
-          fi
-
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              docs/*|.readthedocs.yaml) ;;
-              *) exit 0 ;;
-            esac
-          done < "$changed_files"
-
-          echo "docs_only=true" >> "$GITHUB_OUTPUT"
-
   test:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     strategy:
       matrix:
@@ -70,6 +30,7 @@ jobs:
         run: |
           # Use the upstream CPython 3.16 build fix until CFFI releases it (python-cffi/cffi#287).
           pip install -e '.[metrics]' pytest pytest-cov 'cryptography>=49.0.0' 'pyOpenSSL>=26.4.0' blake3 \
+            "lz4 ; python_version < '3.16'" \
             "cffi @ https://github.com/python-cffi/cffi/archive/1285f4647de0d96dba770725af033255760035b9.tar.gz ; python_version == '3.16'"
 
       - name: Run Unit Tests with Coverage
@@ -104,8 +65,6 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
   debian-codecs:
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-26.04
     container: debian:forky
 
