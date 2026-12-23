@@ -4,9 +4,9 @@ name: Test
 on:
   push:
     branches: ["**"]
-    paths: ["src/**", "test/**"]
+    paths: ["src/**", "test/**", ".github/workflows/test.yml"]
   pull_request:
-    paths: ["src/**", "test/**"]
+    paths: ["src/**", "test/**", ".github/workflows/test.yml"]
   workflow_dispatch: {}
   workflow_call: {}
 
