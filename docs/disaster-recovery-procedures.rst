@@ -7,11 +7,10 @@ lost the backup server, see :ref:`backup-server-loss` to choose a surviving
 repository before recovering files. See :doc:`disaster-recovery` for what to
 save ahead of time.
 
+.. _restore-on-a-replacement-client:
+
 Recover with Ansible Vault
 --------------------------
-
-Restore on a replacement client
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 1. Install the client as described in :doc:`installation` and point your
    Ansible inventory at the replacement machine. Set
@@ -34,39 +33,6 @@ Restore on a replacement client
    :ref:`ansible-restore-state` for the task options.
 
 4. As the same account, :ref:`recover and verify a file <verify-recovered-file>`.
-
-.. _verify-recovered-file:
-
-Recover and verify a file
--------------------------
-
-Check that the client can reach the server and list the expected snapshots.
-Replace the example server name, set name, and snapshot UUID with your own.
-Use the saved server name or IP from the restored state.
-
-.. code-block:: console
-
-   $ 8472backup server-version --server backup.example.net
-   $ 8472backup list --server backup.example.net --set Documents
-   $ 8472backup list-paths 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 \
-       --server backup.example.net --set Documents
-
-Recover one file into a fresh directory. Use its archive path from
-``list-paths``. A full archive path is recreated under the current directory.
-
-.. code-block:: console
-
-   $ check_dir=$(mktemp -d "$HOME/8472-recovery-check.XXXXXXXX")
-   $ cd "$check_dir"
-   $ 8472backup recover /home/alex/Documents/recovery-check.txt \
-       --server backup.example.net --set Documents \
-       --snapshot 2a99d589-b4d3-4f5c-b1aa-c02c907e6484
-   $ sha256sum home/alex/Documents/recovery-check.txt
-
-For a recovery rehearsal, record the test file's checksum before backing it up
-and compare it with the recovered file's checksum. Once you have verified the
-recovered file, see :doc:`recovery` for restoring a complete snapshot or browsing
-it through a read-only mount.
 
 Recover without Ansible
 -----------------------
@@ -191,6 +157,39 @@ an ``ssh`` directory in the decrypted recovery copy.
 If the replacement account already has a ``known_hosts`` file, keep its entries
 and add the verified entry for this backup server. Preserve the
 ``8472backup-server-<client-uuid>`` alias if present.
+
+.. _verify-recovered-file:
+
+Recover and verify a file
+-------------------------
+
+Check that the client can reach the server and list the expected snapshots.
+Replace the example server name, set name, and snapshot UUID with your own.
+Use the saved server name or IP from the restored state.
+
+.. code-block:: console
+
+   $ 8472backup server-version --server backup.example.net
+   $ 8472backup list --server backup.example.net --set Documents
+   $ 8472backup list-paths 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 \
+       --server backup.example.net --set Documents
+
+Recover one file into a fresh directory. Use its archive path from
+``list-paths``. A full archive path is recreated under the current directory.
+
+.. code-block:: console
+
+   $ check_dir=$(mktemp -d "$HOME/8472-recovery-check.XXXXXXXX")
+   $ cd "$check_dir"
+   $ 8472backup recover /home/alex/Documents/recovery-check.txt \
+       --server backup.example.net --set Documents \
+       --snapshot 2a99d589-b4d3-4f5c-b1aa-c02c907e6484
+   $ sha256sum home/alex/Documents/recovery-check.txt
+
+For a recovery rehearsal, record the test file's checksum before backing it up
+and compare it with the recovered file's checksum. Once you have verified the
+recovered file, see :doc:`recovery` for restoring a complete snapshot or browsing
+it through a read-only mount.
 
 .. _backup-server-loss:
 

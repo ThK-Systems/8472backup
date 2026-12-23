@@ -32,10 +32,14 @@ an offline recovery key, 8472backup provides ``keygen-recovery``,
 ``export-state``, and ``import-state``. See the
 :ref:`offline recovery key instructions <pqc-state-export>`.
 
-For step-by-step instructions, see :doc:`disaster-recovery-procedures`.
+Restore a client or server
+--------------------------
+
+See the step-by-step instructions for restoring a client registration, checking
+recovered files, or recovering after the loss of a backup server.
 
 .. toctree::
-   :hidden:
    :maxdepth: 1
+   :titlesonly:
 
    disaster-recovery-procedures
