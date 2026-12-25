@@ -195,37 +195,6 @@ the repository is marked for deletion.
 
    $ 8472backup list-state --server backup.example.net
 
-keygen-recovery
-^^^^^^^^^^^^^^^
-
-Generate or publish an offline recovery recipient and print its SHA-256
-fingerprint.
-
-.. code-block:: text
-
-   8472backup keygen-recovery PRIVATE-KEY PUBLIC-KEY [--help]
-
-export-state
-^^^^^^^^^^^^
-
-Encrypt the selected server's client state for a verified public recipient.
-
-.. code-block:: text
-
-   8472backup export-state [--server SERVER] --recipient PUBLIC-KEY
-       --fingerprint SHA256 EXPORT [--help]
-
-import-state
-^^^^^^^^^^^^
-
-Decrypt a saved export to a new private state TOML.
-
-.. code-block:: text
-
-   8472backup import-state --private-key PRIVATE-KEY EXPORT STATE-TOML [--help]
-
-See :ref:`using an offline recovery key <pqc-state-export>`.
-
 repo-info
 ^^^^^^^^^
 
@@ -562,3 +531,77 @@ for dependencies, unmount instructions, and an ``/etc/fstab`` example.
 
    $ 8472backup mount /mnt/backup --set Documents
    $ 8472backup mount /mnt/backup --set Documents --absolute-path
+
+keygen-recovery
+^^^^^^^^^^^^^^^
+
+Create a hybrid post-quantum recovery key pair using ML-KEM-768 and X25519
+(X-Wing). Use offline keys with ``export-state`` and ``import-state`` as an
+alternative to Ansible Vault for saving and restoring client state. See
+:ref:`other ways to save your state <pqc-state-export>`.
+
+Run this command on a trusted offline machine. Keep the private key in
+encrypted offline storage. Copy the public key to the backup client and record
+the printed SHA-256 fingerprint separately. You can run the command again with
+the same private key and a new public-key path to re-create the public key.
+
+.. code-block:: text
+
+   8472backup keygen-recovery PRIVATE-KEY PUBLIC-KEY [--help]
+
+* ``PRIVATE-KEY`` is the path for the private key, or to an existing one.
+* ``PUBLIC-KEY`` is the output path for the public key. Use a new path.
+* ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup keygen-recovery recovery.key recovery.pub
+
+export-state
+^^^^^^^^^^^^
+
+Encrypt the local client state for one server. This saves the registration,
+including the client ID, backup-set assignments, and original passphrase. The
+export uses the public recovery key, so the private key can stay offline.
+
+.. code-block:: text
+
+   8472backup export-state [--server SERVER] --recipient PUBLIC-KEY
+       --fingerprint SHA256 EXPORT [--help]
+
+* ``--server SERVER`` selects a registered server by name or IP address.
+  Omit it if there is exactly one local registration.
+* ``--recipient PUBLIC-KEY`` selects the public key created by ``keygen-recovery``.
+* ``--fingerprint SHA256`` supplies the fingerprint recorded on the offline
+  machine. The command checks it against the public key before writing the export.
+* ``EXPORT`` is the path for the new encrypted export file.
+* ``-h``, ``--help`` shows command help.
+
+Replace ``VERIFIED_SHA256`` with the fingerprint you recorded.
+
+.. code-block:: console
+
+   $ 8472backup export-state --server backup.example.net \
+       --recipient recovery.pub --fingerprint VERIFIED_SHA256 backup.example.net.state
+
+import-state
+^^^^^^^^^^^^
+
+Use the matching private recovery key to decrypt a saved export into a new
+state TOML. On a replacement client, first
+:ref:`prepare the state directory <manual-replacement-client>` and use the
+original state filename to recover the existing registration.
+
+.. code-block:: text
+
+   8472backup import-state --private-key PRIVATE-KEY EXPORT STATE-TOML [--help]
+
+* ``--private-key PRIVATE-KEY`` selects the private key created by ``keygen-recovery``.
+* ``EXPORT`` is the encrypted file created by ``export-state``.
+* ``STATE-TOML`` is the output path for the recovered state. Use a new path.
+* ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup import-state --private-key /mnt/offline/recovery.key \
+       backup.example.net.state /var/lib/8472backup/state/backup.example.net.toml

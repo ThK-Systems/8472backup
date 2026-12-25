@@ -12,7 +12,8 @@ Show client usage or, after a command, command-specific usage.
 .B \-\-version
 Print the local client version.
 .SH COMMANDS
-Except for \fBinit\fR, \fBserver\-list\fR and \fBshow\-set\-config\fR, each command below accepts
+Except for \fBinit\fR, \fBserver\-list\fR, \fBshow\-set\-config\fR,
+\fBkeygen\-recovery\fR and \fBimport\-state\fR, each command below accepts
 \fB\-\-server\fR \fISERVER\fR to select a registered server by name or IP address.
 .PP
 \fBserver\-list\fR
@@ -47,21 +48,6 @@ Register a backup set with the selected server.
 \fBlist\-state\fR
 .RS
 Show the local repository status and its associated client, set, and key domain IDs.
-.RE
-.PP
-\fBkeygen\-recovery\fR \fIPRIVATE-KEY\fR \fIPUBLIC-KEY\fR
-.RS
-Generate or publish an offline recovery recipient.
-.RE
-.PP
-\fBexport\-state\fR [\fB\-\-server\fR \fISERVER\fR] \fB\-\-recipient\fR \fIPUBLIC-KEY\fR \fB\-\-fingerprint\fR \fISHA256\fR \fIEXPORT\fR
-.RS
-Encrypt one client's recovery state for a verified recipient.
-.RE
-.PP
-\fBimport\-state\fR \fB\-\-private\-key\fR \fIPRIVATE-KEY\fR \fIEXPORT\fR \fISTATE-TOML\fR
-.RS
-Decrypt a recovery export to a new client state file.
 .RE
 .PP
 \fBrepo\-info\fR [\fB\-\-set\fR \fINAME\fR]
@@ -139,6 +125,21 @@ Restore all source roots from a published snapshot.
 \fBmount\fR \fIMOUNTPOINT\fR [\fB\-\-set\fR \fINAME\fR] [\fB\-\-snapshot\fR \fIUUID\fR] [\fB\-\-absolute-path\fR] [\fB\-\-foreground\fR] [\fB\-o\fR \fIOPTIONS\fR]
 .RS
 Browse snapshots as a read-only filesystem at the given mountpoint.
+.RE
+.PP
+\fBkeygen\-recovery\fR \fIPRIVATE-KEY\fR \fIPUBLIC-KEY\fR
+.RS
+Create an offline recovery key pair or re-create its public key.
+.RE
+.PP
+\fBexport\-state\fR [\fB\-\-server\fR \fISERVER\fR] \fB\-\-recipient\fR \fIPUBLIC-KEY\fR \fB\-\-fingerprint\fR \fISHA256\fR \fIEXPORT\fR
+.RS
+Encrypt the local client state for one server.
+.RE
+.PP
+\fBimport\-state\fR \fB\-\-private\-key\fR \fIPRIVATE-KEY\fR \fIEXPORT\fR \fISTATE-TOML\fR
+.RS
+Decrypt a recovery export to a new client state file.
 .RE
 .SH DOCUMENTATION
 .UR https://8472backup.readthedocs.io/en/@DOC_VERSION@/
