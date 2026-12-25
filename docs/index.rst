@@ -134,6 +134,7 @@ production. Testers and feedback are welcome.
    integrations/index
    concepts
    borgbackup
+   quality-assurance
 
 .. only:: not latex
 

@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add a Quality Assurance page to Read the Docs with test coverage, manual validation, and CI checks.
 - Simplify the top-level client help so it lists each command once, with its description.
 - Add the story behind 8472backup to Read the Docs, with links to the original article and the project's Borg inspiration.
 - Adopt protocol version 4. Update the client, connector, and server together. Remove the `~/.8472backup` configuration path and `8472BACKUP_CONFIG_DIR` alias, automatic initialization of missing repository recovery metadata, and the short form of pending backup-set registrations. Version 2 protected-key records are now required, including at the default Argon2id costs. Use an earlier release to restore repositories with version 1 key records.
