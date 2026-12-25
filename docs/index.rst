@@ -123,6 +123,7 @@ production. Testers and feedback are welcome.
 .. toctree::
    :hidden:
 
+   story-behind-8472backup
    installation
    quick-start
    recovery
