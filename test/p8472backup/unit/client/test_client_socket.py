@@ -502,11 +502,17 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {s
     return init_environment
 
 
-def test_client_main_help_ends_with_a_blank_line(capsys: pytest.CaptureFixture[str]) -> None:
+def test_client_main_help_layout(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as result:
         client_main.main(["--help"])
     assert result.value.code == 0
-    assert capsys.readouterr().out.endswith("Run 8472backup <command> --help for command-specific help.\n\n")
+    output = capsys.readouterr().out
+    assert output.startswith("usage: 8472backup [-h] [--version] COMMAND ...\n")
+    assert "positional arguments:" not in output
+    assert "\n  COMMAND\n" not in output
+    assert output.index("Commands:") < output.index("options:")
+    assert output.count("server-list") == 1
+    assert output.endswith("Run 8472backup <command> --help for command-specific help.\n\n")
 
 
 @pytest.mark.parametrize("arguments", (["list", "--quiet"], ["prune", "--quiet", "--dry-run"], ["prune", "--dry-run", "--quiet"]))

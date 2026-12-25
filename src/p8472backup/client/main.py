@@ -3,6 +3,7 @@
 
 import argparse
 import asyncio
+import re
 from contextlib import nullcontext
 from pathlib import Path
 from uuid import UUID
@@ -24,18 +25,21 @@ from p8472backup.protocol.protected_key import parse_argon2id
 
 
 class _MainParser(argparse.ArgumentParser):
-    """Leave a blank line after the top-level help."""
+    """Keep the top-level command list compact."""
 
     def format_help(self) -> str:
-        """Append a newline after argparse has formatted the help text."""
-        return super().format_help() + "\n"
+        """Omit the repeated command metavar and leave a trailing blank line."""
+        self._positionals.title = "Commands"
+        # Argparse can colorize the standalone metavar above the command descriptions.
+        command_metavar_line = r"(?m)^  (?:\x1b\[[0-9;]*m)*COMMAND(?:\x1b\[[0-9;]*m)*\n"
+        return re.sub(command_metavar_line, "", super().format_help(), count=1) + "\n"
 
 
 def main(argv: list[str] | None = None) -> None:
     """Run the requested client command."""
     parser = _MainParser(prog="8472backup", epilog="Run %(prog)s <command> --help for command-specific help.")
     parser.add_argument("--version", action="version", version=__version__)
-    commands = parser.add_subparsers(dest="command", parser_class=argparse.ArgumentParser)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", parser_class=argparse.ArgumentParser)
     server_options = argparse.ArgumentParser(add_help=False)
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     quiet_help = "Only report errors (for scheduled runs)"
