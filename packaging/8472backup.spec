@@ -45,8 +45,8 @@ Requires:       python3dist(prometheus-client)
 Requires:       ca-certificates
 Requires:       openssh-clients >= 10.6
 Requires:       tzdata
-Requires(pre):  shadow-utils
-Requires(pre):  bash
+Requires:       bash
+Requires(pre):  /usr/bin/systemd-sysusers
 Recommends:     openssh-server >= 10.6
 %{?systemd_requires}
 
@@ -125,6 +125,7 @@ for command in 8472backupd 8472backup-admin 8472backup-connector; do
 done
 install -D -m 0600 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
 install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8472backupd.service
+install -D -m 0644 packaging/8472backup.sysusers %{buildroot}%{_sysusersdir}/8472backup.conf
 install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
     samples/client-config/*.toml samples/client-config/samples.exclude
 install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
@@ -142,13 +143,6 @@ expected=$(%{python3} -c 'from packaging.version import Version; print(Version("
 test "$(%{buildroot}%{clientdir}/8472backup --version)" = "$expected"
 test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
 PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
-
-%pre server
-set -e
-getent group _8472backup >/dev/null || groupadd --system _8472backup
-if ! getent passwd _8472backup >/dev/null; then
-    useradd --system --gid _8472backup --no-create-home --home-dir /var/lib/8472backup-server --shell /bin/bash _8472backup
-fi
 
 %post server
 service_user=_8472backup
@@ -193,6 +187,7 @@ fi
 %attr(0755,root,root) %dir %{_sysconfdir}/8472backup
 %attr(-,_8472backup,_8472backup) %config(noreplace) %{_sysconfdir}/8472backup/server.toml
 %{_unitdir}/8472backupd.service
+%{_sysusersdir}/8472backup.conf
 %{serverdir}
 %{_bindir}/8472backup-admin
 %{_bindir}/8472backup-connector

@@ -3,6 +3,12 @@ name: Release packages
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version, for example 1.0.0-beta.6
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,6 +20,8 @@ defaults:
 jobs:
   test:
     uses: ./.github/workflows/test.yml
+    with:
+      skip-codecov: true
 
   lint:
     uses: ./.github/workflows/lint.yml
@@ -24,15 +32,22 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       python-version: ${{ steps.version.outputs.python-version }}
+      release-tag: ${{ steps.version.outputs.release-tag }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       - uses: actions/checkout@v7
-      - name: Read version from the release tag
+      - name: Resolve package version
         id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
+          release_tag=$GITHUB_REF_NAME
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+            release_tag="v${REQUESTED_VERSION#v}"
+          fi
           pattern='^v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))(-(alpha|beta)\.(0|[1-9][0-9]*))?$'
-          if [[ ! $GITHUB_REF_NAME =~ $pattern ]]; then
-            echo "Invalid release tag: $GITHUB_REF_NAME" >&2
+          if [[ ! $release_tag =~ $pattern ]]; then
+            printf 'Invalid package version: %q\n' "$release_tag" >&2
             exit 1
           fi
           version=${BASH_REMATCH[1]}
@@ -48,6 +63,7 @@ jobs:
           {
             echo "version=$version"
             echo "python-version=$python_version"
+            echo "release-tag=$release_tag"
             echo "prerelease=$prerelease"
           } >> "$GITHUB_OUTPUT"
 
@@ -76,6 +92,7 @@ jobs:
   debs:
     needs: source
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -140,6 +157,7 @@ jobs:
   deb-install:
     needs: [source, debs]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: amd64
@@ -159,6 +177,7 @@ jobs:
         env:
           ARCHITECTURE: ${{ matrix.arch }}
           PYTHON_VERSION: ${{ needs.source.outputs.python-version }}
+          RELEASE_TAG: ${{ needs.source.outputs.release-tag }}
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
@@ -193,7 +212,7 @@ jobs:
           test -s /usr/share/doc/8472backup-client/examples/client.toml
           test -s /usr/share/doc/8472backup-server/examples/server-config.toml
           test ! -e /usr/share/8472backup-server/sshd_config
-          docs_url="https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/"
+          docs_url="https://8472backup.readthedocs.io/en/$RELEASE_TAG/"
           for package in 8472backup-client 8472backup-server; do
             test "$(dpkg-query -W -f='${Homepage}' "$package")" = 'https://www.8472backup.org'
             zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.Debian
@@ -235,6 +254,7 @@ jobs:
   rpms:
     needs: [source, debs]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x86_64
@@ -254,6 +274,7 @@ jobs:
           ARCHITECTURE: ${{ matrix.arch }}
           VERSION: ${{ needs.source.outputs.version }}
           PYTHON_VERSION: ${{ needs.source.outputs.python-version }}
+          RELEASE_TAG: ${{ needs.source.outputs.release-tag }}
         run: |
           test "$(uname -m)" = "$ARCHITECTURE"
           dnf -y --setopt=install_weak_deps=False install rpm-build redhat-rpm-config rpmlint gcc cargo maturin curl pyproject-rpm-macros \
@@ -267,7 +288,7 @@ jobs:
           tar -xOf "source/$stem.tar.gz" "$stem/packaging/rpmlint.toml" > rpmlint.toml
           tar -xOf "source/$stem.tar.gz" "$stem/packaging/fetch-rpm-sources.sh" | bash -s -- "$topdir/SOURCES"
           rpmbuild -ba --define "_topdir $topdir" --define "release_version $VERSION" \
-            --define "release_tag $GITHUB_REF_NAME" 8472backup.spec
+            --define "release_tag $RELEASE_TAG" 8472backup.spec
           rpmlint --config rpmlint.toml "$topdir"/SRPMS/*.src.rpm "$topdir"/RPMS/*/*.rpm
           original_backup_account=$(getent passwd backup || true)
           dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
@@ -292,7 +313,7 @@ jobs:
           test -s /usr/share/doc/8472backup-client/examples/client.toml
           test -s /usr/share/doc/8472backup-server/examples/server-config.toml
           test ! -e /usr/share/doc/8472backup-server/examples/sshd_config
-          docs_url="https://8472backup.readthedocs.io/en/$GITHUB_REF_NAME/"
+          docs_url="https://8472backup.readthedocs.io/en/$RELEASE_TAG/"
           for package in 8472backup-client 8472backup-server; do
             test "$(rpm -q --qf '%{URL}' "$package")" = "$docs_url"
             zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.md
@@ -336,6 +357,7 @@ jobs:
 
   release:
     needs: [source, deb-install, rpms]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-26.04
     permissions:
       contents: write

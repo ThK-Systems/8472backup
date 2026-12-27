@@ -10,7 +10,9 @@ Use semantic versions in the form `<major>.<minor>.<patch>`:
 - **Minor:** compatible user-visible functionality.
 - **Patch:** compatible bug fixes and documentation corrections.
 
-Release tags use the form `v<major>.<minor>.<patch>`. For prereleases append `-alpha.<number>` or `-beta.<number>`. Tags are immutable. The release workflow derives the Python, Debian, and RPM versions from the same tag. Verify the built package and executable versions against the intended tag before publishing.
+Release tags use the form `v<major>.<minor>.<patch>`. For prereleases append `-alpha.<number>` or `-beta.<number>`. Tags are immutable. For a tagged release, the workflow derives the Python, Debian, and RPM versions from that tag. Verify the built package and executable versions against the intended tag before publishing.
+
+Run **Release packages** manually on the candidate branch and enter the intended version, for example `1.0.0-beta.6`. The workflow builds and verifies the packages and stores them as GitHub Actions artifacts. You can use the same version for another run after a correction. Tag pushes trigger publication after the package checks pass.
 
 ## Branches
 
