@@ -91,6 +91,18 @@ def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, mon
     assert all(step in captured.err for step in expected if step != "transfer")
 
 
+def test_backup_all_propagates_exit_status_and_stops() -> None:
+    with (
+        patch.object(backup_client, "registered_servers", return_value=["first.example.net", "second.example.net"]),
+        patch.object(BackupOperations, "push", side_effect=SystemExit(130)) as push,
+        pytest.raises(SystemExit) as failure,
+    ):
+        asyncio.run(BackupOperations.push_all())
+
+    assert failure.value.code == 130
+    push.assert_awaited_once_with(server="first.example.net", comment=None)
+
+
 def test_maintenance_does_not_retry_after_losing_the_operation_reply() -> None:
     with (
         patch.object(ClientConnection, "exchange", side_effect=asyncio.IncompleteReadError(b"", 18)) as exchange,
