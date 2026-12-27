@@ -1335,7 +1335,7 @@ def test_restore_by_uuid_ignores_damaged_metadata_of_another_snapshot(tmp_path: 
             intact_row, damaged_row = stdout.splitlines()[-2:]
             selected = intact_row.split(maxsplit=1)[0].decode("ascii")
             assert selected == str(intact.snapshot_id)
-            assert damaged_row.split() == [str(damaged.snapshot_id).encode(), b"metadata", b"unavailable", b"unknown"]
+            assert damaged_row.decode().split() == [str(damaged.snapshot_id), "metadata", "unavailable", "—", "unknown"]
             status, filtered, stderr = await _run_client(version_environment, "list", "--set", "first", "--newest", "1d")
             assert (status, stderr) == (0, b"")
             assert filtered.splitlines()[-2:] == [intact_row, damaged_row]
