@@ -6,7 +6,7 @@ from pathlib import Path
 from pwd import getpwuid
 from socket import AF_INET, AF_INET6, SOCK_STREAM
 from stat import S_IMODE
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from uuid import UUID
 
 import pytest
@@ -115,6 +115,25 @@ def test_init_path_writes_user_set_and_reads_system_client_settings(client_home:
     assert sorted(path.name for path in system.iterdir()) == ["client.toml", "ssh.conf"]
     assert verify.await_args is not None
     assert verify.await_args.kwargs["ssh_config"] == system / "ssh.conf"
+    register.assert_awaited_once()
+
+
+def test_interactive_init_uses_configured_ssh_by_default(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(client_home))
+    (client_home / "documents.toml").write_text('[common]\npaths = ["/source"]\n', encoding="utf-8")
+    (client_home / "client.toml").write_text('[ssh]\nconfig = "ssh.conf"\n', encoding="utf-8")
+    ssh_config = client_home / "ssh.conf"
+    ssh_config.touch()
+
+    with (
+        patch("builtins.input", side_effect=["y", "", "y"]) as prompt,
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])) as verify,
+        patch.object(RepositoryOperations, "_init_repository") as register,
+    ):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=False, unattended=False)
+
+    assert prompt.call_args_list[1].args[0].endswith("[D] ")
+    verify.assert_awaited_once_with("backup.example.net", ANY, ssh_config=ssh_config)
     register.assert_awaited_once()
 
 

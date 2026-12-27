@@ -189,6 +189,20 @@ def test_init_path_rejects_a_foreign_set_before_registration(tmp_path: Path, mon
         RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=True, unattended=True, path=str(source))
 
 
+def test_init_path_rejects_a_directory_at_the_set_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_CLIENT_ID", raising=False)
+    source = tmp_path / "source"
+    source.mkdir()
+    set_path = tmp_path / "source.toml"
+    set_path.mkdir()
+
+    with pytest.raises(FileExistsError, match="Backup set configuration already exists"):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=True, unattended=True, path=str(source))
+
+    assert set_path.is_dir()
+
+
 _SET_CONFIG = '[common]\npaths = ["/source"]\n'
 
 
@@ -204,6 +218,7 @@ def test_select_backup_sets_includes_symlinks_and_ignores_client_config(config_d
     saved = config_dir / "second.toml.save"
     saved.write_text(_SET_CONFIG + '[retention]\nhours = 8\n[retention.server."backup-a.example.net"]\nmonths = 12\nquarters = 4\n', encoding="utf-8")
     (config_dir / "second.toml").symlink_to(saved)
+    (config_dir / "dangling.toml").symlink_to(config_dir / "missing.toml")
 
     assert select_backup_sets(config_dir) == ("firstset", "second")
 
