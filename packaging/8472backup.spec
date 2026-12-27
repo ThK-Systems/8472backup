@@ -128,7 +128,7 @@ install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8
 install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
     samples/client-config/*.toml samples/client-config/samples.exclude
 install -D -t %{buildroot}%{_docdir}/8472backup-server/examples -m 0644 \
-    samples/server-config/server-config.toml samples/server-config/sshd_config samples/systemd/8472backupd.service.d/10-strict.conf
+    samples/server-config/server-config.toml samples/systemd/8472backupd.service.d/10-strict.conf
 install -D -m 0644 packaging/man/8472backup.1 %{buildroot}%{_mandir}/man1/8472backup.1
 install -D -t %{buildroot}%{_mandir}/man8 -m 0644 packaging/man/*.8
 install -D -m 0644 packaging/completions/8472backup %{buildroot}%{_datadir}/bash-completion/completions/8472backup
@@ -144,35 +144,36 @@ test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
 PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
 
 %pre server
-getent group backup >/dev/null || groupadd --system backup
-if ! getent passwd backup >/dev/null; then
-    useradd --system --gid backup --create-home --home-dir /var/backups --shell /bin/bash backup
-else
-    backup_shell="$(getent passwd backup | cut -d: -f7)"
-    case "${backup_shell##*/}" in
-        nologin|false)
-            printf 'The existing backup account uses %s. %s\n' "$backup_shell" \
-                'The installer will change it to /bin/bash so SSH can run the 8472backup connector.' >&2
-            usermod --shell /bin/bash backup
-            ;;
-    esac
+set -e
+getent group _8472backup >/dev/null || groupadd --system _8472backup
+if ! getent passwd _8472backup >/dev/null; then
+    useradd --system --gid _8472backup --no-create-home --home-dir /var/lib/8472backup-server --shell /bin/bash _8472backup
 fi
 
 %post server
-backup_home=$(getent passwd backup | cut -d: -f6)
-if [ ! -d "$backup_home" ] || [ "$backup_home" = / ]; then
-    echo "The backup account needs a valid home directory" >&2
+service_user=_8472backup
+service_home=/var/lib/8472backup-server
+if [ "$(id -u "$service_user")" -eq 0 ] || [ "$(id -gn "$service_user")" != "$service_user" ] ||
+    [ "$(getent passwd "$service_user" | cut -d: -f6-7)" != "$service_home:/bin/bash" ]; then
+    echo "The $service_user account must be unprivileged and use group $service_user, home $service_home, and shell /bin/bash" >&2
     exit 1
 fi
-if [ ! -d "$backup_home/.ssh" ]; then
-    install -d -o backup -g backup -m 0700 "$backup_home/.ssh"
-fi
+for directory in "$service_home" "$service_home/.ssh"; do
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        mkdir -m 0700 -- "$directory" || exit 1
+        chown -h "$service_user:$service_user" -- "$directory" || exit 1
+    fi
+    if [ ! -d "$directory" ] || [ "$(stat -c '%%U:%%G %%a' -- "$directory")" != "$service_user:$service_user 700" ]; then
+        echo "$directory must be owned by $service_user:$service_user with mode 0700" >&2
+        exit 1
+    fi
+done
 if [ ! -d /srv/8472backup ]; then
-    install -d -o backup -g backup -m 0700 /srv/8472backup
+    install -d -o "$service_user" -g "$service_user" -m 0700 /srv/8472backup || exit 1
 fi
 if [ -f %{_sysconfdir}/8472backup/server.toml ] && [ ! -L %{_sysconfdir}/8472backup/server.toml ]; then
-    chgrp backup %{_sysconfdir}/8472backup/server.toml
-    chmod 0640 %{_sysconfdir}/8472backup/server.toml
+    chown "root:$service_user" %{_sysconfdir}/8472backup/server.toml || exit 1
+    chmod 0640 %{_sysconfdir}/8472backup/server.toml || exit 1
 fi
 %systemd_post 8472backupd.service
 if [ "$1" -eq 1 ] && [ -d /run/systemd/system ]; then

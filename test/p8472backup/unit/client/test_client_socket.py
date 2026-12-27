@@ -3544,12 +3544,12 @@ from pathlib import Path
 if sys.argv[1:] == ["-Q", "key"]:
     print("ssh-ed25519")
     sys.exit(0)
-assert sys.argv[1:3] == ["-l", "backup"]
+assert sys.argv[1:3] == ["-l", "_8472backup"]
 if {custom!r}:
     assert sys.argv[3:5] == ["-F", {str(ssh_config)!r}]
     assert "-i" not in sys.argv and "IdentityAgent=none" not in sys.argv
 if "-G" in sys.argv:
-    print("user backup")
+    print("user _8472backup")
     print("port 2222" if {custom!r} else "port 22")
     sys.exit(0)
 if "PreferredAuthentications=none" in sys.argv:
@@ -3591,7 +3591,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                 assert stdout.startswith(f"\nBackup set 'documents' created automatically at {set_file}\n\nAdd to the SERVER ".encode())
                 assert set_file.read_text(encoding="utf-8").splitlines() == ["[common]", f'paths = ["{source}"]']
                 assert tuple(set_file.parent.iterdir()) == (set_file,)
-            assert re.search(rb"Add to the SERVER '[^'\n]+' backup account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ", stdout)
+            assert re.search(rb"Add to the SERVER '[^'\n]+' _8472backup account's authorized_keys:\n\nrestrict,command=\"8472backup-connector ", stdout)
             assert b"\n\nHas the public key been installed? [y/N] " in stdout
             authorized_keys = tmp_path / "home" / ".ssh" / "authorized_keys"
             assert not authorized_keys.exists()

@@ -49,7 +49,7 @@ The client packages include Bash and Zsh tab completion.
 
 On first installation, the Debian server package asks where to store backups
 and creates the selected directory if needed. The default is `/srv/8472backup`.
-Both server packages prepare the service account and install and start the
+Both server packages prepare the `_8472backup` service account and start the
 systemd service. Example configuration files are included.
 
 After installation, configure your source paths and SSH access, then register
@@ -64,7 +64,7 @@ See the [Quick Start on Read the Docs](https://8472backup.readthedocs.io/en/late
 
 Run these commands on the client after installing the backup server. Replace
 `backup-server.example.net` with your server's address.
-Use OpenSSH 10.6 or later on both ends and [configure the backup SSH listener](https://8472backup.readthedocs.io/en/latest/server-config/common.html#backup-sshd).
+Use OpenSSH 10.6 or later on both ends and [configure the backup SSH listener](https://8472backup.readthedocs.io/en/latest/server-config/ssh.html#backup-sshd).
 
 ### 1. Initialize the client
 

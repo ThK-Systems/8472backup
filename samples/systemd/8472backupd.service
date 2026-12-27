@@ -7,8 +7,8 @@ After=network-online.target
 Type=exec
 # Use the same account for the daemon and the restricted SSH connector.
 # Use the account's home directory for the SSH configuration and keys.
-User=backup
-Group=backup
+User=_8472backup
+Group=_8472backup
 # Adjust the absolute path for a different installation location.
 # Install outside /home, /root and /run/user when using ProtectHome=yes.
 ExecStart=/usr/bin/8472backupd

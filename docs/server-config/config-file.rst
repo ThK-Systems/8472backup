@@ -25,7 +25,7 @@ fallbacks used when an option is omitted.
 ---------
 
 ``storage_root``
-   Directory containing the backup repositories. The ``backup`` account needs
+   Directory containing the backup repositories. The ``_8472backup`` account needs
    read, write, and search access. The package uses ``/srv/8472backup`` by default.
    Debian can save a different path selected at first installation. There is
    no built-in directory fallback. Backup operations require a configured root.
@@ -33,7 +33,7 @@ fallbacks used when an option is omitted.
 ``state_directory``
    Directory for the server's metadata recovery state. The packaged value is
    ``/var/lib/8472backup-server``. The built-in fallback is ``/var/lib/8472backup``.
-   The ``backup`` account needs write access to this directory.
+   The ``_8472backup`` account needs write access to this directory.
 
 ``target_pack_size_bytes``
    Target size of a pack file in bytes. Use a positive integer. The default
@@ -46,7 +46,7 @@ fallbacks used when an option is omitted.
    Path to the Unix socket used by the SSH connector. The packaged value is
    ``/run/8472backup/8472backup.sock``. The built-in fallback is
    ``/run/user/<uid>/8472backup.sock``, using the effective user ID. For a
-   custom path, keep its parent directory accessible and writable by ``backup``.
+   custom path, keep its parent directory accessible and writable by ``_8472backup``.
 
 [metrics]
 ---------

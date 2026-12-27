@@ -26,7 +26,7 @@ def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pin
     """Build the common OpenSSH options for a restricted connection."""
     if not _HOST_KEY_ALIAS.fullmatch(host_alias):
         raise ValueError("Invalid SSH host key alias")
-    command = ["ssh", "-l", "backup"]
+    command = ["ssh", "-l", "_8472backup"]
     if ssh_config is not None:
         command.extend(("-F", str(ssh_config)))
     command.extend(

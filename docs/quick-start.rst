@@ -21,7 +21,7 @@ creates the ``Documents`` backup set in the active configuration directory, or i
 ``$HOME/.config/8472backup`` by default on a fresh setup.
 
 The client creates or reuses the SSH key pair of the local user running
-``init``. Install the generated entry in the server's ``backup`` account when
+``init``. Install the generated entry in the server's ``_8472backup`` account when
 prompted. Initialization then registers the set on the server and saves the
 client state locally. Keep a safe copy of that state and the SSH identity as
 prompted. The state contains information needed to recover files.

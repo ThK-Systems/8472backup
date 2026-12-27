@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Use the dedicated `_8472backup` account for the daemon and restricted SSH connector on fresh installations. Both packages create the account with `/bin/bash` and its own group.
+- Document the SSH listener setup in Read the Docs and remove the packaged `sshd_config` example.
 - Make Overview a regular link in the Read the Docs sidebar and explain each entry on the chapter overview pages.
 - Show a human-readable snapshot age in `8472backup list`.
 - Add a Quality Assurance page to Read the Docs with test coverage, manual validation, and CI checks.

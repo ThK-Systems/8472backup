@@ -52,20 +52,20 @@
 
     - name: Prepare the server's SSH authorization directory
       ansible.builtin.file:
-        path: "~backup/.ssh"
+        path: "~_8472backup/.ssh"
         state: directory
-        owner: backup
-        group: backup
+        owner: _8472backup
+        group: _8472backup
         mode: "0700"
       delegate_to: "{{ item }}"
       loop: "{{ p8472backup_servers }}"
 
     - name: Authorize the hybrid client key for the restricted connector
       ansible.builtin.lineinfile:
-        path: "~backup/.ssh/authorized_keys"
+        path: "~_8472backup/.ssh/authorized_keys"
         create: true
-        owner: backup
-        group: backup
+        owner: _8472backup
+        group: _8472backup
         mode: "0600"
         regexp: '(?:^|\s)ssh-mldsa44-ed25519\s+{{ (p8472backup_client_key.content | b64decode).split()[1] | regex_escape }}(?:\s|$)'
         line: >-

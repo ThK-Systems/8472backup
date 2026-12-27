@@ -1,8 +1,8 @@
 Administration (8472backup-admin)
 =================================
 
-Run ``8472backup-admin`` on the backup server as the service account, typically
-``backup``. Use the same :doc:`server.toml <config-file>` and configuration
+Run ``8472backup-admin`` on the backup server as the ``_8472backup`` service
+account. Use the same :doc:`server.toml <config-file>` and configuration
 environment as ``8472backupd.service``.
 
 * ``-h``, ``--help`` shows the available commands. Use it after a command to
@@ -29,7 +29,7 @@ the cause on stderr and exits with status 1.
 
 .. code-block:: console
 
-   $ sudo -u backup -H 8472backup-admin test
+   $ sudo -u _8472backup -H 8472backup-admin test
 
 .. _admin-command-rebuild-index:
 
@@ -50,4 +50,4 @@ checks.
 
 .. code-block:: console
 
-   $ sudo -u backup -H 8472backup-admin rebuild-index 123e4567-e89b-12d3-a456-426614174000
+   $ sudo -u _8472backup -H 8472backup-admin rebuild-index 123e4567-e89b-12d3-a456-426614174000

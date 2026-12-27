@@ -1,3 +1,8 @@
+### [27.12.2026]
+- Release `0.3.4`
+- Clarify that the Debian and Fedora server packages set up the service account and start the systemd service.
+- Name the dedicated `_8472backup` server account in the installation section.
+
 ### [23.12.2026]
 - Release `0.3.3`
 - Highlight the two post-quantum encryption paragraphs in the same style as the restore example.

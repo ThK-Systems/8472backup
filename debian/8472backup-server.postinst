@@ -4,31 +4,29 @@ set -e
 . /usr/share/debconf/confmodule
 
 if [ "$1" = configure ]; then
-    if ! getent group backup >/dev/null; then
-        addgroup --system backup
+    service_user=_8472backup
+    service_home=/var/lib/8472backup-server
+    if ! getent group "$service_user" >/dev/null; then
+        addgroup --system "$service_user"
     fi
-    if ! getent passwd backup >/dev/null; then
-        adduser --system --ingroup backup --home /var/backups --no-create-home --shell /bin/bash backup
-    else
-        backup_shell="$(getent passwd backup | cut -d: -f7)"
-        case "${backup_shell##*/}" in
-            nologin|false)
-                printf 'The existing backup account uses %s. %s\n' "$backup_shell" \
-                    'The installer will change it to /bin/bash so SSH can run the 8472backup connector.' >&2
-                usermod --shell /bin/bash backup
-                db_fset 8472backup-server/backup-shell seen false
-                ;;
-        esac
+    if ! getent passwd "$service_user" >/dev/null; then
+        adduser --system --ingroup "$service_user" --home "$service_home" --no-create-home --shell /bin/bash "$service_user"
     fi
-
-    backup_home=$(getent passwd backup | cut -d: -f6)
-    if [ ! -d "$backup_home" ] || [ "$backup_home" = / ]; then
-        echo "The backup account needs a valid home directory" >&2
+    if [ "$(id -u "$service_user")" -eq 0 ] || [ "$(id -gn "$service_user")" != "$service_user" ] ||
+        [ "$(getent passwd "$service_user" | cut -d: -f6-7)" != "$service_home:/bin/bash" ]; then
+        echo "The $service_user account must be unprivileged and use group $service_user, home $service_home, and shell /bin/bash" >&2
         exit 1
     fi
-    if [ ! -d "$backup_home/.ssh" ]; then
-        install -d -o backup -g backup -m 0700 "$backup_home/.ssh"
-    fi
+    for directory in "$service_home" "$service_home/.ssh"; do
+        if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+            mkdir -m 0700 -- "$directory"
+            chown -h "$service_user:$service_user" -- "$directory"
+        fi
+        if [ ! -d "$directory" ] || [ "$(stat -c '%U:%G %a' -- "$directory")" != "$service_user:$service_user 700" ]; then
+            echo "$directory must be owned by $service_user:$service_user with mode 0700" >&2
+            exit 1
+        fi
+    done
     config=/etc/8472backup/server.toml
     if [ -z "${2:-}" ] && [ ! -e "$config" ] && [ ! -L "$config" ]; then
         db_get 8472backup-server/storage-root
@@ -69,20 +67,20 @@ if replacements != 1 or tomllib.loads(config)["storage"]["storage_root"] != stor
 sys.stdout.buffer.write(config.encode("utf-8"))
 PY
         if [ ! -d "$storage_root" ]; then
-            install -d -o backup -g backup -m 0700 -- "$storage_root"
+            install -d -o "$service_user" -g "$service_user" -m 0700 -- "$storage_root"
         fi
-        if ! runuser -u backup -- test -w "$storage_root" || ! runuser -u backup -- test -x "$storage_root"; then
+        if ! runuser -u "$service_user" -- sh -c 'test -r "$1" && test -w "$1" && test -x "$1"' sh "$storage_root"; then
             db_fset 8472backup-server/storage-root seen false
-            echo "The backup account needs write and search access to the storage directory" >&2
+            echo "The $service_user account needs read, write, and search access to the storage directory" >&2
             exit 1
         fi
-        chgrp backup "$temporary_config"
+        chown "root:$service_user" "$temporary_config"
         chmod 0640 "$temporary_config"
         ln -T -- "$temporary_config" "$config"
         rm -- "$temporary_config"
         trap - EXIT
     elif [ -f "$config" ] && [ ! -L "$config" ]; then
-        chgrp backup "$config"
+        chown "root:$service_user" "$config"
         chmod 0640 "$config"
     fi
 fi

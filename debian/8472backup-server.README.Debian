@@ -2,10 +2,10 @@
 ==========================
 
 The 8472backupd service starts after installation. The service and SSH
-connector share the backup account. The installer uses /bin/bash for a new
-account. If an existing backup account uses nologin or false, the installer
-shows a notice before changing its shell to /bin/bash. Keep its SSH settings
-and credentials under ~backup/.ssh.
+connector share the dedicated _8472backup account. The installer creates
+the user and group as needed, with /bin/bash as the shell and
+/var/lib/8472backup-server as the home. Keep its SSH settings and credentials
+under ~_8472backup/.ssh.
 
 On the first installation, debconf asks for the backup storage directory.
 The installer stores the answer in storage.storage_root in
@@ -15,12 +15,11 @@ preseeded 8472backup-server/storage-root value. Upgrades keep the existing
 configuration.
 
 The recovery state is kept in /var/lib/8472backup-server. Both the storage
-directory and the recovery state need to be writable by backup:backup.
+directory and the recovery state need to be writable by _8472backup.
 Start-up requires working NTS time sources.
 
 To opt into stricter filesystem protection, install the example
 10-strict.conf in /etc/systemd/system/8472backupd.service.d/ and adjust its
-writable paths to match the server configuration and the backup account's
-home.
+writable paths to match the server configuration.
 
 Documentation: https://8472backup.readthedocs.io/en/@DOC_VERSION@/

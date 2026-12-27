@@ -145,7 +145,7 @@ over the server and port entry.
 
 For scripted initialization, provision the client SSH identity and host trust
 before running ``init --unattended``. Authorize the client key in the server's
-``backup`` account with the restricted connector command. Pass the UUID from
+``_8472backup`` account with the restricted connector command. Pass the UUID from
 that command with ``--uuid``. Use ``--skip-ssh`` for interactive registration
 with the same prepared SSH settings.
 

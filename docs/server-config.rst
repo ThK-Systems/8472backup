@@ -8,8 +8,10 @@ See :doc:`installation` to install the server package.
 .. rst-class:: chapter-links
 
 :doc:`server-config/common`
-   See how systemd runs the server, which protections its unit applies, and
-   how SSH passes client requests to the daemon.
+   See how systemd runs the server and which protections its unit applies.
+:doc:`server-config/ssh`
+   Configure the backup SSH listener and authorize client keys under the
+   dedicated service account.
 :doc:`server-config/config-file`
    Set the storage paths, snapshot protection, and resource limits in
    ``server.toml``. The reference lists each setting and its default.
@@ -22,5 +24,6 @@ See :doc:`installation` to install the server package.
    :maxdepth: 1
 
    server-config/common
+   server-config/ssh
    server-config/config-file
    server-config/administration

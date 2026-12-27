@@ -69,17 +69,16 @@ installation uses the default or a preseeded Debconf value. Upgrades keep
 the existing configuration. The Fedora package sets up the default path
 automatically.
 
-Both packages prepare the ``backup`` service account. If an existing account
-uses ``nologin`` or ``false``, the installer announces the change to
-``/bin/bash`` so SSH can run the connector. Debian shows a notice during
-interactive setup. Both packages report the change in the installation output.
+Both packages create the ``_8472backup`` system user and group as needed. The
+account uses ``/var/lib/8472backup-server`` as its home and ``/bin/bash`` to run
+the restricted SSH connector.
 
 On a systemd host the packages install and start ``8472backupd.service``.
 The server needs working NTS time sources to start.
 
 Client and server need OpenSSH 10.6 or later with hybrid key exchange and
 signatures. Configure the reachable :ref:`backup-sshd` and authorize the
-hybrid client key for the ``backup`` account when registering the client.
+hybrid client key for the ``_8472backup`` account when registering the client.
 
 See :doc:`server-config` for service operation and configuration options.
 

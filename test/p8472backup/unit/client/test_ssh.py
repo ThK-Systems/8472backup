@@ -265,7 +265,7 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
 def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, capsys: pytest.CaptureFixture[str]) -> None:
     identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{pinned_state.client_id}@{getfqdn()}")
     with (
-        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]) as run,
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user _8472backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
         server, command = asyncio.run(ssh.verify_ssh_host("backup", pinned_state))
@@ -276,11 +276,11 @@ def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: Cli
     assert "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519" in command
     assert "PreferredAuthentications=publickey" in command
     assert public_key.startswith(b"ssh-mldsa44-ed25519 ")
-    assert command[:3] == ["ssh", "-l", "backup"]
+    assert command[:3] == ["ssh", "-l", "_8472backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
     assert run.await_count == 2
     prompt.assert_called_once()
-    assert capsys.readouterr().out.startswith("\nAdd to the SERVER 'backup.example.net' backup account's authorized_keys:\n\n")
+    assert capsys.readouterr().out.startswith("\nAdd to the SERVER 'backup.example.net' _8472backup account's authorized_keys:\n\n")
     assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
     assert S_IMODE(identity.stat().st_mode) == 0o600
 
@@ -306,7 +306,7 @@ def test_managed_ssh_refuses_an_existing_classical_identity(pinned_state: Client
 
 def test_ssh_aborts_when_key_installation_confirmation_ends(tmp_path: Path, pinned_state: ClientState) -> None:
     with (
-        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user backup\n", b"")]),
+        patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user _8472backup\n", b"")]),
         patch("builtins.input", side_effect=EOFError) as prompt,
         pytest.raises(ValueError, match="SSH key installation was not confirmed"),
     ):
