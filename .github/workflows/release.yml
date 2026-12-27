@@ -264,10 +264,11 @@ jobs:
           mkdir -p "$topdir/SOURCES" release-rpms
           cp "source/$stem.tar.gz" "$topdir/SOURCES/"
           tar -xOf "source/$stem.tar.gz" "$stem/packaging/8472backup.spec" > 8472backup.spec
+          tar -xOf "source/$stem.tar.gz" "$stem/packaging/rpmlint.toml" > rpmlint.toml
           tar -xOf "source/$stem.tar.gz" "$stem/packaging/fetch-rpm-sources.sh" | bash -s -- "$topdir/SOURCES"
           rpmbuild -ba --define "_topdir $topdir" --define "release_version $VERSION" \
             --define "release_tag $GITHUB_REF_NAME" 8472backup.spec
-          rpmlint "$topdir"/SRPMS/*.src.rpm "$topdir"/RPMS/*/*.rpm
+          rpmlint --config rpmlint.toml "$topdir"/SRPMS/*.src.rpm "$topdir"/RPMS/*/*.rpm
           original_backup_account=$(getent passwd backup || true)
           dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
             "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm

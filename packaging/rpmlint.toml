@@ -1,0 +1,2 @@
+# Keep server.toml private to the server service account.
+Filters = ['^8472backup-server\.noarch: E: non-readable /etc/8472backup/server\.toml 600$']
