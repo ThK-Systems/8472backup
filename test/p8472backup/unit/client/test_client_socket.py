@@ -2242,6 +2242,7 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
     first = UUID(state["backup_sets"]["first"]["id"])
     key_id = UUID(state["client"]["default_key_id"])
     photos = uuid4()
+    comment = "Latest backup"
     caplog.set_level(logging.INFO, logger="p8472backup")
     repo = facade.init_repository(client_id, {first: key_id, photos: key_id}, backup_set_names={first: "first", photos: "photos"})
 
@@ -2261,6 +2262,11 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
             assert b"## Backup set  photos" not in stdout
             assert await _run_client(version_environment, "list", "--newest", "0d") == (1, b"", b"ERROR List failed: Newest window must be one positive count followed by h, d, w, M, q or y\n")
 
+            repo.snapshot_file(first, snapshot.snapshot_id).unlink()
+            status, stdout, stderr = await _run_client(version_environment, "list", "--set", "first")
+            assert (status, stderr) == (0, b"")
+            assert f"{snapshot.snapshot_id}  {'':{len(comment)}}  {'metadata unavailable':25}  {'—':10}  unknown".encode() in stdout
+
             with RepositoryLock(repo.path):
                 assert await _run_client(version_environment, "list") == (1, b"", b"ERROR List failed: Snapshot listing failed\n")
             with patch.object(header, "MAX_LIST_BYTES", 1):
@@ -2275,7 +2281,7 @@ def test_list_displays_server_sets_and_filters_by_name(tmp_path: Path, version_e
         snapshot = facade.backup(client_id, first, iter(((Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),)), prune="", comment="First backup")
         clock.now.return_value = instant + timedelta(days=8)
         clock.bounds.return_value = (clock.now.return_value,) * 2
-        latest = facade.backup(client_id, first, iter(((Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),)), prune="")
+        latest = facade.backup(client_id, first, iter(((Object(TYPE_SNAPSHOT, b"r" * 32, 1), BytesIO(b"r")),)), prune="", comment=comment)
         assert str(snapshot.snapshot_id) in str(facade.list(client_id))
         asyncio.run(check())
 

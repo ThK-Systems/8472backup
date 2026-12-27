@@ -309,10 +309,13 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
 list
 ^^^^
 
-List published snapshots and their UUIDs.
+List published snapshots and their UUIDs. ``AGE`` shows the time since commit
+according to the server's UTC clock, using up to two units such as ``12m``,
+``7d 4h``, or ``2y 4mo``. Months and years follow the UTC calendar.
 Entries whose metadata cannot be read show ``metadata unavailable`` in the
-commit-time column and ``unknown`` in the protection column. These entries
-also appear with ``--newest`` because their commit time is unavailable.
+commit-time column, ``—`` in the age column, and ``unknown`` in the protection
+column. These entries also appear with ``--newest`` because their commit time
+is unavailable.
 
 .. code-block:: text
 
@@ -331,6 +334,17 @@ also appear with ``--newest`` because their commit time is unavailable.
 
    $ 8472backup list
    $ 8472backup list --set Documents --newest 7d
+
+Example output at 12:00 UTC on 27 December 2026.
+
+.. code-block:: text
+
+   # Repository  backup.example.net:8472backup/b3e4479f-223e-42e5-b2cc-0fc0c624f240
+
+   ## Backup set  Documents (c1748414-3c92-49b0-b928-d7370380cce2)
+   SNAPSHOT ID                           COMMITTED AT (UTC)         AGE         PROTECTED
+   2a99d589-b4d3-4f5c-b1aa-c02c907e6484  2026-12-27 11:48:00 (Sun)  12m         true
+   d178df42-a989-47a0-b190-c230ab9c5e08  2024-08-27 12:00:00 (Tue)  2y 4mo      false
 
 list-paths
 ^^^^^^^^^^

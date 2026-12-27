@@ -1,7 +1,6 @@
 """Create and retrieve snapshots for an authorized backup set."""
 
 import os
-from calendar import monthrange
 from collections.abc import Generator, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -16,7 +15,7 @@ from uuid import UUID, uuid4
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
-from p8472backup.common.retention import parse_newest, parse_prune_rule
+from p8472backup.common.retention import parse_newest, parse_prune_rule, shift_months
 from p8472backup.protocol.backup import MAX_SNAPSHOT_COMMENT_CHARS
 from p8472backup.server import trusted_time
 from p8472backup.server.admission import reserve_operation
@@ -416,21 +415,15 @@ class SnapshotService:
     @staticmethod
     def _newest_cutoff(timestamp: datetime, unit: str, count: int) -> datetime:
         """Subtract the validated window from a UTC commit timestamp."""
-        earliest = datetime.min.replace(tzinfo=UTC)
         hours_per_unit = {"h": 1, "d": 24, "w": 7 * 24}.get(unit)
         if hours_per_unit is not None:
             try:
                 return timestamp - timedelta(hours=count * hours_per_unit)
             except OverflowError:
-                return earliest
+                return datetime.min.replace(tzinfo=UTC)
 
         months = count * {"M": 1, "q": 3, "y": 12}[unit]
-        year, month = divmod(timestamp.year * 12 + timestamp.month - 1 - months, 12)
-        if year < 1:
-            return earliest
-        month += 1
-        # A shorter destination month keeps the time of day on its last day.
-        return timestamp.replace(year=year, month=month, day=min(timestamp.day, monthrange(year, month)[1]))
+        return shift_months(timestamp, -months)
 
     def check(self, repository: Repository, lock: RepositoryLock) -> dict[UUID, UUID]:
         """Verify the repository read-only and return the checked snapshot-to-set mapping."""

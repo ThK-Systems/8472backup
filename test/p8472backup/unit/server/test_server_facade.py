@@ -15,6 +15,7 @@ from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot import Snapshot
+from p8472backup.server.snapshot_listing import _format_age
 from p8472backup.server.snapshot_service import SnapshotService
 from p8472backup.server.trusted_time import TrustedTimeError
 from p8472backup.storage.file.index import LocationIndex, ObjectLocation
@@ -438,11 +439,15 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path, 
             latest = snapshots.create_snapshot(repository, _FIRST_SET, iter(((root, BytesIO(b"r")),)), lock=lock, comment=comment)
             other = snapshots.create_snapshot(repository, _SECOND_SET, iter(((root, BytesIO(b"r")),)), lock=lock)
         clock.now.return_value = started_at + timedelta(days=11)
+        clock.bounds.side_effect = None
+        clock.bounds.return_value = (clock.now.return_value,) * 2
         clock.bounds.reset_mock()
+        clock.now.reset_mock()
 
         with patch.object(SnapshotService, "_read_catalogue", side_effect=AssertionError("Listing must only read snapshot metadata")):
             listing = service.list(_CLIENT_ID)
             clock.bounds.assert_called_once_with()
+            clock.now.assert_called_once_with()
             filtered = service.list(_CLIENT_ID, backup_set_id=_SECOND_SET)
             assert service.list(_CLIENT_ID, backup_set_name="everything") == filtered
             with pytest.raises(ValueError, match="Select a backup set by ID or by name"):
@@ -452,22 +457,43 @@ def test_list_groups_published_snapshots_and_formats_protection(tmp_path: Path, 
     assert snapshots.get_snapshot(repository, _FIRST_SET, latest.snapshot_id).comment == comment
     comment_width = max(len("COMMENT"), display_width)
     padding = " " * (comment_width - display_width)
-    date_header = f"{'COMMITTED AT (UTC)':25}  PROTECTED"
+    date_header = f"{'COMMITTED AT (UTC)':25}  {'AGE':10}  PROTECTED"
     assert str(listing).splitlines() == [
         f"# Repository  {_SERVER_FQDN}:8472backup/{_CLIENT_ID}",
         "",
         f"## Backup set  documents ({_FIRST_SET})",
         f"{'SNAPSHOT ID':36}  {'COMMENT':{comment_width}}  {date_header}",
-        f"{latest.snapshot_id}  {comment}{padding}  2026-01-02 00:00:00 (Fri)  true",
-        f"{old.snapshot_id}  {'':{comment_width}}  2026-01-01 00:00:00 (Thu)  false",
+        f"{latest.snapshot_id}  {comment}{padding}  2026-01-02 00:00:00 (Fri)  {'10d':10}  true",
+        f"{old.snapshot_id}  {'':{comment_width}}  2026-01-01 00:00:00 (Thu)  {'11d':10}  false",
         "",
         f"## Backup set  everything ({_SECOND_SET})",
         f"{'SNAPSHOT ID':36}  {date_header}",
-        f"{other.snapshot_id}  2026-01-02 00:00:00 (Fri)  true",
+        f"{other.snapshot_id}  2026-01-02 00:00:00 (Fri)  {'10d':10}  true",
         "",
         f"## Backup set  {_THIRD_SET}",
         f"{'SNAPSHOT ID':36}  {date_header}",
     ]
+
+
+@pytest.mark.parametrize(
+    ("committed_at", "listed_at", "age"),
+    (
+        ("2026-12-27T12:00:01+00:00", "2026-12-27T12:00:00+00:00", "<1m"),
+        ("2026-12-27T11:59:01+00:00", "2026-12-27T12:00:00+00:00", "<1m"),
+        ("2026-12-27T11:48:00+00:00", "2026-12-27T12:00:00+00:00", "12m"),
+        ("2026-12-27T11:00:00+00:00", "2026-12-27T12:00:00+00:00", "1h"),
+        ("2026-12-27T08:35:00+00:00", "2026-12-27T12:00:00+00:00", "3h 25m"),
+        ("2026-12-20T08:00:00+00:00", "2026-12-27T12:00:00+00:00", "7d 4h"),
+        ("2026-01-31T12:00:00+00:00", "2026-02-28T11:59:00+00:00", "27d 23h"),
+        ("2026-01-31T12:00:00+00:00", "2026-02-28T12:00:00+00:00", "1mo"),
+        ("2026-01-31T12:00:00+00:00", "2026-03-03T12:00:00+00:00", "1mo 3d"),
+        ("2024-01-31T12:00:00+00:00", "2024-02-29T12:00:00+00:00", "1mo"),
+        ("2024-02-29T12:00:00+00:00", "2025-02-28T12:00:00+00:00", "1y"),
+        ("2024-08-27T12:00:00+00:00", "2026-12-27T12:00:00+00:00", "2y 4mo"),
+    ),
+)
+def test_list_formats_snapshot_age(committed_at: str, listed_at: str, age: str) -> None:
+    assert _format_age(datetime.fromisoformat(committed_at), datetime.fromisoformat(listed_at)) == age
 
 
 def test_list_rejects_an_ambiguous_backup_set_name(tmp_path: Path) -> None:

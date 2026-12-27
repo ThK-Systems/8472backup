@@ -11,6 +11,7 @@ from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
 from p8472backup.protocol.header import PruneStatus
 from p8472backup.protocol.protected_key import ProtectedKey
+from p8472backup.server import trusted_time
 from p8472backup.server.metrics import track_backup_run
 from p8472backup.server.repository import BackupSet, Repository
 from p8472backup.server.repository_service import RepositoryService
@@ -254,7 +255,7 @@ class ServerFacade:
             if backup_set_name is not None:
                 backup_set_id = repository.get_backup_set_by_name(backup_set_name).backup_set_id
             groups = SnapshotService().list_snapshot_entries(repository, lock, backup_set_id=backup_set_id, protection_duration=self._protection_duration, newest=newest, allow_unavailable_metadata=allow_unavailable_metadata)
-            return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups)
+            return SnapshotListing(f"{self._server_fqdn}:8472backup/{repository.client_id}", groups, trusted_time.server_clock.now())
 
     def snapshot_set_id(self, client_id: UUID, snapshot_id: UUID, *, backup_set_name: str | None = None) -> UUID:
         """Resolve a published snapshot's set from the repository register."""

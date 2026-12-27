@@ -1,6 +1,8 @@
-"""Parse counts and calendar units used by retention and snapshot listing."""
+"""Parse retention counts and apply snapshot calendar periods."""
 
 import re
+from calendar import monthrange
+from datetime import UTC, datetime
 
 
 RETENTION_UNITS = "hdwMqWy"
@@ -36,3 +38,12 @@ def parse_newest(window: str) -> tuple[str, int]:
     if len(counts) != 1 or counts.keys() - {"h", "d", "w", "M", "q", "y"}:
         raise ValueError(message)
     return next(iter(counts.items()))
+
+
+def shift_months(timestamp: datetime, months: int) -> datetime:
+    """Shift a UTC timestamp by calendar months, clipping short destination months."""
+    year, month = divmod(timestamp.year * 12 + timestamp.month - 1 + months, 12)
+    if year < 1:
+        return datetime.min.replace(tzinfo=UTC)
+    month += 1
+    return timestamp.replace(year=year, month=month, day=min(timestamp.day, monthrange(year, month)[1]))
