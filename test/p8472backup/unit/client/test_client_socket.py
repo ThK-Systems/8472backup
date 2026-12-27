@@ -731,12 +731,17 @@ def test_backup_retries_when_the_repository_lock_is_held(tmp_path: Path, version
     assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots} == {committed}
 
 
-def test_backup_rejects_a_long_comment_before_reading_state(init_environment: dict[str, str]) -> None:
-    assert asyncio.run(_run_client(init_environment | {"PATH": ""}, "backup", "--comment", "写" * 41)) == (
+@pytest.mark.parametrize("command", ("backup", "backup-all"))
+def test_backup_rejects_a_long_comment_before_reading_state(init_environment: dict[str, str], command: str) -> None:
+    assert asyncio.run(_run_client(init_environment | {"PATH": ""}, command, "--comment", "写" * 41)) == (
         1,
         b"",
-        b"ERROR Backup failed: Snapshot comment must be at most 40 characters\n",
+        f"ERROR {command.capitalize()} failed: Snapshot comment must be at most 40 characters\n".encode(),
     )
+
+
+def test_backup_all_requires_an_active_registration(init_environment: dict[str, str]) -> None:
+    assert asyncio.run(_run_client(init_environment | {"PATH": ""}, "backup-all")) == (1, b"", b"ERROR Backup-all failed: No active backup repositories registered\n")
 
 
 @pytest.mark.parametrize(
@@ -852,6 +857,69 @@ def test_backup_all_active_sets_for_the_selected_server(tmp_path: Path, version_
                 root = reader.decrypt_content(header, body.getvalue(), expected_id=snapshot.root_id, expected_type=TYPE_SNAPSHOT)
                 assert isinstance(root, SnapshotRootContent)
                 assert root.description["hash"] == state.backup_set_hashes[name]
+
+
+@pytest.mark.parametrize("first_failure", (None, "missing-repository", "retired-sets"))
+def test_backup_all_runs_each_active_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, first_failure: str | None) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    first = client_state._read_state(state_path)
+    other = replace(first, fqdn="other.example.net", ip="192.0.2.43", client_id=uuid4(), backup_sets={"first": uuid4()})
+    retired = replace(first, fqdn="retired.example.net", ip="192.0.2.44", client_id=uuid4(), repository_deleted=True)
+    for state in (other, retired):
+        path = state_path.with_name(f"{state.fqdn}.toml")
+        path.write_text(state.to_toml(), encoding="utf-8")
+        path.chmod(0o600)
+    if first_failure == "retired-sets":
+        state_path.write_text(replace(first, deleted_backup_sets=frozenset(first.backup_sets)).to_toml(), encoding="utf-8")
+
+    targets = {state.fqdn: (state.ip, str(state.client_id)) for state in (first, other)}
+    (tmp_path / "ssh").write_text(
+        f"""#!{sys.executable}
+import os
+import sys
+
+ip, client_id = {targets!r}[sys.argv[-2]]
+assert f"HostName={{ip}}" in sys.argv
+os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", client_id])
+""",
+        encoding="utf-8",
+    )
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    for state in (first, other):
+        if state is first and first_failure == "missing-repository":
+            continue
+        key_id = state.default_key_id
+        protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+        facade.init_repository(state.client_id, {state.backup_sets["first"]: key_id}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    (config / "source").write_text("backup data", encoding="utf-8")
+    (config / "first.toml").write_text('[common]\npaths = ["source"]\n[scripts.server."other.example.net"]\nbefore-backup = ["hook"]\n', encoding="utf-8")
+    hook = config / "hook"
+    hook.write_text("#!/bin/sh\necho other >> hook-calls\n", encoding="utf-8")
+    hook.chmod(0o700)
+
+    async def check() -> tuple[int, bytes, bytes]:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            return await _run_client(version_environment, "backup-all", "--comment", "Before upgrade", "--quiet")
+
+    code, stdout, stderr = asyncio.run(check())
+    assert stdout == b""
+    if first_failure is None:
+        assert (code, stderr) == (0, b"")
+        assert {snapshot.comment for snapshot in RepositoryService.find_by_client_id(tmp_path, first.client_id).snapshots} == {"Before upgrade"}
+    else:
+        assert code == 1
+        assert b"ERROR Push backup failed server=backup.example.net " in stderr
+        assert b"retired.example.net" not in stderr
+        assert b"INFO" not in stderr
+    (snapshot,) = RepositoryService.find_by_client_id(tmp_path, other.client_id).snapshots
+    assert snapshot.comment == "Before upgrade"
+    assert (config / "hook-calls").read_text(encoding="utf-8") == "other\n"
 
 
 def test_push_uploads_only_missing_objects_and_compacts_expired_snapshots(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

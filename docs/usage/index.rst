@@ -304,6 +304,32 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
    $ 8472backup backup --comment "Before upgrade"
    $ 8472backup backup --quiet
 
+.. _client-command-backup-all:
+
+backup-all
+^^^^^^^^^^
+
+Run a push backup on each server registered to the current user, in order by
+saved name or IP address. Each server gets its active backup sets with its
+effective configuration. Repositories marked for deletion are skipped.
+
+If a backup fails, the client reports it and still tries the other servers.
+The command exits with status 1 if any backup fails or if there are no active
+repository registrations.
+
+.. code-block:: text
+
+   8472backup backup-all [--comment TEXT] [--quiet] [--help]
+
+* ``--comment TEXT`` stores a comment of up to 40 characters in each snapshot
+  created by the run.
+* ``--quiet`` suppresses routine output across the run.
+* ``-h``, ``--help`` shows command help.
+
+.. code-block:: console
+
+   $ 8472backup backup-all --quiet
+
 .. _client-command-list:
 
 list

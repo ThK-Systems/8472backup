@@ -75,8 +75,10 @@ def main(argv: list[str] | None = None) -> None:
     remove_snapshot.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for one set or all active sets")
     backup.add_argument("name", nargs="?", help="Registered backup-set name (default: all active sets)")
-    backup.add_argument("--comment", metavar="TEXT", help=f"Add a snapshot comment of up to {MAX_SNAPSHOT_COMMENT_CHARS} characters")
-    backup.add_argument("--quiet", action="store_true", help=quiet_help)
+    backup_all = commands.add_parser("backup-all", help="Back up all active sets on all registered servers")
+    for backup_command in (backup, backup_all):
+        backup_command.add_argument("--comment", metavar="TEXT", help=f"Add a snapshot comment of up to {MAX_SNAPSHOT_COMMENT_CHARS} characters")
+        backup_command.add_argument("--quiet", action="store_true", help=quiet_help)
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
     list_command.add_argument("--newest", metavar="WINDOW", help="Snapshot window from the newest snapshot in each set, e.g. 7d. Units are h, d, w, M, q and y.")
@@ -182,6 +184,8 @@ def main(argv: list[str] | None = None) -> None:
                     operations.remove_snapshot(args.snapshot, server=args.server)
                 case "backup":
                     asyncio.run(BackupOperations.push(args.name, server=args.server, comment=args.comment))
+                case "backup-all":
+                    asyncio.run(BackupOperations.push_all(comment=args.comment))
                 case "list":
                     BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
                 case "list-paths":

@@ -27,7 +27,7 @@ from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
-from p8472backup.client.state import ClientState, locked_client_state
+from p8472backup.client.state import ClientState, locked_client_state, registered_servers
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_newest
@@ -93,6 +93,12 @@ def _entry_metadata(path: Path, info: os.stat_result, entry_type: str, *, fd: in
         metadata["hardlink"] = f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"
         metadata["nlink"] = info.st_nlink
     return metadata
+
+
+def _validate_snapshot_comment(comment: str | None) -> None:
+    """Reject overly long snapshot comments before opening client state."""
+    if comment is not None and len(comment) > MAX_SNAPSHOT_COMMENT_CHARS:
+        raise ValueError(f"Snapshot comment must be at most {MAX_SNAPSHOT_COMMENT_CHARS} characters")
 
 
 def _backup_start(backup_set_id: UUID, prune: str, auto_cleanup: bool, *, comment: str | None = None) -> bytes:
@@ -301,8 +307,7 @@ class BackupOperations:
     @staticmethod
     async def push(name: str | None = None, *, server: str | None, comment: str | None = None) -> UUID | None:
         """Back up one push set or run all active sets sequentially."""
-        if comment is not None and len(comment) > MAX_SNAPSHOT_COMMENT_CHARS:
-            raise ValueError(f"Snapshot comment must be at most {MAX_SNAPSHOT_COMMENT_CHARS} characters")
+        _validate_snapshot_comment(comment)
         with locked_client_state(server) as (_, state, _):
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
@@ -310,6 +315,30 @@ class BackupOperations:
             return await BackupOperations._backup_set(name, state, server=server, comment=comment)
         await BackupOperations._backup_sets(state, server=server, comment=comment)
         return None
+
+    @staticmethod
+    async def push_all(*, comment: str | None = None) -> None:
+        """Run the usual backup for each active registered server in order."""
+        _validate_snapshot_comment(comment)
+        servers = registered_servers(active_only=True)
+        if not servers:
+            raise ValueError("No active backup repositories registered")
+
+        failed = False
+        for server in servers:
+            Log.info("Backing up to %s.", server)
+            try:
+                await BackupOperations.push(server=server, comment=comment)
+            except SystemExit as error:
+                if error.code != 1:
+                    raise
+                # The per-set backup loop already reported its failures.
+                failed = True
+            except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError) as error:
+                Log.error("Push backup failed server=%s reason=%s", server, str(error) or type(error).__name__)
+                failed = True
+        if failed:
+            raise SystemExit(1)
 
     @staticmethod
     async def _backup_sets(state: ClientState, *, server: str | None, comment: str | None) -> None:

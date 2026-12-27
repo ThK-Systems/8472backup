@@ -18,6 +18,7 @@ subcommands=(
     'remove-repo:Remove the repository'
     'remove-snapshot:Remove one expired snapshot'
     'backup:Run a push backup'
+    'backup-all:Back up all active sets on all registered servers'
     'list:List published snapshots'
     'list-paths:List archived paths'
     'snapshot-diff:Compare two snapshots'
@@ -43,12 +44,12 @@ case "$state" in
     arguments)
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
         case "$words[1]" in
-            init|server-list|keygen-recovery|import-state) ;;
+            init|server-list|keygen-recovery|import-state|backup-all) ;;
             show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
             *) completion_options+=('--server=[Select a registered server]:server:') ;;
         esac
         case "$words[1]" in
-            backup|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
+            backup|backup-all|check|cleanup|compact) completion_options+=('--quiet[Only report errors]') ;;
         esac
         case "$words[1]" in
             keygen-recovery)
@@ -121,7 +122,10 @@ case "$state" in
                     '(--repository-only)--verify-data[Verify all referenced file chunks]'
                 )
                 ;;
-            backup) completion_options+=('--comment=[Add a snapshot comment]:comment:_nothing' '1:backup set:_nothing') ;;
+            backup|backup-all)
+                completion_options+=('--comment=[Add a snapshot comment]:comment:_nothing')
+                [[ $words[1] == backup ]] && completion_options+=('1:backup set:_nothing')
+                ;;
             show-set-config|remove-set) completion_options+=('1:backup set:_nothing') ;;
             remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;

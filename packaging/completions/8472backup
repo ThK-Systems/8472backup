@@ -9,7 +9,7 @@ _8472backup()
         mapfile -t COMPREPLY < <(compgen -W '
             server-list server-version show-set-config init add-set list-state repo-info
             keygen-recovery export-state import-state
-            remove-set remove-repo remove-snapshot backup list list-paths
+            remove-set remove-repo remove-snapshot backup backup-all list list-paths
             snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
         return
@@ -36,6 +36,9 @@ _8472backup()
         backup)
             options+=' --server --comment'
             ;;
+        backup-all)
+            options+=' --comment'
+            ;;
         repo-info|list-paths|cleanup)
             options+=' --server --set'
             ;;
@@ -61,7 +64,7 @@ _8472backup()
         *) return ;;
     esac
     case "$command" in
-        backup|check|prune|cleanup|compact) options+=' --quiet' ;;
+        backup|backup-all|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
     local value_options='--server --sets --path --hash --passphrase --argon2id --uuid --key-domain --comment --set --newest --snapshot --strip-components --private-key --recipient --fingerprint -o'

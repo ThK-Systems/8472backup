@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add `8472backup backup-all` to back up all active sets on the client's registered servers.
 - Store client registrations per local user, resolve `client.toml` independently of backup sets, and ship the shared configuration directory with the client packages.
 - Limit non-root clients to backup sets they own and install `server.toml` with mode `0600` for the service account.
 - Use the dedicated `_8472backup` account for the daemon and restricted SSH connector on fresh installations. Both packages create the account with `/bin/bash` and its own group.
