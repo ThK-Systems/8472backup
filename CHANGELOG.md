@@ -1,6 +1,6 @@
 ### [Unreleased]
 
-### [1.0.0-beta.5]
+### [1.0.0-beta.7]
 
 - Add `8472backup backup-all` to back up all active sets on the client's registered servers.
 - Store client registrations per local user, resolve `client.toml` independently of backup sets, and ship the shared configuration directory with the client packages.
