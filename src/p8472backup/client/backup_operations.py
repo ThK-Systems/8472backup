@@ -22,7 +22,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_config_dir, load_backup_set, read_client_config
+from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_client_config, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
 from p8472backup.client.source_selection import iter_backup_entries
@@ -339,10 +339,10 @@ class BackupOperations:
         set_file = backup_set_files(directory).get(name)
         if set_file is None:
             raise ValueError(f"No configuration for backup set: {name}")
-        command = ClientConnection.ssh_command_for_state(state, directory=directory, server=server)
-        client_config = read_client_config(directory / "client.toml")
+        client_config_path = find_client_config()
+        command = ClientConnection.ssh_command_for_state(state, client_config_path=client_config_path, server=server)
+        client_config = read_client_config(client_config_path, base_directory=directory)
         settings = load_backup_set(set_file, server=state.fqdn, server_ip=state.ip, client_config=client_config)
-        window = backup_batch_window(directory, client_config=client_config)
         retry_seconds = backup_retry_seconds(client_config)
         scripts = cast("dict[str, list[str]]", settings.get("scripts", {}))
         snapshot_id = None
@@ -365,7 +365,7 @@ class BackupOperations:
                 id_hash=state.backup_set_hashes[name],
                 command=command,
                 settings=settings,
-                batch_window=window,
+                client_config=client_config,
                 comment=comment,
             )
             return snapshot_id
@@ -403,14 +403,15 @@ class BackupOperations:
         server: str | None = None,
         command: list[str],
         settings: dict[str, object] | None = None,
-        batch_window: int | None = None,
+        client_config: dict[str, dict[str, object]] | None = None,
         comment: str | None = None,
     ) -> tuple[UUID, PruneStatus]:
         """Upload requested bodies and return the committed UUID and prune status."""
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
         from p8472backup.client.encryption import WriteSession, derive_id_key
 
-        client_config = read_client_config(set_file.with_name("client.toml"))
+        if client_config is None:
+            client_config = read_client_config(find_client_config(), base_directory=set_file.parent)
         retry_seconds = backup_retry_seconds(client_config)
         if settings is None:
             settings = load_backup_set(set_file, server=server, client_config=client_config)
@@ -433,10 +434,8 @@ class BackupOperations:
                 obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
             return obj.to_header(), body
 
-        if batch_window is None:
-            batch_window = backup_batch_window(set_file.parent, client_config=client_config)
-        window = min(batch_window, _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
-        headroom = client_rss_headroom(set_file.parent, client_config=client_config)
+        window = min(backup_batch_window(client_config), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
+        headroom = client_rss_headroom(client_config)
         # Leave room for the chunker buffer and for compression and encryption copies.
         buffer_budget = max(1, min(MAX_UPLOAD_BATCH_BYTES, (headroom - MAX_CHUNK_SIZE) // 3))
         batch_budget = buffer_budget // window
@@ -518,7 +517,7 @@ class BackupOperations:
         if not id_key:
             raise ValueError("An object ID key is required")
         start = _backup_start(backup_set_id, prune, auto_cleanup)
-        window = min(backup_batch_window(set_file.parent), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
+        window = min(backup_batch_window(read_client_config(find_client_config())), _ANNOUNCEMENT_BUFFER_BYTES // MAX_ANNOUNCEMENT_BYTES)
         slots = asyncio.BoundedSemaphore(window)
         pending: asyncio.Queue[tuple[FrameHeader, bytes] | None] = asyncio.Queue()
         async with ClientConnection.open(command) as connection:

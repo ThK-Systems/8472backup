@@ -3,7 +3,8 @@ set -e
 
 if [ "$1" = purge ]; then
     rm -f /etc/8472backup/server.toml
-    if [ -d /etc/8472backup ] && [ ! -L /etc/8472backup ]; then
+    if [ -d /etc/8472backup ] && [ ! -L /etc/8472backup ] &&
+        ! dpkg-query -L 8472backup-client 2>/dev/null | grep -Fxq /etc/8472backup; then
         rmdir --ignore-fail-on-non-empty /etc/8472backup
     fi
 fi

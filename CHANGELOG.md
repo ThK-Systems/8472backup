@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Store client registrations per local user, resolve `client.toml` independently of backup sets, and ship the shared configuration directory with the client packages.
+- Limit non-root clients to backup sets they own and install `server.toml` with mode `0600` for the service account.
 - Use the dedicated `_8472backup` account for the daemon and restricted SSH connector on fresh installations. Both packages create the account with `/bin/bash` and its own group.
 - Document the SSH listener setup in Read the Docs and remove the packaged `sshd_config` example.
 - Make Overview a regular link in the Read the Docs sidebar and explain each entry on the chapter overview pages.

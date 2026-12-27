@@ -1,4 +1,5 @@
 ### [27.12.2026]
+- Add Multi-User to the hero feature line before the license.
 - Release `0.3.4`
 - Clarify that the Debian and Fedora server packages set up the service account and start the systemd service.
 - Name the dedicated `_8472backup` server account in the installation section.

@@ -9,7 +9,7 @@ from pathlib import Path
 from secrets import randbits
 from typing import Self
 
-from p8472backup.client.config import find_config_dir, ssh_config_for_server
+from p8472backup.client.config import find_client_config, ssh_config_for_server
 from p8472backup.client.ssh import registered_ssh_command
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import BackupCleanupRequiredError, ServerBusyError
@@ -33,11 +33,11 @@ class ClientConnection:
         self._write_lock = asyncio.Lock()
 
     @staticmethod
-    def ssh_command_for_state(state: ClientState, *, directory: Path | None = None, server: str | None = None) -> list[str]:
+    def ssh_command_for_state(state: ClientState, *, client_config_path: Path | None = None, server: str | None = None) -> list[str]:
         """Build the SSH command using the selected server's configuration."""
-        if directory is None:
-            directory = find_config_dir()
-        ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
+        if client_config_path is None:
+            client_config_path = find_client_config()
+        ssh_config = ssh_config_for_server(client_config_path, state.fqdn, state.ip)
         return registered_ssh_command(state, server=server, ssh_config=ssh_config)
 
     @staticmethod

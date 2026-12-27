@@ -20,6 +20,16 @@ def collection_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Module
     return module
 
 
+@pytest.mark.parametrize(("uid", "path"), (("0", "/var/lib/8472backup/state"), ("1000", "~/.local/state/8472backup")))
+def test_read_state_selects_the_remote_account_directory(collection_client: ModuleType, monkeypatch: pytest.MonkeyPatch, uid: str, path: str) -> None:
+    remote = Mock(side_effect=[{"stdout": f"{uid}\n"}, {"stat": {"exists": True, "isdir": True}}, {"files": []}])
+    monkeypatch.setattr(collection_client, "remote", remote)
+
+    assert collection_client.read_state(Mock(), {}) == {}
+    assert remote.call_args_list[1].kwargs["path"] == path
+    assert remote.call_args_list[2].kwargs["paths"] == [path]
+
+
 def test_vault_keeps_state_from_each_server_and_is_idempotent(collection_client: ModuleType, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     vault = collection_client.VaultLib([("backup", collection_client.VaultSecret(b"test-vault-password"))])
     action = SimpleNamespace(_loader=SimpleNamespace(_vault=vault))

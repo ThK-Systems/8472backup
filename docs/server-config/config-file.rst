@@ -3,8 +3,9 @@ Config-File
 
 ``server.toml`` configures the backup server's storage, Unix socket, snapshot
 protection, resource limits, maintenance schedule, trusted clock, and metrics
-listener. The Debian and Fedora packages install it as
-``/etc/8472backup/server.toml``.
+listener. The Debian and Fedora packages install ``/etc/8472backup/server.toml``
+with owner and group ``_8472backup:_8472backup`` and mode ``0600``. The daemon
+and the SSH connector both read it as ``_8472backup``.
 See the `server-config.toml example on GitHub
 <https://github.com/ThK-Systems/8472backup/blob/master/samples/server-config/server-config.toml>`_.
 

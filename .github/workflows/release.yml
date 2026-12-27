@@ -165,6 +165,7 @@ jobs:
           apt-get install -y --no-install-recommends systemd
           apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
           test "$(8472backup --version)" = "$PYTHON_VERSION"
+          test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test -r /usr/share/bash-completion/completions/8472backup
           test -r /usr/share/zsh/vendor-completions/_8472backup
           bash -n /usr/share/bash-completion/completions/8472backup
@@ -178,7 +179,7 @@ jobs:
           test "$(printf '%s\n' "$service_account" | cut -d: -f6-7)" = /var/lib/8472backup-server:/bin/bash
           test "$(id -gn _8472backup)" = _8472backup
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
-          test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = 'root:_8472backup 640'
+          test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = '_8472backup:_8472backup 600'
           for directory in /srv/8472backup /var/lib/8472backup-server /var/lib/8472backup-server/.ssh; do
             test "$(stat -c '%U:%G %a' "$directory")" = '_8472backup:_8472backup 700'
           done
@@ -202,6 +203,7 @@ jobs:
             zgrep -Fq "$docs_url" "$page"
           done
           apt-get purge -y 8472backup-server
+          test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test -d /srv/8472backup
           denied_storage=/srv/8472backup-no-read
           denied_log=$(mktemp)
@@ -268,13 +270,15 @@ jobs:
           rpmlint "$topdir"/SRPMS/*.src.rpm "$topdir"/RPMS/*/*.rpm
           original_backup_account=$(getent passwd backup || true)
           dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
-            "$topdir"/RPMS/noarch/8472backup-server-*.rpm \
             "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm
+          test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
+          dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
+            "$topdir"/RPMS/noarch/8472backup-server-*.rpm
           test "$(getent passwd backup || true)" = "$original_backup_account"
           test "$(getent passwd _8472backup | cut -d: -f6-7)" = /var/lib/8472backup-server:/bin/bash
           test "$(id -gn _8472backup)" = _8472backup
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
-          test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = 'root:_8472backup 640'
+          test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = '_8472backup:_8472backup 600'
           for directory in /srv/8472backup /var/lib/8472backup-server /var/lib/8472backup-server/.ssh; do
             test "$(stat -c '%U:%G %a' "$directory")" = '_8472backup:_8472backup 700'
           done

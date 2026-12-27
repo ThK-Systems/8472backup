@@ -618,4 +618,6 @@ original state filename to recover the existing registration.
 .. code-block:: console
 
    $ 8472backup import-state --private-key /mnt/offline/recovery.key \
-       backup.example.net.state /var/lib/8472backup/state/backup.example.net.toml
+       backup.example.net.state ~/.local/state/8472backup/backup.example.net.toml
+
+For backups run as ``root``, use ``/var/lib/8472backup/state/`` as the destination directory.

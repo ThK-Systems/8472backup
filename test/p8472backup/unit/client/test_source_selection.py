@@ -120,7 +120,8 @@ def test_exclude_if_present_skips_the_directory_before_scanning(tmp_path: Path) 
     assert [call.args[0] for call in opened.call_args_list] == [source]
 
 
-def test_one_file_system_keeps_explicit_mount_sources_separate(tmp_path: Path) -> None:
+def test_one_file_system_keeps_explicit_mount_sources_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     source = tmp_path / "source"
     mounted = source / "bound path"
     mounted.mkdir(parents=True)

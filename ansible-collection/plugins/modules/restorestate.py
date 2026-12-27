@@ -16,7 +16,7 @@ DOCUMENTATION = r"""
 module: restorestate
 short_description: Restore 8472backup client state from Ansible Vault
 description:
-  - Restore the TOML files in the Vault variable C(p8472backup_state) under C(/var/lib/8472backup/state).
+  - Restore the TOML files in the Vault variable C(p8472backup_state) into the effective user's state directory.
   - Before applying changes, optionally copy the existing state files into a dated backup directory on the client.
 author:
   - ThK-Systems
@@ -63,7 +63,7 @@ def _write_file(path: Path, contents: bytes) -> None:
         os.fsync(stream.fileno())
 
 
-def restore_state(directory: Path, files: dict[str, str], *, backup: bool) -> tuple[bool, Path | None]:
+def restore_state(directory: Path, files: dict[str, str], *, backup: bool, private_parent: bool = True) -> tuple[bool, Path | None]:
     """Restore the named files under the same directory lock as the client."""
     if not files:
         raise ValueError("No client state files to restore")
@@ -72,8 +72,13 @@ def restore_state(directory: Path, files: dict[str, str], *, backup: bool) -> tu
             raise ValueError(f"Invalid state filename: {name!r}")
     incoming = {name: text.encode("utf-8") for name, text in files.items()}
 
-    directory.parent.mkdir(mode=0o700, exist_ok=True)
-    _check_path(directory.parent, directory.parent.lstat(), stat.S_IFDIR, 0o700)
+    parent = directory.parent
+    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = parent.lstat()
+    if private_parent:
+        _check_path(parent, info, stat.S_IFDIR, 0o700)
+    elif not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError(f"State directory parent must be owned and writable only by the client user: {parent}")
     directory.mkdir(mode=0o700, exist_ok=True)
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -137,8 +142,10 @@ def restore_state(directory: Path, files: dict[str, str], *, backup: bool) -> tu
 def main() -> None:
     """Run the remote part of the restorestate action."""
     module = AnsibleModule(argument_spec={"state": {"type": "dict", "required": True, "no_log": True}, "backup": {"type": "bool", "default": True}})
+    system_backup = os.geteuid() == 0
+    directory = Path("/var/lib/8472backup/state") if system_backup else Path.home() / ".local/state/8472backup"
     try:
-        changed, backup_directory = restore_state(Path("/var/lib/8472backup/state"), module.params["state"], backup=module.params["backup"])
+        changed, backup_directory = restore_state(directory, module.params["state"], backup=module.params["backup"], private_parent=system_backup)
     except (OSError, ValueError) as error:
         module.fail_json(msg=str(error), restore_error=True)
     if backup_directory is not None:

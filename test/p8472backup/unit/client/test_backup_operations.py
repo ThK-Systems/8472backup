@@ -33,7 +33,8 @@ from p8472backup.server.trusted_time import TrustedTime
 
 
 @pytest.mark.parametrize("failure", ("", "client-before", "transfer", "set-after"))
-def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, failure: str, capfd: pytest.CaptureFixture[str]) -> None:
+def test_push_runs_local_scripts_and_preserves_backup_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, capfd: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     trace = tmp_path / "trace"
     for scope in ("client", "set"):
         for phase in ("before", "after", "error"):

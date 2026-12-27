@@ -41,10 +41,75 @@ def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest
     assert config.find_config_dir() is None
 
 
-def test_find_config_dir_accepts_client_config_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_client_config_can_be_found_without_any_backup_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
-    (tmp_path / "client.toml").write_text("[ssh]\n", encoding="utf-8")
-    assert config.find_config_dir() == tmp_path
+    monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", tmp_path / "missing")
+    client_config = tmp_path / "client.toml"
+    client_config.write_text("[ssh]\n", encoding="utf-8")
+    assert config.find_config_dir() is None
+    assert config.find_client_config() == client_config
+
+
+def test_personal_client_config_replaces_system_config_for_a_personal_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    personal = tmp_path / ".config" / "8472backup"
+    system = tmp_path / "etc" / "8472backup"
+    monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", system)
+    personal.mkdir(parents=True)
+    system.mkdir(parents=True)
+    backup_set = personal / "documents.toml"
+    backup_set.write_text(_SET_CONFIG + '[scripts]\nbefore-backup = ["personal-hook"]\n', encoding="utf-8")
+    system_config = system / "client.toml"
+    system_config.write_text('[compression]\nalgorithm = "lz4"\n[exclusions]\nexclusions_files = ["rules"]\n[scripts.server."backup.example.net"]\nbefore-backup = ["system-hook"]\n', encoding="utf-8")
+
+    assert config.find_config_dir() == personal
+    assert config.find_client_config() == system_config
+    settings = load_backup_set(backup_set, server="backup.example.net")
+    assert settings["compression"] == {"algorithm": "lz4"}
+    assert settings["exclusions"] == {"exclusions_files": [str(system / "rules")]}
+    assert settings["scripts"] == {"before-backup": [str(system / "system-hook"), "personal-hook"]}
+
+    personal_config = personal / "client.toml"
+    personal_config.touch()
+    assert config.find_client_config() == personal_config
+    settings = load_backup_set(backup_set, server="backup.example.net")
+    assert settings["compression"] == {"algorithm": "zstd"}
+    assert "exclusions" not in settings
+    assert settings["scripts"] == {"before-backup": ["personal-hook"]}
+
+    override = tmp_path / "override"
+    override.mkdir()
+    (override / "client.toml").touch()
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(override))
+    assert config.find_client_config() == override / "client.toml"
+    assert config.find_config_dir() == personal
+
+
+def test_saving_a_different_ssh_choice_preserves_settings_from_system_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    personal = tmp_path / ".config" / "8472backup"
+    system = tmp_path / "etc" / "8472backup"
+    monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", system)
+    system.mkdir(parents=True)
+    system_config = system / "client.toml"
+    content = '[ssh]\nconfig = "ssh.conf"\n[exclusions]\nexclusions_files = ["rules"]\n'
+    system_config.write_text(content, encoding="utf-8")
+    (system / "ssh.conf").touch()
+    assert ssh_config_for_server(config.find_client_config(), "backup.example.net", "192.0.2.42") == system / "ssh.conf"
+
+    save_server_ssh_config(personal, "backup.example.net", "192.0.2.42", system / "ssh.conf")
+    assert not (personal / "client.toml").exists()
+
+    save_server_ssh_config(personal, "backup.example.net", "192.0.2.42", None)
+    personal_config = personal / "client.toml"
+    assert config.find_client_config() == personal_config
+    assert ssh_config_for_server(personal_config, "backup.example.net", "192.0.2.42") is None
+    assert ssh_config_for_server(personal_config, "other.example.net", "192.0.2.43") == system / "ssh.conf"
+    assert read_client_config(personal_config)["exclusions"] == {"exclusions_files": [str(system / "rules")]}
+    assert system_config.read_text(encoding="utf-8") == content
 
 
 @pytest.mark.parametrize("old_override", (False, True))
@@ -78,11 +143,58 @@ def test_client_ignores_server_toml(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert select_backup_sets(tmp_path) == ("files",)
 
 
+def test_non_root_ignores_foreign_sets_and_can_read_shared_client_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    system = tmp_path / "etc" / "8472backup"
+    personal = tmp_path / ".config" / "8472backup"
+    monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", system)
+    system.mkdir(parents=True)
+    personal.mkdir(parents=True)
+    foreign = system / "root-set.toml"
+    foreign.write_text(_SET_CONFIG, encoding="utf-8")
+    foreign.chmod(0o644)
+    link = personal / "linked-set.toml"
+    link.symlink_to(foreign)
+    shared = system / "client.toml"
+    shared.write_text('[compression]\nalgorithm = "lz4"\n', encoding="utf-8")
+    uid = foreign.stat().st_uid + 1
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+
+    assert config.backup_set_files(system) == {}
+    assert config.backup_set_files(personal) == {}
+    assert config.find_config_dir() is None
+    assert config.find_client_config() == shared
+    assert read_client_config(shared)["compression"] == {"algorithm": "lz4"}
+    for path in (foreign, link):
+        with pytest.raises(PermissionError, match="Backup set configuration must be owned by the current user"):
+            load_backup_set(path)
+
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    assert config.backup_set_files(system) == {"root-set": foreign}
+    assert load_backup_set(foreign)["common"] == {"paths": ["/source"]}
+
+
+def test_init_path_rejects_a_foreign_set_before_registration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
+    monkeypatch.delenv("P8472BACKUP_CLIENT_ID", raising=False)
+    source = tmp_path / "source"
+    source.mkdir()
+    foreign, contents = RepositoryOperations._quick_start_set(tmp_path, str(source))
+    foreign.write_text(contents, encoding="utf-8")
+    uid = foreign.stat().st_uid + 1
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+
+    with pytest.raises(PermissionError, match="Backup set configuration must be owned by the current user"):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=True, unattended=True, path=str(source))
+
+
 _SET_CONFIG = '[common]\npaths = ["/source"]\n'
 
 
 @pytest.fixture
-def config_dir(tmp_path: Path) -> Path:
+def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     (tmp_path / "firstset.toml").write_text(_SET_CONFIG, encoding="utf-8")
     return tmp_path
 
@@ -100,7 +212,7 @@ def test_select_backup_sets_includes_symlinks_and_ignores_client_config(config_d
 def test_show_set_config_merges_client_defaults_for_unregistered_servers(config_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], server: str | None) -> None:
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_dir))
     state_directory = config_dir / "missing-state"
-    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: state_directory)
     (config_dir / "client.toml").write_text('[common]\none_file_system = true\n[scripts]\nbefore-backup = ["client-before"]\n')
     (config_dir / "firstset.toml").write_text(_SET_CONFIG + '[retention]\ndays = 7\n[retention.server."backup.example.net"]\nmonths = 3\n[scripts]\nbefore-backup = ["set-before"]\n')
     arguments = ["show-set-config", "firstset"]
@@ -126,7 +238,7 @@ def test_show_set_config_matches_fqdn_and_ip_for_a_pending_set(config_dir: Path,
     root.mkdir(mode=0o700)
     directory = root / "state"
     directory.mkdir(mode=0o700)
-    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", directory)
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: directory)
     domain = uuid4()
     state = ClientState(
         "backup.example.net",
@@ -273,33 +385,33 @@ def test_client_ssh_config_preserves_default_and_resolves_server_overrides(confi
     save_server_ssh_config(config_dir, None, "192.0.2.43", None)
 
     assert config.is_symlink()
-    assert backup_batch_window(config_dir) == 4
-    assert ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42") == custom
-    assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.42") == default
-    assert ssh_config_for_server(config_dir, "other.example.net", "192.0.2.43") is None
+    assert backup_batch_window(read_client_config(config_dir / "client.toml")) == 4
+    assert ssh_config_for_server(config_dir / "client.toml", "backup.example.net", "192.0.2.42") == custom
+    assert ssh_config_for_server(config_dir / "client.toml", "other.example.net", "192.0.2.42") == default
+    assert ssh_config_for_server(config_dir / "client.toml", "other.example.net", "192.0.2.43") is None
     custom.unlink()
     with pytest.raises(ValueError, match="SSH config file does not exist"):
-        ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42")
+        ssh_config_for_server(config_dir / "client.toml", "backup.example.net", "192.0.2.42")
 
 
 def test_client_ssh_rejects_plural_server_table(config_dir: Path) -> None:
     (config_dir / "client.toml").write_text('[ssh.servers."backup.example.net"]\nconfig = "custom ssh"\n', encoding="utf-8")
 
     with pytest.raises(ValueError, match=r"Use ssh\.server for server overrides"):
-        ssh_config_for_server(config_dir, "backup.example.net", "192.0.2.42")
+        ssh_config_for_server(config_dir / "client.toml", "backup.example.net", "192.0.2.42")
 
 
 def test_backup_batch_window_defaults_to_two(config_dir: Path) -> None:
-    assert backup_batch_window(config_dir) == 2
+    assert backup_batch_window(read_client_config(config_dir / "client.toml")) == 2
     (config_dir / "client.toml").write_text("[ssh]\n", encoding="utf-8")
-    assert backup_batch_window(config_dir) == 2
+    assert backup_batch_window(read_client_config(config_dir / "client.toml")) == 2
 
 
 @pytest.mark.parametrize("value", ("0", "-1", "true", '"2"'))
 def test_backup_batch_window_rejects_non_positive_integers(config_dir: Path, value: str) -> None:
     (config_dir / "client.toml").write_text(f"[backup]\nmax_in_flight_batches = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match="backup.max_in_flight_batches must be a positive integer"):
-        backup_batch_window(config_dir)
+        backup_batch_window(read_client_config(config_dir / "client.toml"))
 
 
 def test_backup_retry_timeout_is_optional_and_independent_of_batch_size(config_dir: Path) -> None:
@@ -307,7 +419,7 @@ def test_backup_retry_timeout_is_optional_and_independent_of_batch_size(config_d
     assert backup_retry_seconds(read_client_config(client_config)) == 60
     client_config.write_text('[backup]\nretry_timeout = "2m"\n', encoding="utf-8")
     assert backup_retry_seconds(read_client_config(client_config)) == 120
-    assert backup_batch_window(config_dir) == 2
+    assert backup_batch_window(read_client_config(config_dir / "client.toml")) == 2
 
 
 @pytest.mark.parametrize("value", ('"0m"', '"-1m"', '"1x"', "60"))
@@ -321,16 +433,16 @@ def test_backup_retry_timeout_rejects_invalid_durations(config_dir: Path, value:
 def test_client_rss_target_is_local_and_defaults_to_128_mib(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "10000 8192")
     monkeypatch.setattr(os, "sysconf", lambda name: 4096)
-    assert client_rss_headroom(config_dir) == 96 * 1024**2
+    assert client_rss_headroom(read_client_config(config_dir / "client.toml")) == 96 * 1024**2
 
     client_file = config_dir / "client.toml"
     client_file.write_text("[common]\nmax_rss = 64\none_file_system = true\n", encoding="utf-8")
-    assert client_rss_headroom(config_dir) == 32 * 1024**2
+    assert client_rss_headroom(read_client_config(config_dir / "client.toml")) == 32 * 1024**2
     set_file = config_dir / "firstset.toml"
     assert load_backup_set(set_file)["common"] == {"paths": ["/source"], "one_file_system": True}
 
     client_file.write_text("[common]\nmax_rss = 16\n", encoding="utf-8")
-    assert client_rss_headroom(config_dir) == 0
+    assert client_rss_headroom(read_client_config(config_dir / "client.toml")) == 0
     set_file.write_text(_SET_CONFIG + "max_rss = 64\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"common\.max_rss belongs in client\.toml"):
         load_backup_set(set_file)
@@ -340,7 +452,7 @@ def test_client_rss_target_is_local_and_defaults_to_128_mib(config_dir: Path, mo
 def test_client_rss_target_rejects_non_positive_integers(config_dir: Path, value: str) -> None:
     (config_dir / "client.toml").write_text(f"[common]\nmax_rss = {value}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"common\.max_rss must be a positive integer in MiB"):
-        client_rss_headroom(config_dir)
+        client_rss_headroom(read_client_config(config_dir / "client.toml"))
 
 
 @pytest.mark.parametrize(
@@ -371,7 +483,7 @@ def test_backup_set_requires_at_least_one_valid_source(config_dir: Path, content
 
 def test_client_disables_read_ahead_if_rss_is_unavailable(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "unavailable")
-    assert client_rss_headroom(config_dir) == 0
+    assert client_rss_headroom(read_client_config(config_dir / "client.toml")) == 0
 
 
 @pytest.mark.parametrize("confirmation", ("Y", "y"))

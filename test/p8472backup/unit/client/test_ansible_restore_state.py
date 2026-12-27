@@ -56,6 +56,14 @@ def test_restore_state_creates_a_fresh_state_and_can_skip_backup(restore_module:
     assert not list(directory.glob("backup-*"))
 
 
+def test_restore_user_state_accepts_a_searchable_state_home(restore_module: ModuleType, tmp_path: Path) -> None:
+    directory = tmp_path / ".local/state/8472backup"
+    directory.parent.mkdir(mode=0o755, parents=True)
+    assert restore_module.restore_state(directory, {"primary.toml": "# first\n"}, backup=True, private_parent=False) == (True, None)
+    assert directory.stat().st_mode & 0o777 == 0o700
+    assert (directory / "primary.toml").stat().st_mode & 0o777 == 0o600
+
+
 def test_restore_state_rejects_an_unsafe_filename_before_creating_state(restore_module: ModuleType, tmp_path: Path) -> None:
     directory = tmp_path / "8472backup/state"
     with pytest.raises(ValueError, match="Invalid state filename"):

@@ -29,36 +29,60 @@ RETENTION_SUFFIXES = {"hours": "h", "days": "d", "weeks": "w", "months": "M", "q
 
 
 def find_config_dir() -> Path | None:
-    """Return the first directory containing a client or backup set TOML."""
+    """Return the first directory containing backup sets for the current user."""
     for directory in config_directories():
         try:
-            if backup_set_files(directory) or (directory / "client.toml").is_file():
+            if backup_set_files(directory):
                 return directory
         except FileNotFoundError, NotADirectoryError:
             continue
     return None
 
 
+def find_client_config() -> Path | None:
+    """Return the first client.toml independently of the backup set directory."""
+    for directory in config_directories():
+        path = directory / "client.toml"
+        if path.is_file():
+            return path
+    return None
+
+
 def backup_set_files(directory: Path) -> dict[str, Path]:
-    """Find backup set TOMLs by name."""
+    """Find backup set TOMLs that the current user can use."""
+    uid = os.geteuid()
+    files: dict[str, Path] = {}
     with scandir(directory) as entries:
-        return {entry.name.removesuffix(".toml"): Path(entry.path) for entry in entries if entry.name.endswith(".toml") and entry.name not in ("client.toml", "server.toml", ".toml") and entry.is_file()}
+        for entry in entries:
+            if not entry.name.endswith(".toml") or entry.name in ("client.toml", "server.toml", ".toml"):
+                continue
+            try:
+                status = entry.stat()
+            except FileNotFoundError, PermissionError:
+                continue
+            if stat.S_ISREG(status.st_mode) and uid in (0, status.st_uid):
+                files[entry.name.removesuffix(".toml")] = Path(entry.path)
+    return files
 
 
-def ssh_config_for_server(directory: Path | None, fqdn: str | None, ip: str) -> Path | None:
+def require_backup_set_owner(path: Path, file_descriptor: int) -> None:
+    """Check ownership on the opened file, including for a symlink target."""
+    uid = os.geteuid()
+    if uid != 0 and os.fstat(file_descriptor).st_uid != uid:
+        raise PermissionError(f"Backup set configuration must be owned by the current user: {path}")
+
+
+def ssh_config_for_server(path: Path | None, fqdn: str | None, ip: str) -> Path | None:
     """Resolve the effective SSH configuration file for a server."""
-    if directory is None:
+    if path is None:
         return None
-    path = directory / "client.toml"
     settings = read_client_config(path).get("ssh", {})
     selected = _ssh_config_for_server(settings, fqdn, ip)
-    return ssh_config_path(selected, directory) if selected is not None else None
+    return ssh_config_path(selected, path.parent) if selected is not None else None
 
 
-def backup_batch_window(directory: Path, *, client_config: dict[str, dict[str, object]] | None = None) -> int:
+def backup_batch_window(client_config: dict[str, dict[str, object]]) -> int:
     """Return the configured number of outstanding backup announcements."""
-    if client_config is None:
-        client_config = read_client_config(directory / "client.toml")
     settings = client_config.get("backup", {})
     return cast("int", settings.get("max_in_flight_batches", _DEFAULT_MAX_IN_FLIGHT_BATCHES))
 
@@ -74,10 +98,8 @@ def backup_retry_seconds(client_config: dict[str, dict[str, object]]) -> float:
     raise ValueError("backup.retry_timeout must be a positive duration such as 30s or 1m")
 
 
-def client_rss_headroom(directory: Path | None, *, client_config: dict[str, dict[str, object]] | None = None) -> int:
+def client_rss_headroom(client_config: dict[str, dict[str, object]]) -> int:
     """Estimate how many bytes the client can buffer within its RSS target."""
-    if client_config is None:
-        client_config = read_client_config(directory / "client.toml") if directory is not None else {}
     target_mib = cast("int", client_config.get("common", {}).get("max_rss", _DEFAULT_MAX_RSS_MIB))
     try:
         _, resident_pages, *_ = Path("/proc/self/statm").read_text(encoding="ascii").split()
@@ -89,11 +111,14 @@ def client_rss_headroom(directory: Path | None, *, client_config: dict[str, dict
 
 def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: Path | None) -> None:
     """Record the selected SSH setup as a server override when it changes."""
-    path = (directory / "client.toml").resolve()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    local_config = directory / "client.toml"
+    path = local_config.resolve()
     directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         flock(directory_fd, LOCK_EX)
-        client_config = read_client_config(path)
+        source = local_config if local_config.is_file() else find_client_config()
+        client_config = read_client_config(source, base_directory=directory)
         settings = client_config.setdefault("ssh", {})
         current = _ssh_config_for_server(settings, fqdn, ip)
         if (current is None and config is None) or (current is not None and config == ssh_config_path(current, directory, check=False)):
@@ -124,8 +149,10 @@ def save_server_ssh_config(directory: Path, fqdn: str | None, ip: str, config: P
         os.close(directory_fd)
 
 
-def read_client_config(path: Path) -> dict[str, dict[str, object]]:
+def read_client_config(path: Path | None, *, base_directory: Path | None = None) -> dict[str, dict[str, object]]:
     """Read the client settings and validate its defaults and overrides."""
+    if path is None:
+        return {}
     try:
         with path.open("rb") as stream:
             config = tomllib.load(stream)
@@ -162,7 +189,26 @@ def read_client_config(path: Path) -> dict[str, dict[str, object]]:
             backup_retry_seconds(sections)
         except ValueError as error:
             raise ValueError(f"{path}: {error}") from error
+    if base_directory is not None and path.parent != base_directory:
+        _resolve_client_paths(sections, path.parent)
     return sections
+
+
+def _resolve_client_paths(config: dict[str, dict[str, object]], directory: Path) -> None:
+    """Keep file references anchored to client.toml when used in another directory."""
+    for name in ("ssh", "exclusions", "scripts"):
+        if (section := config.get(name)) is None:
+            continue
+        overrides = cast("dict[str, dict[str, object]]", section.get("server", {}))
+        for settings in (section, *overrides.values()):
+            if name == "ssh":
+                if isinstance(value := settings.get("config"), str):
+                    settings["config"] = str(ssh_config_path(value, directory, check=False))
+                continue
+            for key in ("exclusions_files",) if name == "exclusions" else _SCRIPT_PHASES:
+                if key in settings:
+                    locations = cast("list[str]", settings[key])
+                    settings[key] = [str((directory / Path(item).expanduser()).absolute()) for item in locations]
 
 
 def _ssh_config_for_server(settings: dict[str, object], fqdn: str | None, ip: str) -> str | None:
@@ -207,6 +253,7 @@ def select_backup_sets(directory: Path, selections: list[str] | None = None) -> 
 def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | None = None, client_config: dict[str, dict[str, object]] | None = None, include_builtin_defaults: bool = True) -> dict[str, object]:
     """Validate and merge the backup-set settings for the requested server."""
     with path.open("rb") as stream:
+        require_backup_set_owner(path, stream.fileno())
         config = tomllib.load(stream)
     common = config.get("common", {})
     if not isinstance(common, dict):
@@ -223,7 +270,7 @@ def load_backup_set(path: Path, *, server: str | None = None, server_ip: str | N
     _validate_section("common", common)
 
     if client_config is None:
-        client_config = read_client_config(path.with_name("client.toml"))
+        client_config = read_client_config(find_client_config(), base_directory=path.parent)
     settings = {name: table if name == "common" else _section_for_server(name, table, server, server_ip=server_ip) for name, table in config.items()}
     for name in _BACKUP_DEFAULTS:
         if name not in client_config or (name in ("exclusions", "retention") and name in settings):

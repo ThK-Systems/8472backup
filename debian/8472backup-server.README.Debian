@@ -9,7 +9,8 @@ under ~_8472backup/.ssh.
 
 On the first installation, debconf asks for the backup storage directory.
 The installer stores the answer in storage.storage_root in
-/etc/8472backup/server.toml and creates the directory if needed. The default
+/etc/8472backup/server.toml and creates the directory if needed. The file is
+owned by _8472backup:_8472backup with mode 0600. The default storage directory
 is /srv/8472backup, including for unattended installations without a
 preseeded 8472backup-server/storage-root value. Upgrades keep the existing
 configuration.

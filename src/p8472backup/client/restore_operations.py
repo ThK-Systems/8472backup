@@ -23,7 +23,7 @@ from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
-from p8472backup.client.config import client_rss_headroom, find_config_dir
+from p8472backup.client.config import client_rss_headroom, find_client_config, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import ARCHIVED_FLAGS, RESTRICTIVE_FLAGS, archive_integer, archive_permissions, decode_holes, decode_xattrs, device_number, set_flags
 from p8472backup.client.state import locked_client_state
@@ -94,14 +94,14 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
 
     overwrite = force
 
-    config_directory = find_config_dir()
+    client_config_path = find_client_config()
     with locked_client_state(server) as (_, state, _):
-        command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
+        command = ClientConnection.ssh_command_for_state(state, client_config_path=client_config_path)
     selected = await select_snapshot(command, action, name=name, snapshot_id=snapshot_id)
     set_id = UUID(bytes=selected[:UUID_BYTES])
     encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
     session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
-    headroom = client_rss_headroom(config_directory)
+    headroom = client_rss_headroom(read_client_config(client_config_path))
     read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
     metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1
     buffered_metadata = 0

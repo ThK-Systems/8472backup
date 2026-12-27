@@ -25,6 +25,13 @@ _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
 _STATE_DIRECTORY = Path("/var/lib/8472backup/state")
 
 
+def client_state_directory() -> Path:
+    """Return the state directory for the effective local user."""
+    if os.geteuid() == 0:
+        return _STATE_DIRECTORY
+    return Path.home() / ".local/state/8472backup"
+
+
 @dataclass(frozen=True)
 class PendingBackupSet:
     """Keep the request identity and protected key stable across registration retries."""
@@ -113,10 +120,10 @@ def prepare_client_state(
     if argon2id is not None:
         validate_argon2id(argon2id)
     fqdn, ip = _resolve_server(server)
-    directory = _STATE_DIRECTORY
+    directory = client_state_directory()
     root = directory.parent
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _check_state_directory(root, root.lstat())
+    _check_state_parent(directory)
     directory.mkdir(mode=0o700, exist_ok=True)
     filename = fqdn if fqdn is not None and len(fqdn) <= 255 - len(".toml.pending") else ip
     path = directory / f"{filename}.toml"
@@ -178,8 +185,8 @@ def prepare_client_state(
 @contextmanager
 def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState, int]]:
     """Select and read an existing state while holding its directory lock."""
-    directory = _STATE_DIRECTORY
-    _check_state_directory(directory.parent, directory.parent.lstat())
+    directory = client_state_directory()
+    _check_state_parent(directory)
     with _locked_directory(directory) as directory_fd:
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
         if not paths:
@@ -193,9 +200,9 @@ def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState,
 
 def registered_servers() -> list[str]:
     """Return saved server names or IP addresses in sorted order."""
-    directory = _STATE_DIRECTORY
+    directory = client_state_directory()
     try:
-        _check_state_directory(directory.parent, directory.parent.lstat())
+        _check_state_parent(directory)
         directory.lstat()
     except FileNotFoundError:
         return []
@@ -208,10 +215,10 @@ def config_server_names(server: str | None) -> tuple[str | None, str | None]:
     """Read the saved FQDN and IP for a preview, or use the supplied override name."""
     if server is None:
         return None, None
-    directory = _STATE_DIRECTORY
+    directory = client_state_directory()
     try:
         _check_state_directory(directory, directory.lstat())
-        _check_state_directory(directory.parent, directory.parent.lstat())
+        _check_state_parent(directory)
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
     except FileNotFoundError:
         return server, None
@@ -267,6 +274,15 @@ def _locked_directory(directory: Path) -> Iterator[int]:
 def _check_state_directory(path: Path, info: os.stat_result) -> None:
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise PermissionError(f"State directory must be owned by the client user with mode 0700: {path}")
+
+
+def _check_state_parent(directory: Path) -> None:
+    parent = directory.parent
+    info = parent.lstat()
+    if directory == _STATE_DIRECTORY:
+        _check_state_directory(parent, info)
+    elif not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise PermissionError(f"State directory parent must be owned and writable only by the client user: {parent}")
 
 
 def _resolve_server(server: str) -> tuple[str | None, str]:

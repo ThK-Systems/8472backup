@@ -1,11 +1,15 @@
 Disaster Recovery
 =================
 
+.. _client-state-directory:
+
 **Back up your client state.** Keep an encrypted copy of all ``*.toml`` files
-in ``/var/lib/8472backup/state/``, including the original passphrase they store.
-Keep the original filenames and store the copy somewhere you can reach if you
-lose the client or backup server. Refresh it after registration or backup-set
-changes.
+in the state directory for the account that runs the backup. Linux users save
+their state under ``~/.local/state/8472backup/``. System backups run as
+``root`` use ``/var/lib/8472backup/state/``. The files include the original
+passphrase. Keep their filenames and store the copy somewhere you can reach
+if you lose the client or backup server. Refresh it after registration or
+backup-set changes.
 
 **If you lose the original passphrase, the protected keys remain locked.**
 
@@ -43,9 +47,11 @@ backup-set configuration so you can use them on the replacement client.
 
 1. :doc:`Install 8472backup <installation>` and restore the state for the
    existing registration. For a manual restore, put the original TOML files
-   back in ``/var/lib/8472backup/state/``. Use mode ``0700`` for the state
-   directory and its parent and ``0600`` for the files, all owned by the account
-   that runs 8472backup.
+   in the :ref:`state directory for the account <client-state-directory>`.
+   Use mode ``0700`` for the state directory and ``0600`` for the files, all
+   owned by the account that runs 8472backup. For a system backup, also set
+   ``/var/lib/8472backup/`` to mode ``0700`` and owner ``root``. A user's
+   ``~/.local/state/`` must be owned and writable only by that user.
 2. .. _recovery-ssh-and-config:
 
    Restore SSH access under the same account. If the SSH key was lost, ask the

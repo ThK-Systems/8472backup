@@ -57,14 +57,16 @@ def render(action: ActionBase, task_vars: dict[str, Any], source: str, destinati
 
 
 def read_state(action: ActionBase, task_vars: dict[str, Any]) -> dict[str, str]:
-    directory = remote(action, task_vars, "stat", path=STATE_DIRECTORY, get_checksum=False, get_mime=False, get_attributes=False)["stat"]
+    uid = remote(action, task_vars, "command", argv=["id", "-u"])["stdout"].strip()
+    path = STATE_DIRECTORY if uid == "0" else "~/.local/state/8472backup"
+    directory = remote(action, task_vars, "stat", path=path, get_checksum=False, get_mime=False, get_attributes=False)["stat"]
     if not directory["exists"]:
         return {}
     if not directory["isdir"]:
-        raise AnsibleActionFail(f"Client state path is not a directory: {STATE_DIRECTORY}")
-    files = remote(action, task_vars, "find", paths=[STATE_DIRECTORY], patterns=["*.toml"], file_type="file", hidden=True)
+        raise AnsibleActionFail(f"Client state path is not a directory: {path}")
+    files = remote(action, task_vars, "find", paths=[path], patterns=["*.toml"], file_type="file", hidden=True)
     if files.get("skipped_paths"):
-        raise AnsibleActionFail(f"Could not read all files in {STATE_DIRECTORY}")
+        raise AnsibleActionFail(f"Could not read all files in {path}")
     state = {}
     for entry in files["files"]:
         path = entry["path"]
@@ -135,7 +137,7 @@ def save_state(action: ActionBase, task_vars: dict[str, Any], path: Path) -> tup
             flock(directory, LOCK_EX)
             state = read_state(action, task_vars)
             if not state:
-                raise AnsibleActionFail(f"No finalized client state files in {STATE_DIRECTORY}")
+                raise AnsibleActionFail("No finalized client state files for this account")
             contents = json.dumps({VAULT_VARIABLE: state}, indent=2, sort_keys=True).encode("utf-8") + b"\n"
             if path.exists():
                 previous, vault_id, secret = read_vault(vault, path, state=state)

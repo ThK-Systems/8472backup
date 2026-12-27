@@ -19,7 +19,7 @@ def registered_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     root.mkdir(mode=0o700)
     directory = root / "state"
     directory.mkdir(mode=0o700)
-    monkeypatch.setattr(state, "_STATE_DIRECTORY", directory)
+    monkeypatch.setattr(state, "client_state_directory", lambda: directory)
     client = state.ClientState(
         "backup.example.net",
         "192.0.2.42",

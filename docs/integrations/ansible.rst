@@ -184,7 +184,8 @@ Use it after changes outside Ansible, such as a manual set registration.
        vault_file: "{{ p8472backup_vault_file }}"
 
 The client management and save tasks archive the completed ``*.toml`` files in
-``/var/lib/8472backup/state/`` as ``p8472backup_state``. This Vault variable maps
+the :ref:`effective client's state directory <client-state-directory>` as
+``p8472backup_state``. This Vault variable maps
 each original filename to the complete TOML text. Supply the Ansible Vault
 password to ``ansible-playbook`` with ``--ask-vault-pass``,
 ``--vault-password-file``, or ``--vault-id``. Each client Vault is replaced
@@ -202,9 +203,9 @@ Restore client state
 --------------------
 
 ``thksystems.p8472backup.restorestate`` restores the filenames in
-``p8472backup_state`` to ``/var/lib/8472backup/state/``. Run it as the account
-that will use the restored state on the client. The restored files have mode
-``0600``, and the state directory and its parent have mode ``0700``.
+``p8472backup_state`` to the :ref:`state directory <client-state-directory>`.
+Run it as the account that will use the restored state on the client. The
+restored files have mode ``0600`` and the state directory has mode ``0700``.
 
 .. list-table::
    :header-rows: 1

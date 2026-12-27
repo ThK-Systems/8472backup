@@ -51,10 +51,71 @@ def test_init_rejects_an_invalid_client_uuid(capsys: pytest.CaptureFixture[str])
 @pytest.fixture
 def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(state, "_STATE_DIRECTORY", tmp_path / "8472backup" / "state")
+    monkeypatch.setattr(state, "client_state_directory", lambda: tmp_path / "8472backup" / "state")
     monkeypatch.setattr(state, "getaddrinfo", lambda *args, **kwargs: [(AF_INET, SOCK_STREAM, 0, "", ("192.0.2.42", 0))])
     monkeypatch.setattr(state, "getfqdn", lambda host: host)
     return tmp_path
+
+
+@pytest.mark.parametrize("uid", (0, 1000))
+def test_client_state_directory_depends_on_effective_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uid: int) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with patch("p8472backup.client.state.os.geteuid", return_value=uid):
+        directory = state.client_state_directory()
+    assert directory == (Path("/var/lib/8472backup/state") if uid == 0 else tmp_path / ".local/state/8472backup")
+
+
+def test_two_users_register_separately_on_the_same_server(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(state, "client_state_directory", lambda: Path.home() / ".local/state/8472backup")
+    client_ids = set()
+    for user in ("alice", "bob"):
+        home = client_home / user
+        (home / ".local/state").mkdir(mode=0o755, parents=True)
+        monkeypatch.setenv("HOME", str(home))
+        with state.prepare_client_state("backup.example.net", ("Documents",)) as (pending, registration, directory_fd):
+            state.write_client_state(pending, registration, directory_fd)
+        with state.locked_client_state("backup.example.net") as (path, saved, _):
+            assert path == home / ".local/state/8472backup/backup.example.net.toml"
+            assert S_IMODE(path.stat().st_mode) == 0o600
+            assert S_IMODE(path.parent.stat().st_mode) == 0o700
+            client_ids.add(saved.client_id)
+    assert len(client_ids) == 2
+
+
+def test_user_state_rejects_a_writable_parent(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    parent = client_home / ".local/state"
+    parent.mkdir(parents=True)
+    parent.chmod(0o775)
+    monkeypatch.setattr(state, "client_state_directory", lambda: parent / "8472backup")
+
+    with pytest.raises(PermissionError, match="State directory parent must be owned and writable only by the client user"):
+        with state.prepare_client_state("backup.example.net", ("Documents",)):
+            pytest.fail("Unsafe state directory was accepted")
+
+
+def test_init_path_writes_user_set_and_reads_system_client_settings(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    system = client_home / "etc/8472backup"
+    system.mkdir(parents=True)
+    system_config = system / "client.toml"
+    system_config.write_text('[ssh]\nconfig = "ssh.conf"\n', encoding="utf-8")
+    (system / "ssh.conf").touch()
+    (client_home / "Documents").mkdir()
+
+    with (
+        patch("p8472backup.common.config._SYSTEM_CONFIG_DIR", system),
+        patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])) as verify,
+        patch.object(RepositoryOperations, "_init_repository") as register,
+    ):
+        RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=True, unattended=True, client_id=UUID(int=1), path=str(client_home / "Documents"))
+
+    set_file = client_home / ".config/8472backup/Documents.toml"
+    assert S_IMODE(set_file.stat().st_mode) == 0o600
+    assert not (client_home / ".config/8472backup/client.toml").exists()
+    assert sorted(path.name for path in system.iterdir()) == ["client.toml", "ssh.conf"]
+    assert verify.await_args is not None
+    assert verify.await_args.kwargs["ssh_config"] == system / "ssh.conf"
+    register.assert_awaited_once()
 
 
 @pytest.mark.parametrize("answer", ("n", "yes", "", "Y ", EOFError()), ids=("no", "word", "empty", "space", "eof"))
@@ -71,7 +132,7 @@ def test_init_declines_unconfirmed_local_user_before_setup(client_home: Path, mo
         main.main(["init", "backup.example.net", "--path", str(client_home / "documents")])
 
     assert failure.value.code == 1
-    prompt.assert_called_once_with(f"\nYou are initializing 8472backup as local user '{getpwuid(geteuid()).pw_name}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ")
+    prompt.assert_called_once_with(f"\nYou are initializing 8472backup as local user '{getpwuid(geteuid()).pw_name}'.\nThis registration belongs to that account.\nContinue? [y/N] ")
     error.assert_called_once_with("%s failed: %s", "Init", "Client user was not confirmed")
     assert not list(client_home.iterdir())
 
@@ -172,7 +233,7 @@ def test_init_with_prepared_ssh_only_registers(client_home: Path, monkeypatch: p
     state_directory = client_home / "8472backup" / "state"
     client_id = str(UUID(int=1))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(config_directory))
-    monkeypatch.setattr(state, "_STATE_DIRECTORY", state_directory)
+    monkeypatch.setattr(state, "client_state_directory", lambda: state_directory)
     if environment_id is None:
         monkeypatch.delenv("P8472BACKUP_CLIENT_ID", raising=False)
     else:
@@ -408,6 +469,7 @@ def test_production_state_rejects_wrong_root_permissions(client_home: Path, monk
     root.chmod(0o755)
     directory = root / "state"
     monkeypatch.setattr(state, "_STATE_DIRECTORY", directory)
+    monkeypatch.setattr(state, "client_state_directory", lambda: directory)
 
     with pytest.raises(PermissionError, match=r"mode 0700: .*8472backup$"), state.prepare_client_state("backup.example.net", ("firstset",)):
         pytest.fail("Invalid state was accepted")

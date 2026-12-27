@@ -170,6 +170,7 @@ def test_backup_retries_admission_silently_until_a_slot_is_available(
     tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], setting: str | None, delay: int, active_kind: OperationKind
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
     facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
     repository = facade.init_repository(client_id, {set_id: key_id})
@@ -252,6 +253,7 @@ def test_backup_does_not_retry_capacity_errors_after_admission(tmp_path: Path, c
 @pytest.mark.parametrize(("setting", "window"), ((None, 2), (1, 1), (3, 3)))
 def test_backup_sends_configured_window_before_first_reply(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, setting: int | None, window: int) -> None:
     monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr("p8472backup.client.backup_operations.MAX_ANNOUNCED_OBJECTS", 1)
     command = [str(tmp_path / "8472backup-connector")]
     set_file = tmp_path / "set.toml"
@@ -644,7 +646,7 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
 def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
-    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", Path(version_environment["TEST_STATE_ROOT"]))
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: Path(version_environment["TEST_STATE_ROOT"]))
     with client_state.locked_client_state(None) as (_, state, _):
         set_id = state.backup_sets["first"]
 
@@ -1570,7 +1572,7 @@ def test_restore_commands_report_filesystem_errors(tmp_path: Path, version_envir
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
-    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: state_directory)
     (state_path,) = state_directory.glob("*.toml")
     state = client_state._read_state(state_path)
     set_id, key_id = state.backup_sets["first"], state.default_key_id
@@ -1771,7 +1773,7 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     state_directory = Path(version_environment["TEST_STATE_ROOT"])
-    monkeypatch.setattr(client_state, "_STATE_DIRECTORY", state_directory)
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: state_directory)
     (state_path,) = state_directory.glob("*.toml")
     state = client_state._read_state(state_path)
     set_id, second, key_id = state.backup_sets["first"], uuid4(), state.default_key_id
@@ -2846,7 +2848,9 @@ async def _run_init(env: dict[str, str], *, skip_ssh: bool = False, ssh_config: 
 
 async def _run_client(env: dict[str, str], *args: str, input_data: bytes = b"", cwd: Path | None = None) -> tuple[int, bytes, bytes]:
     entry = (
-        "import os; from pathlib import Path; from p8472backup.client import main, ssh, state; state._STATE_DIRECTORY = Path(os.environ['TEST_STATE_ROOT']); ssh._LOCAL_HOST_PUBLIC_KEY = Path(os.environ['TEST_CLIENT_HOST_KEY']); main.main()"
+        "import os; from pathlib import Path; from p8472backup.client import main, ssh, state; "
+        "state.client_state_directory = lambda: Path(os.environ['TEST_STATE_ROOT']); "
+        "ssh._LOCAL_HOST_PUBLIC_KEY = Path(os.environ['TEST_CLIENT_HOST_KEY']); main.main()"
     )
     process = await asyncio.create_subprocess_exec(sys.executable, "-c", entry, *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=cwd)
     try:
@@ -2912,7 +2916,7 @@ def test_prepared_init_creates_repository_and_rejects_retry(tmp_path: Path, prep
             state_root = Path(prepared_init_environment["TEST_STATE_ROOT"])
             status, stdout, stderr = await _run_init(prepared_init_environment, skip_ssh=True)
             assert (status, stderr) == (0, b"")
-            assert stdout.startswith(f"\nBack up the contents of {state_root.parent} regularly.".encode())
+            assert stdout.startswith(f"\nBack up the contents of {state_root} regularly.".encode())
             assert stdout.endswith(b"needed for recovery.\n\nHave you backed up the client state? [Y] \n")
             original = _check_repository(state_root, storage)
             assert (tmp_path / "server-state" / "recovery").is_dir()
@@ -3597,7 +3601,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
             assert not authorized_keys.exists()
             if matched:
                 assert (status, stderr) == (0, b"")
-                assert f"[y/N] \nBack up the contents of {state_root.parent} regularly.".encode() in stdout
+                assert f"[y/N] \nBack up the contents of {state_root} regularly.".encode() in stdout
                 assert b"client IDs and passphrases needed for recovery" in stdout
                 assert stdout.endswith(b"\n\nHave you backed up the client state? [Y] \n")
                 state = tomllib.loads(_check_repository(state_root, storage).decode())

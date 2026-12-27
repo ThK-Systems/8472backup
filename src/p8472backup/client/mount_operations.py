@@ -32,7 +32,7 @@ from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
-from p8472backup.client.config import client_rss_headroom, find_config_dir
+from p8472backup.client.config import client_rss_headroom, find_client_config, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ReadSession
 from p8472backup.client.file_metadata import archive_integer, archive_permissions, decode_xattrs, device_number
@@ -815,10 +815,10 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
     mountpoint = mountpoint.resolve(strict=True)
     if not mountpoint.is_dir():
         raise ValueError(f"Not a mount directory: {mountpoint}")
-    config_directory = find_config_dir()
+    client_config_path = find_client_config()
     with locked_client_state(server) as (_, state, _):
-        command = ClientConnection.ssh_command_for_state(state, directory=config_directory)
-    cache_limit = min(_CACHE_LIMIT, client_rss_headroom(config_directory) // 4)
+        command = ClientConnection.ssh_command_for_state(state, client_config_path=client_config_path)
+    cache_limit = min(_CACHE_LIMIT, client_rss_headroom(read_client_config(client_config_path)) // 4)
     async with ClientConnection.open(command) as connection:
         data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
         tree = _mount_tree(data, name=name, snapshot_id=snapshot_id)

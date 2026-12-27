@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
 from p8472backup.archive.objects import ObjectIdHash
-from p8472backup.client.config import backup_set_files, find_config_dir, format_backup_set, load_backup_set, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
+from p8472backup.client.config import backup_set_files, find_client_config, find_config_dir, format_backup_set, load_backup_set, require_backup_set_owner, save_server_ssh_config, select_backup_sets, ssh_config_for_server, ssh_config_path
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.ssh import prepare_ssh_connection, verify_ssh_host
 from p8472backup.client.state import ClientState, PendingBackupSet, config_server_names, locked_client_state, prepare_client_state, registered_servers, write_client_state
@@ -52,26 +52,31 @@ class RepositoryOperations:
             except KeyError:
                 user = f"UID {uid}"
             try:
-                confirmed = input(f"\nYou are initializing 8472backup as local user '{user}'.\nThis account is fixed after initialization and must be used for all backup sets on this client.\nContinue? [y/N] ") in ("Y", "y")
+                confirmed = input(f"\nYou are initializing 8472backup as local user '{user}'.\nThis registration belongs to that account.\nContinue? [y/N] ") in ("Y", "y")
             except EOFError:
                 confirmed = False
             if not confirmed:
                 raise ValueError("Client user was not confirmed")
 
-        directory = find_config_dir()
+        directory = find_config_dir() if path is None else next(config_directories())
+        if directory is None:
+            raise ValueError("No client configuration directory found")
         new_set = None
         if path is None:
-            if directory is None:
-                raise ValueError("No client configuration directory found")
             sets = select_backup_sets(directory, selected_sets)
         else:
-            directory = directory or next(config_directories())
             set_file, contents = self._quick_start_set(directory, path)
             sets = (set_file.stem,)
             if not set_file.exists(follow_symlinks=False):
                 new_set = set_file, contents
-            elif not set_file.is_file() or set_file.read_text(encoding="utf-8") != contents:
-                raise FileExistsError(f"Backup set configuration already exists: {set_file}")
+            else:
+                message = f"Backup set configuration already exists: {set_file}"
+                if not set_file.is_file():
+                    raise FileExistsError(message)
+                with set_file.open(encoding="utf-8") as existing:
+                    require_backup_set_owner(set_file, existing.fileno())
+                    if existing.read() != contents:
+                        raise FileExistsError(message)
 
         ssh_preconfigured = skip_ssh or unattended
         if ssh_preconfigured and client_id is None:
@@ -84,10 +89,9 @@ class RepositoryOperations:
             prepare_client_state(server, sets, passphrase, client_id=client_id, id_hash=id_hash, ssh_preconfigured=ssh_preconfigured, argon2id=argon2id) as (state_path, state, directory_fd),
             asyncio.Runner() as runner,
         ):
-            if ssh_preconfigured or path is not None:
-                ssh_config = ssh_config_for_server(directory, state.fqdn, state.ip)
-            else:
-                ssh_config = self._choose_ssh_config()
+            ssh_config = ssh_config_for_server(find_client_config(), state.fqdn, state.ip)
+            if not ssh_preconfigured and path is None:
+                ssh_config = self._choose_ssh_config(ssh_config)
             ssh_server, command = runner.run(verify_ssh_host(server, state, ssh_config=ssh_config))
 
             if not state_path.exists(follow_symlinks=False):
@@ -103,12 +107,12 @@ class RepositoryOperations:
                     print()
                 print(f"Backup set {set_file.stem!r} created automatically at {set_file}")
             if not ssh_preconfigured and path is None:
-                save_server_ssh_config(directory, state.fqdn, state.ip, ssh_config)
+                save_server_ssh_config(next(config_directories()), state.fqdn, state.ip, ssh_config)
             runner.run(self._init_repository(ssh_server, state, command, ssh_config=ssh_config))
 
         if unattended:
             return
-        backup_directory = state_path.parent.parent
+        backup_directory = state_path.parent
         print()
         print(f"Back up the contents of {backup_directory} regularly. It contains the client IDs and passphrases needed for recovery.")
         if not ssh_preconfigured and ssh_config is None:
@@ -232,7 +236,7 @@ class RepositoryOperations:
             if pending.protected_key is not None:
                 request["set_id"] = str(pending.set_id)
                 request["protected_key"] = pending.protected_key.to_record()
-            command = ClientConnection.ssh_command_for_state(state, directory=directory)
+            command = ClientConnection.ssh_command_for_state(state)
             set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
             if set_id in state.backup_sets.values() or (pending.set_id is not None and set_id != pending.set_id):
                 raise InconsistentStateError("The server returned an unexpected backup set ID")
@@ -322,12 +326,17 @@ class RepositoryOperations:
         return UUID(bytes=response)
 
     @staticmethod
-    def _choose_ssh_config() -> Path | None:
-        """Prompt for managed SSH or a custom SSH config path."""
+    def _choose_ssh_config(configured: Path | None) -> Path | None:
+        """Prompt for the configured, managed, or custom SSH setup."""
+        prompt = "Use a managed key pair [M] or your own SSH config [C]? [M] "
+        if configured is not None:
+            prompt = "Use the configured SSH settings [D], a managed key pair [M], or your own SSH config [C]? [D] "
         try:
             while True:
-                choice = input("Use a managed key pair [M] or your own SSH config [C]? [M] ").strip().upper()
-                if choice in ("", "M"):
+                choice = input(prompt).strip().upper()
+                if not choice or (choice == "D" and configured is not None):
+                    return configured
+                if choice == "M":
                     return None
                 if choice == "C":
                     return ssh_config_path(input("SSH config path: ").strip(), Path.cwd())

@@ -123,7 +123,7 @@ for command in 8472backupd 8472backup-admin 8472backup-connector; do
     mv "%{buildroot}%{_bindir}/$command" "$server/"
     ln -sr "$server/$command" "%{buildroot}%{_bindir}/$command"
 done
-install -D -m 0644 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
+install -D -m 0600 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
 install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8472backupd.service
 install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
     samples/client-config/*.toml samples/client-config/samples.exclude
@@ -172,8 +172,8 @@ if [ ! -d /srv/8472backup ]; then
     install -d -o "$service_user" -g "$service_user" -m 0700 /srv/8472backup || exit 1
 fi
 if [ -f %{_sysconfdir}/8472backup/server.toml ] && [ ! -L %{_sysconfdir}/8472backup/server.toml ]; then
-    chown "root:$service_user" %{_sysconfdir}/8472backup/server.toml || exit 1
-    chmod 0640 %{_sysconfdir}/8472backup/server.toml || exit 1
+    chmod 0600 %{_sysconfdir}/8472backup/server.toml || exit 1
+    chown "$service_user:$service_user" %{_sysconfdir}/8472backup/server.toml || exit 1
 fi
 %systemd_post 8472backupd.service
 if [ "$1" -eq 1 ] && [ -d /run/systemd/system ]; then
@@ -190,8 +190,8 @@ fi
 %license LICENSE src/p8472backup/server/trusted_time/LICENSE.nts
 %doc README.md SECURITY.md CHANGELOG.md
 %doc %{_docdir}/8472backup-server/examples
-%dir %{_sysconfdir}/8472backup
-%config(noreplace) %{_sysconfdir}/8472backup/server.toml
+%attr(0755,root,root) %dir %{_sysconfdir}/8472backup
+%attr(-,_8472backup,_8472backup) %config(noreplace) %{_sysconfdir}/8472backup/server.toml
 %{_unitdir}/8472backupd.service
 %{serverdir}
 %{_bindir}/8472backup-admin
@@ -204,6 +204,7 @@ fi
 %license %{_licensedir}/8472backup-client/blake3-licenses
 %doc README.md SECURITY.md CHANGELOG.md
 %doc %{_docdir}/8472backup-client/examples
+%attr(0755,root,root) %dir %{_sysconfdir}/8472backup
 %{clientdir}
 %{_bindir}/8472backup
 %{_mandir}/man1/8472backup.1*

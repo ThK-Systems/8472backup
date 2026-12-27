@@ -74,14 +74,14 @@ PY
             echo "The $service_user account needs read, write, and search access to the storage directory" >&2
             exit 1
         fi
-        chown "root:$service_user" "$temporary_config"
-        chmod 0640 "$temporary_config"
+        chmod 0600 "$temporary_config"
+        chown "$service_user:$service_user" "$temporary_config"
         ln -T -- "$temporary_config" "$config"
         rm -- "$temporary_config"
         trap - EXIT
     elif [ -f "$config" ] && [ ! -L "$config" ]; then
-        chown "root:$service_user" "$config"
-        chmod 0640 "$config"
+        chmod 0600 "$config"
+        chown "$service_user:$service_user" "$config"
     fi
 fi
 

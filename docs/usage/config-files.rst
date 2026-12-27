@@ -9,16 +9,41 @@ The filename without ``.toml`` is the set name used in commands. For example,
 The optional ``client.toml`` holds client-wide settings and defaults shared
 by backup sets.
 
-8472backup uses the first directory that contains ``client.toml`` or a backup
-set file. It checks the following locations in order.
+8472backup looks for ``client.toml`` and backup-set files independently. It
+checks the following locations in order.
 
 1. The directory set by ``P8472BACKUP_CONFIG_DIR``.
 2. ``~/.config/8472backup``.
 3. ``/etc/8472backup``.
 
-Keep both file types in the selected directory. Relative source paths, SSH
-configuration paths, rule-file paths, and hook paths start in that directory.
-These paths also support ``~`` for the local user's home directory.
+The first directory containing backup-set files available to the current user
+supplies the sets. For non-root users, each file must be owned by that user.
+For symbolic links the target file's owner determines availability.
+The first existing ``client.toml`` supplies the client-wide settings. The
+built-in defaults supply omitted options and apply when none of the directories
+contains ``client.toml``. An empty personal ``client.toml`` selects those
+defaults even when ``/etc/8472backup/client.toml`` exists.
+
+Relative source paths, SSH configuration paths, rule-file paths, and hook
+paths start at the directory of the TOML file that declares them. These paths
+also support ``~`` for the local user's home directory.
+
+.. _per-user-client-configuration:
+
+.. rubric:: Per-user client configuration
+
+Each Linux user runs ``init`` once per backup server and registers a separate
+client UUID and SSH key. The backup administrator authorizes each public key
+for its client UUID. By default, ``init --path`` writes the backup-set file
+under the user's ``~/.config/8472backup/``. Use ``P8472BACKUP_CONFIG_DIR`` to
+select a different directory.
+
+The Debian and Fedora client packages provide ``/etc/8472backup`` with owner
+and group ``root:root`` and mode ``0755``. Use mode ``0644`` for a shared
+``client.toml`` and mode ``0600`` for the other files in that directory.
+``init --path`` creates its backup-set file with mode ``0600``. See
+:ref:`the client state directory <client-state-directory>` for the private
+registration files.
 
 .. rubric:: Server overrides and inheritance
 
