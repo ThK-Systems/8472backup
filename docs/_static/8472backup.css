@@ -21,16 +21,20 @@
   margin-bottom: 0;
 }
 
-.sidebar-toc summary {
-  cursor: pointer;
+div.sphinxsidebar .sidebar-toc > .sidebar-overview {
+  margin-bottom: 0;
 }
 
-.sidebar-overview > ul {
-  padding-inline-start: 1.25em;
-}
-
-.sidebar-overview > ul > li > a {
+.sidebar-overview .toctree-l1 > ul > li > a {
   display: none;
+}
+
+.sidebar-overview .toctree-l1 > ul > li > ul a {
+  padding-inline: 50px;
+}
+
+.chapter-links > dd + dt {
+  margin-top: 1.25em;
 }
 
 #right-column {

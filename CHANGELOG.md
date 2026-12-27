@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Make Overview a regular link in the Read the Docs sidebar and explain each entry on the chapter overview pages.
 - Show a human-readable snapshot age in `8472backup list`.
 - Add a Quality Assurance page to Read the Docs with test coverage, manual validation, and CI checks.
 - Simplify the top-level client help so it lists each command once, with its description.

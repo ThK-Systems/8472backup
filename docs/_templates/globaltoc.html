@@ -3,16 +3,15 @@
     <h2 id="sidebar-contents-title">Contents</h2>
   </div>
   <div class="sidebar-toc">
-    <div class="sidebar-wrapper">
-      {% if pagename == root_doc and display_toc %}
-        <details class="sidebar-overview">
-          <summary>Overview</summary>
+    {% set on_overview = pagename == root_doc %}
+    <ul class="sidebar-overview">
+      <li class="toctree-l1{% if on_overview %} current{% endif %}">
+        <a class="reference internal" href="{{ pathto(root_doc) }}"{% if on_overview %} aria-current="page"{% endif %}>Overview</a>
+        {% if on_overview and display_toc %}
           {{ toc }}
-        </details>
-      {% else %}
-        <a href="{{ pathto(root_doc) }}">Overview</a>
-      {% endif %}
-    </div>
+        {% endif %}
+      </li>
+    </ul>
     {{ toctree(maxdepth=3, collapse=True, includehidden=True) }}
   </div>
 </nav>
