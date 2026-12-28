@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Prefer `/etc/8472backup` when creating or looking up backup sets as root.
 - Provision new Debian and Fedora service accounts for SSH public-key login with `UsePAM no`.
 - Create the service account's empty `authorized_keys` on server startup when it is missing.
 - Name managed client SSH keys `id_8472backup-client` and label each public key with the local user and client FQDN.

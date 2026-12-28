@@ -17,8 +17,9 @@ Confirm the local account when prompted. If prompted for the SSH host key
 fingerprint, compare it with the fingerprint on the server console and confirm
 the match. The client pins the host key in ``~/.ssh/known_hosts``.
 After verifying the host key, the client prepares its local state and
-creates the ``Documents`` backup set in the active configuration directory, or in
-``$HOME/.config/8472backup`` by default on a fresh setup.
+creates the ``Documents`` backup set. By default, it writes to
+``/etc/8472backup`` for ``root`` and ``$HOME/.config/8472backup`` for other
+users. ``P8472BACKUP_CONFIG_DIR`` can select a different directory.
 
 The client creates or reuses ``~/.ssh/id_8472backup-client`` and its ``.pub``
 file for the local user running ``init``. The public key comment is

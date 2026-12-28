@@ -73,10 +73,10 @@ Use OpenSSH 10.6 or later on both ends and [configure the backup SSH listener](h
 ```
 
 If prompted, verify the SSH host key fingerprint against the server console and
-confirm it. On a fresh setup, the client then creates
-`$HOME/.config/8472backup/Documents.toml` with the source path. Then authorize
-the client key on the server. Initialization registers the backup set and saves
-the client state.
+confirm it. By default, the client creates `Documents.toml` in `/etc/8472backup`
+for `root` and in `$HOME/.config/8472backup` for other users. Then authorize the
+client key on the server. Initialization registers the backup set and saves the
+client state.
 
 ### 2. Run the backup
 

@@ -45,8 +45,8 @@ class RepositoryOperations:
         if argon2id is not None and any(value < floor for value, floor in zip(argon2id, DEFAULT_ARGON2ID, strict=True)):
             Log.warning("Ignoring --argon2id %s: minimum is %s in each field", format_argon2id(argon2id), format_argon2id(DEFAULT_ARGON2ID))
             argon2id = None
+        uid = geteuid()
         if not unattended:
-            uid = geteuid()
             try:
                 user = getpwuid(uid).pw_name
             except KeyError:
@@ -58,7 +58,7 @@ class RepositoryOperations:
             if not confirmed:
                 raise ValueError("Client user was not confirmed")
 
-        directory = find_config_dir() if path is None else next(config_directories())
+        directory = find_config_dir() if path is None else next(config_directories(prefer_system_for_root=True))
         if directory is None:
             raise ValueError("No backup sets configured. Use --path PATH to create one.")
         new_set = None
@@ -98,7 +98,8 @@ class RepositoryOperations:
                 write_client_state(state_path, state, directory_fd)
             if new_set is not None:
                 set_file, contents = new_set
-                directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+                mode = 0o755 if uid == 0 and not getenv("P8472BACKUP_CONFIG_DIR") else 0o700
+                directory.mkdir(mode=mode, parents=True, exist_ok=True)
                 with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, prefix=".backup-set-") as output:
                     output.write(contents)
                     output.flush()

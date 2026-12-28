@@ -9,20 +9,21 @@ The filename without ``.toml`` is the set name used in commands. For example,
 The optional ``client.toml`` holds client-wide settings and defaults shared
 by backup sets.
 
-8472backup looks for ``client.toml`` and backup-set files independently. It
-checks the following locations in order.
-
-1. The directory set by ``P8472BACKUP_CONFIG_DIR``.
-2. ``~/.config/8472backup``.
-3. ``/etc/8472backup``.
+8472backup looks for ``client.toml`` and backup-set files independently.
+Both searches check the directory set by ``P8472BACKUP_CONFIG_DIR`` first.
+For backup sets, ``root`` then checks ``/etc/8472backup`` followed by
+``~/.config/8472backup``. Other users check the home configuration directory
+before the system directory.
 
 The first directory containing backup-set files available to the current user
 supplies the sets. For non-root users, each file must be owned by that user.
 For symbolic links the target file's owner determines availability.
-The first existing ``client.toml`` supplies the client-wide settings. The
-built-in defaults supply omitted options and apply when none of the directories
-contains ``client.toml``. An empty personal ``client.toml`` selects those
-defaults even when ``/etc/8472backup/client.toml`` exists.
+For ``client.toml``, all users check ``~/.config/8472backup`` before
+``/etc/8472backup`` after checking the override directory. The first existing
+file supplies the client-wide settings. The built-in defaults supply omitted
+options and apply when no ``client.toml`` exists. An empty personal
+``client.toml`` selects those defaults even when
+``/etc/8472backup/client.toml`` exists.
 
 Relative source paths, SSH configuration paths, rule-file paths, and hook
 paths start at the directory of the TOML file that declares them. These paths
@@ -34,9 +35,9 @@ also support ``~`` for the local user's home directory.
 
 Each Linux user runs ``init`` once per backup server and registers a separate
 client UUID and SSH key. The backup administrator authorizes each public key
-for its client UUID. By default, ``init --path`` writes the backup-set file
-under the user's ``~/.config/8472backup/``. Use ``P8472BACKUP_CONFIG_DIR`` to
-select a different directory.
+for its client UUID. By default, ``init --path`` writes the backup-set file to
+``/etc/8472backup/`` for ``root`` and ``~/.config/8472backup/`` for other
+users. Use ``P8472BACKUP_CONFIG_DIR`` to select a different directory.
 
 The Debian and Fedora client packages provide ``/etc/8472backup`` with owner
 and group ``root:root`` and mode ``0755``. Use mode ``0644`` for a shared

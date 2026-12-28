@@ -14,6 +14,7 @@ import pytest
 
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client import main, repository_operations, ssh, state
+from p8472backup.client.config import find_config_dir
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.common.log import Log
@@ -124,8 +125,16 @@ def test_user_state_rejects_a_writable_parent(client_home: Path, monkeypatch: py
             pytest.fail("Unsafe state directory was accepted")
 
 
-def test_init_path_writes_user_set_and_reads_system_client_settings(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("uid", "destination"),
+    ((0, "etc/8472backup"), (1000, ".config/8472backup"), (0, "override")),
+    ids=("root", "non-root", "override"),
+)
+def test_init_path_writes_set_and_reads_system_client_settings(client_home: Path, monkeypatch: pytest.MonkeyPatch, uid: int, destination: str) -> None:
     monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    directory = client_home / destination
+    if destination == "override":
+        monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(directory))
     system = client_home / "etc/8472backup"
     system.mkdir(parents=True)
     system_config = system / "client.toml"
@@ -135,15 +144,21 @@ def test_init_path_writes_user_set_and_reads_system_client_settings(client_home:
 
     with (
         patch("p8472backup.common.config._SYSTEM_CONFIG_DIR", system),
+        patch("p8472backup.common.config.geteuid", return_value=uid),
+        patch.object(repository_operations, "geteuid", return_value=uid),
         patch.object(repository_operations, "verify_ssh_host", return_value=("backup.example.net", ["ssh"])) as verify,
         patch.object(RepositoryOperations, "_init_repository") as register,
     ):
         RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=True, unattended=True, client_id=UUID(int=1), path=str(client_home / "Documents"))
+        assert find_config_dir() == directory
 
-    set_file = client_home / ".config/8472backup/Documents.toml"
+    set_file = directory / "Documents.toml"
     assert S_IMODE(set_file.stat().st_mode) == 0o600
     assert not (client_home / ".config/8472backup/client.toml").exists()
-    assert sorted(path.name for path in system.iterdir()) == ["client.toml", "ssh.conf"]
+    expected_system_files = {"client.toml", "ssh.conf"}
+    if directory == system:
+        expected_system_files.add("Documents.toml")
+    assert {path.name for path in system.iterdir()} == expected_system_files
     assert verify.await_args is not None
     assert verify.await_args.kwargs["ssh_config"] == system / "ssh.conf"
     register.assert_awaited_once()

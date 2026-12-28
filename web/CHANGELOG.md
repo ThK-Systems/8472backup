@@ -1,3 +1,6 @@
+### [28.12.2026]
+- Document the default backup-set directory for root in the Quick Start.
+
 ### [27.12.2026]
 - Release `0.3.5`
 - Add Multi-User to the hero feature line before the license.

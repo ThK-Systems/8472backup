@@ -199,7 +199,7 @@ fusermount3 -u /mnt/backup</code></pre>
 
           <h3>1. Initialize the client</h3>
           <pre><code>8472backup init backup-server.example.net --path "$HOME/Documents"</code></pre>
-          <p>If prompted, verify the SSH host key fingerprint against the server console and confirm it. On a fresh setup, the client then creates <code>$HOME/.config/8472backup/Documents.toml</code> with the source path. Then authorize the client key on the server. Initialization registers the set and saves the client state locally.</p>
+          <p>If prompted, verify the SSH host key fingerprint against the server console and confirm it. By default, the client creates <code>Documents.toml</code> in <code>/etc/8472backup</code> for <code>root</code> and in <code>$HOME/.config/8472backup</code> for other users. Then authorize the client key on the server. Initialization registers the set and saves the client state locally.</p>
 
           <h3>2. Run the backup</h3>
           <pre><code>8472backup backup</code></pre>

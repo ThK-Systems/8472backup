@@ -18,15 +18,17 @@ from p8472backup.common import config as common_config
 from p8472backup.common.log import Log
 
 
-def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("uid", (0, 1000), ids=("root", "non-root"))
+def test_find_config_dir_uses_priority_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uid: int) -> None:
     override = tmp_path / "override"
     user_config = tmp_path / ".config" / "8472backup"
     system_config = tmp_path / "etc" / "8472backup"
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", "~/override")
     monkeypatch.setattr(common_config, "_SYSTEM_CONFIG_DIR", system_config)
+    monkeypatch.setattr(common_config, "geteuid", lambda: uid)
 
-    directories = (override, user_config, system_config)
+    directories = (override, system_config, user_config) if uid == 0 else (override, user_config, system_config)
     for directory in directories:
         directory.mkdir(parents=True)
         (directory / "set.toml").touch()

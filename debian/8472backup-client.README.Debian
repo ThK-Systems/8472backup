@@ -3,9 +3,10 @@
 
 Put system-wide client settings in /etc/8472backup/client.toml with mode 0644.
 Use mode 0600 for the other files under /etc/8472backup. Users can put their
-own client.toml and backup sets under ~/.config/8472backup. Non-root users
-can select only backup sets whose files they own. Example files are installed
-in the examples directory.
+own client.toml and backup sets under ~/.config/8472backup. When run as root,
+init --path creates backup sets under /etc/8472backup by default. Non-root
+users can select only backup sets whose files they own. Example files are
+installed in the examples directory.
 
 The client uses SSH to connect to the server. Run init and subsequent
 commands as the same client user. The client stores registration state

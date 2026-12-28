@@ -30,7 +30,7 @@ RETENTION_SUFFIXES = {"hours": "h", "days": "d", "weeks": "w", "months": "M", "q
 
 def find_config_dir() -> Path | None:
     """Return the first directory containing backup sets for the current user."""
-    for directory in config_directories():
+    for directory in config_directories(prefer_system_for_root=True):
         try:
             if backup_set_files(directory):
                 return directory
