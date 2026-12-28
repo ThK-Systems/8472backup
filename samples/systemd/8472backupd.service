@@ -9,7 +9,9 @@ Type=exec
 # Use the account's home directory for the SSH configuration and keys.
 User=_8472backup
 Group=_8472backup
-# Adjust the absolute path for a different installation location.
+# Host keys belong to the system SSH listener and are prepared as root.
+# Adjust PYTHONPATH and ExecStart for a different installation location.
+ExecStartPre=+/usr/bin/env PYTHONPATH=/usr/share/8472backup-server /usr/bin/python3 -sP -m p8472backup.server.ssh_host_key
 # Install outside /home, /root and /run/user when using ProtectHome=yes.
 ExecStart=/usr/bin/8472backupd
 

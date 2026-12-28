@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Prepare the hybrid SSH host key on server startup and report missing SSH listener settings in the service journal.
 - Point to the server firewall and the `_8472backup` SSH account when `init` cannot connect to the server over SSH.
 - Explain how to create a backup set when `init` finds none.
 - Add `8472backup snapshot-info` to show the logical and exclusive stored sizes of a published snapshot with aligned size and byte-count columns.

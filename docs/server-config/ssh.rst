@@ -26,11 +26,16 @@ Enable PAM with ``UsePAM yes`` for the service account. Require public-key
 authentication and disable password and keyboard-interactive authentication.
 Keep administrative SSH access in its own listener configuration.
 
-Generate the hybrid host key with ``sudo ssh-keygen -A`` and select
-``/etc/ssh/ssh_host_mldsa44_ed25519_key`` with ``HostKey``. Allow
+The packaged systemd service creates ``/etc/ssh/ssh_host_mldsa44_ed25519_key``
+at startup if the default SSH configuration has no usable hybrid key and the
+file is missing. It reuses existing keys and logs configuration problems in
+the service journal. Reload a running SSH listener after provisioning its
+key. For a manually configured listener, ``sudo ssh-keygen -A`` generates
+missing default host keys. Select the key's path with ``HostKey``. Allow
 ``mlkem768x25519-sha256`` in ``KexAlgorithms`` and ``ssh-mldsa44-ed25519`` in
 both ``HostKeyAlgorithms`` and ``PubkeyAcceptedAlgorithms``. Validate the
-listener's configuration with ``sudo sshd -t -f PATH`` before starting it.
+listener's configuration with ``sudo sshd -t -f PATH`` before starting or
+reloading it.
 
 Client authorization
 --------------------

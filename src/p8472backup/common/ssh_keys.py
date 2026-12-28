@@ -109,13 +109,16 @@ def check_private_key(path: Path) -> None:
         raise PermissionError(f"SSH file must be a regular file owned by the current user with mode 0600: {path}")
 
 
-def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = SSH_KEY_TYPE) -> tuple[Path, bytes]:
+def ensure_ssh_key_pair(name: str, *, comment: str, key_type: str = SSH_KEY_TYPE, directory: Path | None = None) -> tuple[Path, bytes]:
     """Create or reuse an SSH identity and publish its matching public key."""
-    directory = ssh_directory()
+    directory = ssh_directory() if directory is None else directory
     private = directory / name
     public = private.with_suffix(".pub")
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise PermissionError(f"SSH directory must be owned and writable only by the current user: {directory}")
         flock(directory_fd, LOCK_EX)
         created = not private.exists(follow_symlinks=False)
         if created:
