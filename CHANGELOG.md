@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Cache chunk IDs on the client to avoid reading unchanged files again on subsequent backups.
 - Register new configured backup sets automatically when named in `8472backup backup NAME` on an initialized client.
 - Prefer `/etc/8472backup` when creating or looking up backup sets as root.
 - Provision new Debian and Fedora service accounts for SSH public-key login with `UsePAM no`.

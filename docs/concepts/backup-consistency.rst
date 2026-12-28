@@ -4,11 +4,12 @@ Backup Consistency
 What a backup captures
 ----------------------
 
-8472backup reads the source files in a backup set over the course of a run.
+8472backup examines the source files in a backup set over the course of a run.
 It checks each regular file's size and modification and change timestamps
-around the read and aborts when these checks detect a change. Files can still
-be read at different times. Two individually readable files can represent
-different stages of the same application update.
+around reads and aborts when these checks detect a change. For an unchanged
+file, it may reuse cached chunk IDs after checking the device, inode, size,
+and change time. Files can be examined at different times. Two files can
+represent different stages of the same application update.
 
 The server publishes the backup snapshot as a single completed recovery
 point after storing its required objects. That publication records the file

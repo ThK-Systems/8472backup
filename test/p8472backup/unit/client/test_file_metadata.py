@@ -100,7 +100,9 @@ def test_snapshot_metadata_restores_directory_and_inode_attributes(tmp_path: Pat
 
     async def read_data(references: Iterable[tuple[ObjectId, int]]) -> AsyncGenerator[ArchiveContent]:
         for object_id, _ in references:
-            yield objects[object_id]
+            content = objects[object_id]
+            assert isinstance(content, DataContent)
+            yield content
 
     destination = tmp_path / "destination"
     status = _RestoredMetadata()

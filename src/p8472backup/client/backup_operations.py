@@ -18,12 +18,13 @@ from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
 from p8472backup.archive.compression import COMPRESSION_ALGORITHMS, COMPRESSION_NONE, padme_size
-from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.datacontent import DATA_CONTENT_HEADER_SIZE, DataContent
 from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash, identify_content
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_client_config, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
+from p8472backup.client.file_cache import CachedChunk, FileCache, FileChunks, file_stamp
 from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.source_selection import iter_backup_entries
@@ -94,6 +95,24 @@ def _entry_metadata(path: Path, info: os.stat_result, entry_type: str, *, fd: in
         metadata["hardlink"] = f"{info.st_dev}:{info.st_ino}:{info.st_ctime_ns}"
         metadata["nlink"] = info.st_nlink
     return metadata
+
+
+def _read_cached_chunk(chunk: CachedChunk, object_id: ObjectId, id_key: bytes, id_hash: ObjectIdHash) -> DataContent:
+    """Re-read and verify a cached chunk requested by the server."""
+    with _open_regular_file(chunk.path) as (source, opened):
+        if file_stamp(opened) != chunk.stamp:
+            raise ValueError(f"Backup source changed while reading: {chunk.path}")
+        source.seek(chunk.offset)
+        data = bytearray()
+        while len(data) < chunk.size:
+            block = source.read(chunk.size - len(data))
+            if not block:
+                raise ValueError(f"Backup source changed while reading: {chunk.path}")
+            data.extend(block)
+        content = bytes(data)
+        if file_stamp(os.fstat(source.fileno())) != chunk.stamp or identify_content(id_key, TYPE_DATA, content, id_hash=id_hash) != object_id:
+            raise ValueError(f"Backup source changed while reading: {chunk.path}")
+    return DataContent(COMPRESSION_NONE, chunk.size, content)
 
 
 def _validate_snapshot_comment(comment: str | None) -> None:
@@ -199,7 +218,8 @@ class BackupOperations:
         id_key = derive_id_key(encryption_key, client_id=client_id, key_id=key_id, id_hash=id_hash)
         session = WriteSession(encryption_key, client_id=client_id, key_id=key_id)
         with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key, id_hash)) as contents:
-            for identity, content, _ in contents:
+            for identity, entry, _ in contents:
+                content = cast("ArchiveContent", entry)
                 try:
                     obj, body = session.encrypt_content(content, id_key, compression=compression, pad=pad, identity=identity)
                 except OverflowError:
@@ -208,7 +228,7 @@ class BackupOperations:
                 yield obj, BytesIO(body)
 
     @staticmethod
-    def _iter_snapshot_contents(set_file: Path, settings: dict[str, object], id_key: bytes, id_hash: ObjectIdHash) -> Generator[tuple[tuple[int, ObjectId], ArchiveContent, int]]:
+    def _iter_snapshot_contents(set_file: Path, settings: dict[str, object], id_key: bytes, id_hash: ObjectIdHash, *, file_cache: FileCache | None = None) -> Generator[tuple[tuple[int, ObjectId], ArchiveContent | CachedChunk, int]]:
         """Identify plaintext contents from children through the final snapshot root."""
         from p8472backup.client.chunker import iter_chunks
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
@@ -245,7 +265,8 @@ class BackupOperations:
             path, metadata, children = directories.pop()
             return entry_record(path, MetaContent(metadata, children=children))
 
-        for entries in iter_backup_sources(set_file, settings):
+        skip_directory = file_cache.directory if file_cache is not None else None
+        for entries in iter_backup_sources(set_file, settings, skip_directory=skip_directory):
             for path in entries:
                 # Selection visits parents first. Close each directory after its last child.
                 while directories and directories[-1][0] != path.parent:
@@ -277,7 +298,6 @@ class BackupOperations:
                     yield entry_record(path, MetaContent(metadata))
                     continue
 
-                chunk_ids: list[ObjectId] = []
                 size = 0
                 with _open_regular_file(path) as (source, opened):
                     if not os.path.samestat(info, opened):
@@ -285,16 +305,29 @@ class BackupOperations:
                     metadata = _entry_metadata(path, opened, entry_type, fd=source.fileno())
                     if holes := read_holes(source.fileno(), opened.st_size):
                         metadata["holes"] = holes
-                    for chunk in iter_chunks(source, buffer=buffer):
-                        size += len(chunk)
-                        identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
-                        chunk_ids.append(identity[1])
-                        yield identity, content, record_size
+                    stamp = file_stamp(opened)
+                    cached = file_cache.lookup(path, stamp, max_chunk_size=MAX_CHUNK_SIZE) if file_cache is not None else None
+                    chunks: FileChunks
+                    if cached is None:
+                        chunks = []
+                        for chunk in iter_chunks(source, buffer=buffer):
+                            size += len(chunk)
+                            identity, content, record_size = identified(DataContent(COMPRESSION_NONE, len(chunk), chunk))
+                            chunks.append((identity[1], len(chunk)))
+                            yield identity, content, record_size
+                    else:
+                        chunks = cached
+                        for object_id, length in chunks:
+                            record_size = HEADER_SIZE + ENCRYPTED_BODY_OVERHEAD + DATA_CONTENT_HEADER_SIZE + length
+                            yield (TYPE_DATA, object_id), CachedChunk(path, stamp, size, length), record_size
+                            size += length
                     after = os.fstat(source.fileno())
-                    if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or after.st_ctime_ns != opened.st_ctime_ns or after.st_size != opened.st_size:
+                    if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or file_stamp(after) != stamp:
                         raise ValueError(f"Backup source changed while reading: {path}")
+                if file_cache is not None:
+                    file_cache.remember(path, stamp, chunks)
                 metadata["size"] = size
-                yield entry_record(path, MetaContent(metadata, tuple(chunk_ids)))
+                yield entry_record(path, MetaContent(metadata, tuple(object_id for object_id, _ in chunks)))
 
             while directories:
                 yield finish_directory()
@@ -388,17 +421,21 @@ class BackupOperations:
                     await asyncio.sleep(retry_seconds)
                 else:
                     break
+            key_id = state.key_id_for_set(set_id)
+            id_hash = state.backup_set_hashes[name]
+            cache_path = Path.home() / ".cache" / "8472backup" / f"files-v1-{state.client_id}-{set_id}-{key_id}-{id_hash.value}.sqlite3"
             snapshot_id, prune_status = await BackupOperations.upload_backup(
                 set_file,
                 set_id,
                 encryption_key,
                 client_id=state.client_id,
-                key_id=state.key_id_for_set(set_id),
-                id_hash=state.backup_set_hashes[name],
+                key_id=key_id,
+                id_hash=id_hash,
                 command=command,
                 settings=settings,
                 client_config=client_config,
                 comment=comment,
+                cache_path=cache_path,
             )
             return snapshot_id
         except BackupCleanupRequiredError as blocked:
@@ -437,6 +474,7 @@ class BackupOperations:
         settings: dict[str, object] | None = None,
         client_config: dict[str, dict[str, object]] | None = None,
         comment: str | None = None,
+        cache_path: Path | None = None,
     ) -> tuple[UUID, PruneStatus]:
         """Upload requested bodies and return the committed UUID and prune status."""
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
@@ -471,8 +509,8 @@ class BackupOperations:
         # Leave room for the chunker buffer and for compression and encryption copies.
         buffer_budget = max(1, min(MAX_UPLOAD_BATCH_BYTES, (headroom - MAX_CHUNK_SIZE) // 3))
         batch_budget = buffer_budget // window
-        pending: list[tuple[FrameHeader, dict[ObjectId, tuple[int, ArchiveContent]]]] = []
-        batch: dict[ObjectId, tuple[int, ArchiveContent]] = {}
+        pending: list[tuple[FrameHeader, dict[ObjectId, tuple[int, ArchiveContent | CachedChunk]]]] = []
+        batch: dict[ObjectId, tuple[int, ArchiveContent | CachedChunk]] = {}
         buffered = batch_size = 0
 
         async with AsyncExitStack() as connections:
@@ -486,6 +524,7 @@ class BackupOperations:
                 else:
                     break
 
+            file_cache = connections.enter_context(closing(FileCache(cache_path))) if cache_path is not None else None
             last_transfer = monotonic()
 
             async def upload_pending() -> None:
@@ -496,6 +535,8 @@ class BackupOperations:
                     blocks: list[bytes] = []
                     for object_id in missing:
                         object_type, content = group[object_id]
+                        if isinstance(content, CachedChunk):
+                            content = _read_cached_chunk(content, object_id, id_key, id_hash)
                         blocks.extend(seal((object_type, object_id), content))
                     if blocks:
                         await connection.request(Action.BACKUP, 0, payload=tuple(blocks), sub_action=BackupSubAction.UPLOAD_OBJECTS, timeout=60)
@@ -513,16 +554,20 @@ class BackupOperations:
                     if len(pending) == window:
                         await upload_pending()
 
-            with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key, id_hash)) as contents:
+            with closing(BackupOperations._iter_snapshot_contents(set_file, settings, id_key, id_hash, file_cache=file_cache)) as contents:
                 for identity, content, size in contents:
                     object_type, object_id = identity
                     if object_type == TYPE_SNAPSHOT:
                         await announce_batch()
                         await upload_pending()
-                        receipt = await connection.request(Action.BACKUP, BACKUP_FINISH_REPLY_BYTES, payload=seal(identity, content), sub_action=BackupSubAction.FINISH, close_input=True, timeout=None)
+                        receipt = await connection.request(Action.BACKUP, BACKUP_FINISH_REPLY_BYTES, payload=seal(identity, cast("ArchiveContent", content)), sub_action=BackupSubAction.FINISH, close_input=True, timeout=None)
                         if len(receipt) != BACKUP_FINISH_REPLY_BYTES:
                             raise ValueError("Invalid backup completion response length")
-                        return UUID(bytes=receipt[:UUID_BYTES]), PruneStatus(receipt[UUID_BYTES])
+                        snapshot_id = UUID(bytes=receipt[:UUID_BYTES])
+                        prune_status = PruneStatus(receipt[UUID_BYTES])
+                        if file_cache is not None:
+                            file_cache.publish()
+                        return snapshot_id, prune_status
                     # Identical chunks can leave the batch unchanged while the server waits for a frame.
                     if (batch or pending) and monotonic() - last_transfer >= _BACKUP_BATCH_FLUSH_SECONDS:
                         await announce_batch()

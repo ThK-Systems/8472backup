@@ -4,11 +4,17 @@ Performance
 Backup time and transfer size
 -----------------------------
 
-A backup traverses the selected paths and reads file data to identify chunks.
-That work still takes time on an incremental run. Source disk speed, directory
-and file counts, and the cost of scanning and hashing affect how fast the
-client can discover what needs to be backed up. See :doc:`python-and-cython`
-and :doc:`always-incremental`.
+A backup traverses the selected paths and reads their metadata every run.
+The client uses a local file cache under ``$HOME/.cache/8472backup/`` to reuse
+chunk IDs for unchanged files. The cache is scoped to the repository, backup
+set, and key domain. Files with a recent change time are read from their
+source. After a successful backup, the client publishes an updated cache.
+The client skips its cache directory during backup. You can delete the cache
+at any time. The next run reads the source data and rebuilds it.
+
+Source disk speed, directory and file counts, and the cost of scanning and
+hashing still affect run time. See :doc:`python-and-cython` and
+:doc:`always-incremental`.
 
 The client sends batches of object IDs so the server can identify data it
 already holds. It can have multiple batches outstanding to reduce time waiting

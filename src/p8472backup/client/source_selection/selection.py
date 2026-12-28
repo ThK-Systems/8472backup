@@ -148,17 +148,20 @@ def iter_backup_entries(set_file: Path, *, server: str | None = None, settings: 
         yield from entries
 
 
-def iter_backup_sources(set_file: Path, settings: dict[str, object]) -> Iterator[Iterator[Path]]:
+def iter_backup_sources(set_file: Path, settings: dict[str, object], *, skip_directory: Path | None = None) -> Iterator[Iterator[Path]]:
     """Yield the entries of each selected source independently."""
     exclusions = cast("dict[str, list[str]]", settings.get("exclusions", {}))
     rules = _load_rules(set_file, exclusions)
     markers = exclusions.get("exclude_if_present", [])
     common = cast("dict[str, object]", settings["common"])
     paths = dict.fromkeys(Path(abspath(set_file.parent / Path(location).expanduser())) for location in cast("list[str]", common["paths"]))
-    roots = {path: S_ISDIR(path.lstat().st_mode) for path in paths}
+    skipped = skip_directory.resolve() if skip_directory is not None else None
+    roots = {path: S_ISDIR(path.lstat().st_mode) for path in paths if skipped is None or not (path.parent.resolve() / path.name).is_relative_to(skipped)}
     boundaries: set[Path] = set()
-    if common.get("one_file_system", False):
-        mounts = _mount_points()
+    mounts = _mount_points() if common.get("one_file_system", False) else set()
+    if skipped is not None:
+        mounts.add(skipped)
+    if mounts:
         for root, is_directory in roots.items():
             if is_directory:
                 resolved = root.resolve()

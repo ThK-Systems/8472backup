@@ -6,6 +6,7 @@ import os
 import re
 import signal
 import sys
+import time
 import tomllib
 from base64 import b64decode, b64encode
 from collections import Counter
@@ -34,7 +35,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, snapshot_operations, state as client_state
+from p8472backup.client import backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, snapshot_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
@@ -124,6 +125,88 @@ def test_backup_announces_hmac_ids_on_one_connection(tmp_path: Path, connector_e
     assert not list((repository.snapshots_root / str(set_id)).glob(".in-progress-*"))
     with service.locked_repository(tmp_path, client_id) as (current, lock):
         assert service.read_prune_rule(current, current.get_active_backup_set(set_id), lock) == "2d"
+
+
+def test_push_reuses_cached_chunks_and_supplies_missing_bodies(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    monkeypatch.setattr(file_cache, "time_ns", lambda: time.time_ns() + 10_000_000_000)
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    key = bytes(KEY_SIZE)
+    id_key = encryption.derive_id_key(key, client_id=client_id, key_id=key_id)
+    source = tmp_path / "source"
+    source.mkdir()
+    data = b"backup dataset"
+    source_file = source / "file"
+    source_file.write_bytes(data)
+    cache_path = source / ".cache" / "8472backup" / "test.sqlite3"
+    set_file = tmp_path / "set.toml"
+    set_file.write_text('[common]\npaths = ["source"]\n', encoding="utf-8")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    def small_chunks(stream: BinaryIO, *, buffer: bytearray | None = None) -> Iterator[bytes]:
+        while chunk := stream.read(4):
+            yield chunk
+
+    async def upload(facade: ServerFacade) -> UUID:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            snapshot_id, _ = await BackupOperations.upload_backup(set_file, set_id, key, client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command, cache_path=cache_path)
+        return snapshot_id
+
+    def restored_file(facade: ServerFacade, snapshot_id: UUID) -> bytes:
+        with facade.restore(client_id, set_id, snapshot_id) as reader:
+
+            def read(object_id: ObjectId, object_type: int) -> ArchiveContent:
+                body = BytesIO()
+                header = reader.read_object(object_id, body)
+                return encryption.decrypt_content(key, id_key, header, body.getvalue(), client_id=client_id, key_id=key_id, expected_id=object_id, expected_type=object_type)
+
+            root = read(reader.root_id, TYPE_SNAPSHOT)
+            assert isinstance(root, SnapshotRootContent)
+            directory = read(root.metadata_ids[0], TYPE_METADATA)
+            assert isinstance(directory, MetaContent)
+            cache_directory = read(directory.children[b".cache"], TYPE_METADATA)
+            assert isinstance(cache_directory, MetaContent) and not cache_directory.children
+            entry = read(directory.children[b"file"], TYPE_METADATA)
+            assert isinstance(entry, MetaContent)
+            result = bytearray()
+            for object_id in entry.chunk_ids:
+                chunk = read(object_id, TYPE_DATA)
+                assert isinstance(chunk, DataContent)
+                result.extend(chunk.data)
+            return bytes(result)
+
+    (tmp_path / "first").mkdir()
+    (tmp_path / "second").mkdir()
+    first = ServerFacade(tmp_path / "first", server_fqdn="backup.example.net")
+    second = ServerFacade(tmp_path / "second", server_fqdn="backup.example.net")
+    for facade in (first, second):
+        facade.init_repository(client_id, {set_id: key_id})
+
+    with patch.object(chunker, "iter_chunks", side_effect=small_chunks) as chunk_source, patch.object(backup_client, "_read_cached_chunk", wraps=backup_client._read_cached_chunk) as reread:
+        assert restored_file(first, asyncio.run(upload(first))) == data
+        chunk_source.assert_called_once()
+        chunk_source.reset_mock()
+        assert restored_file(first, asyncio.run(upload(first))) == data
+        chunk_source.assert_not_called()
+        reread.assert_not_called()
+
+        assert restored_file(second, asyncio.run(upload(second))) == data
+        chunk_source.assert_not_called()
+        assert reread.call_count == 4
+        reread.reset_mock()
+
+        before = source_file.stat()
+        source_file.write_bytes(data.upper())
+        os.utime(source_file, ns=(before.st_atime_ns, before.st_mtime_ns))
+        after = source_file.stat()
+        assert after.st_mtime_ns == before.st_mtime_ns and after.st_ctime_ns != before.st_ctime_ns
+        assert restored_file(second, asyncio.run(upload(second))) == data.upper()
+        chunk_source.assert_called_once()
+        reread.assert_not_called()
 
 
 @pytest.mark.parametrize(("comment", "error"), ((42, "Invalid snapshot comment"), ("x" * 41, "Snapshot comment must be at most 40 characters")))
@@ -3380,6 +3463,8 @@ def test_named_backup_registers_a_configured_set(tmp_path: Path, prepared_init_e
             set_id = state.backup_sets["second"]
             assert state.key_id_for_set(set_id) == state.default_key_id
             assert state.backup_set_hashes["second"] == ObjectIdHash.BLAKE3
+            cache_dir = Path(prepared_init_environment["HOME"]) / ".cache" / "8472backup"
+            assert sorted(path.name for path in cache_dir.iterdir()) == sorted(f"files-v1-{state.client_id}-{identifier}-{state.default_key_id}-blake3.sqlite3" for identifier in state.backup_sets.values())
             (backup_set,) = (entry for entry in facade.list(state.client_id).backup_sets if entry.name == "second")
             (published,) = backup_set.snapshots
             if quiet:

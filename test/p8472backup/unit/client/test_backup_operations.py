@@ -25,11 +25,24 @@ from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.chunker import iter_chunks
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, decrypt_content, derive_id_key, protect_key, unprotect_key
+from p8472backup.client.file_cache import CachedChunk, file_stamp
 from p8472backup.client.state import ClientState
 from p8472backup.protocol.header import Action, FrameHeader, PruneStatus
 from p8472backup.server import metadata_recovery, trusted_time
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.trusted_time import TrustedTime
+
+
+@pytest.mark.parametrize("mismatch", ("stamp", "length", "object_id"))
+def test_missing_cached_chunk_requires_matching_source(tmp_path: Path, mismatch: str) -> None:
+    path = tmp_path / "file"
+    path.write_bytes(b"data")
+    stamp = file_stamp(path.stat())
+    if mismatch == "stamp":
+        stamp = (stamp[0], stamp[1], stamp[2], stamp[3] - 1)
+    reference = CachedChunk(path, stamp, 0, 5 if mismatch == "length" else 4)
+    with pytest.raises(ValueError, match="Backup source changed while reading"):
+        backup_client._read_cached_chunk(reference, b"x" * 32, bytes(32), ObjectIdHash.BLAKE3)
 
 
 @pytest.mark.parametrize("failure", ("", "client-before", "transfer", "set-after"))
