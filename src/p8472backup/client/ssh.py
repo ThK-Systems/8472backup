@@ -148,15 +148,13 @@ async def _verify_host_key(
     command = ssh_command(alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts if pinned else None, port=port)
     probe_args = ["-v", "-o", "PreferredAuthentications=none", "--", server, "8472backup-connector"]
     _, _, diagnostic = await _command_output(*command, *probe_args)
-    if pin_alias is not None:
-        if b"SSH2_MSG_SERVICE_ACCEPT received" in diagnostic:
+    verified = b"SSH2_MSG_SERVICE_ACCEPT received" in diagnostic
+    if pin_alias is not None and (verified or re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic)):
+        if verified:
             offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
             if offered is None:
                 raise ValueError("Unable to read the SSH host key fingerprint")
             fingerprint = offered[2].decode("ascii")
-        elif not re.search(rb"No [^\r\n]+ host key is known for [^\r\n]+ and you have requested strict checking\.", diagnostic):
-            lines = diagnostic.decode(errors="replace").splitlines()
-            raise ValueError(f"SSH host verification failed: {lines[-1] if lines and lines[-1].isprintable() else 'no SSH response'}")
         elif ip_address(ip).is_loopback:
             try:
                 fingerprint = _fingerprint(local_host_public_key().split()[1])
@@ -191,11 +189,15 @@ async def _verify_host_key(
             raise ValueError("The SSH server did not present a host key matching the trusted fingerprint")
         command = ssh_command(pin_alias, ip, ssh_config=ssh_config, pinned_hosts=known_hosts, port=port)
         _, _, diagnostic = await _command_output(*command, *probe_args)
+        verified = b"SSH2_MSG_SERVICE_ACCEPT received" in diagnostic
 
-    if b"SSH2_MSG_SERVICE_ACCEPT received" not in diagnostic:
+    if not verified:
         lines = diagnostic.decode(errors="replace").splitlines()
         detail = lines[-1] if lines and lines[-1].isprintable() else "no SSH response"
-        raise ValueError(f"SSH host verification failed: {detail}")
+        message = f"SSH host verification failed: {detail}"
+        if detail.startswith("ssh: connect to host "):
+            message += "\nCheck that the server firewall allows SSH from this client and that sshd allows the '_8472backup' user."
+        raise ValueError(message)
     if fingerprint is not None:
         offered = _HOST_KEY_FINGERPRINT.search(diagnostic)
         if offered is None or offered[2].decode("ascii") != fingerprint:

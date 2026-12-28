@@ -218,6 +218,33 @@ def test_init_suggests_source_path_when_only_client_settings_exist(client_home: 
     prepare.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("detail", "connection_error"),
+    (
+        ("ssh: connect to host 192.0.2.42 port 22: Connection timed out", True),
+        ("ssh: connect to host 192.0.2.42 port 22: Connection refused", True),
+        ("Host key verification failed.", False),
+    ),
+)
+def test_init_adds_ssh_connection_hint_to_stderr(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: str, connection_error: bool) -> None:
+    monkeypatch.setenv("P8472BACKUP_CONFIG_DIR", str(client_home / "config"))
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.client.init"))
+
+    with (
+        patch.object(repository_operations, "find_client_config", return_value=None),
+        patch.object(ssh, "_command_output", return_value=(255, b"", (detail + "\n").encode())),
+        patch("builtins.input", return_value="y"),
+        pytest.raises(SystemExit) as failure,
+    ):
+        main.main(["init", "backup", "--path", str(client_home)])
+
+    assert failure.value.code == 1
+    expected_error = f"ERROR Init failed: SSH host verification failed: {detail}\n"
+    if connection_error:
+        expected_error += "Check that the server firewall allows SSH from this client and that sshd allows the '_8472backup' user.\n"
+    assert capsys.readouterr() == ("", expected_error)
+
+
 @pytest.mark.parametrize("prepared", (False, True), ids=("managed", "prepared"))
 def test_init_path_rejects_untrusted_host_before_writing_state_or_backup_set(client_home: Path, monkeypatch: pytest.MonkeyPatch, prepared: bool) -> None:
     source = client_home / "documents"
