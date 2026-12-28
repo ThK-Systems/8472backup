@@ -124,7 +124,10 @@ case "$state" in
                 )
                 ;;
             backup|backup-all)
-                completion_options+=('--comment=[Add a snapshot comment]:comment:_nothing')
+                completion_options+=(
+                    '--comment=[Add a snapshot comment]:comment:_nothing'
+                    '--files-cache=[Select the file cache mode]:mode:(disabled)'
+                )
                 [[ $words[1] == backup ]] && completion_options+=('1:backup set:_nothing')
                 ;;
             show-set-config|remove-set) completion_options+=('1:backup set:_nothing') ;;

@@ -83,6 +83,7 @@ def main(argv: list[str] | None = None) -> None:
     backup_all = commands.add_parser("backup-all", help="Back up all active sets on all registered servers")
     for backup_command in (backup, backup_all):
         backup_command.add_argument("--comment", metavar="TEXT", help=f"Add a snapshot comment of up to {MAX_SNAPSHOT_COMMENT_CHARS} characters")
+        backup_command.add_argument("--files-cache", choices=("disabled",), help="Read all file contents without using the local file cache")
         backup_command.add_argument("--quiet", action="store_true", help=quiet_help)
     list_command = commands.add_parser("list", parents=[server_options], help="List published snapshots")
     list_command.add_argument("--set", dest="set_name", metavar="NAME", help="List only this registered backup set")
@@ -190,9 +191,9 @@ def main(argv: list[str] | None = None) -> None:
                 case "remove-snapshot":
                     operations.remove_snapshot(args.snapshot, server=args.server)
                 case "backup":
-                    asyncio.run(BackupOperations.push(args.name, server=args.server, comment=args.comment))
+                    asyncio.run(BackupOperations.push(args.name, server=args.server, comment=args.comment, use_file_cache=args.files_cache != "disabled"))
                 case "backup-all":
-                    asyncio.run(BackupOperations.push_all(comment=args.comment))
+                    asyncio.run(BackupOperations.push_all(comment=args.comment, use_file_cache=args.files_cache != "disabled"))
                 case "list":
                     BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
                 case "list-paths":

@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Exclude entries at or after the newest freshly read file change time from the file cache and add `--files-cache=disabled` to `backup` and `backup-all`.
 - Report unknown client commands with a short error and a hint to run `--help`.
 - Cache chunk IDs on the client to avoid reading unchanged files again on subsequent backups.
 - Register new configured backup sets automatically when named in `8472backup backup NAME` on an initialized client.

@@ -325,7 +325,7 @@ class BackupOperations:
                     if size != opened.st_size or after.st_mtime_ns != opened.st_mtime_ns or file_stamp(after) != stamp:
                         raise ValueError(f"Backup source changed while reading: {path}")
                 if file_cache is not None:
-                    file_cache.remember(path, stamp, chunks)
+                    file_cache.remember(path, stamp, chunks, read_content=cached is None)
                 metadata["size"] = size
                 yield entry_record(path, MetaContent(metadata, tuple(object_id for object_id, _ in chunks)))
 
@@ -339,7 +339,7 @@ class BackupOperations:
         yield identified(SnapshotRootContent({"backup_config": settings, "hash": id_hash.value}, tuple(object_id for _, object_id in roots)))
 
     @staticmethod
-    async def push(name: str | None = None, *, server: str | None, comment: str | None = None) -> UUID | None:
+    async def push(name: str | None = None, *, server: str | None, comment: str | None = None, use_file_cache: bool = True) -> UUID | None:
         """Back up one push set or run all active sets sequentially."""
         _validate_snapshot_comment(comment)
         with locked_client_state(server) as (_, state, _):
@@ -348,12 +348,12 @@ class BackupOperations:
         if name is not None:
             if name not in state.backup_sets:
                 state = await RepositoryOperations().add_set(name, server=state.fqdn or state.ip)
-            return await BackupOperations._backup_set(name, state, server=server, comment=comment)
-        await BackupOperations._backup_sets(state, server=server, comment=comment)
+            return await BackupOperations._backup_set(name, state, server=server, comment=comment, use_file_cache=use_file_cache)
+        await BackupOperations._backup_sets(state, server=server, comment=comment, use_file_cache=use_file_cache)
         return None
 
     @staticmethod
-    async def push_all(*, comment: str | None = None) -> None:
+    async def push_all(*, comment: str | None = None, use_file_cache: bool = True) -> None:
         """Run the usual backup for each active registered server in order."""
         _validate_snapshot_comment(comment)
         servers = registered_servers(active_only=True, require_state=True)
@@ -364,7 +364,7 @@ class BackupOperations:
         for server in servers:
             Log.info("Backing up to %s.", server)
             try:
-                await BackupOperations.push(server=server, comment=comment)
+                await BackupOperations.push(server=server, comment=comment, use_file_cache=use_file_cache)
             except SystemExit as error:
                 if error.code != 1:
                     raise
@@ -377,7 +377,7 @@ class BackupOperations:
             raise SystemExit(1)
 
     @staticmethod
-    async def _backup_sets(state: ClientState, *, server: str | None, comment: str | None) -> None:
+    async def _backup_sets(state: ClientState, *, server: str | None, comment: str | None, use_file_cache: bool) -> None:
         """Try each active set and report failure if any backup fails."""
         names = sorted(state.backup_sets.keys() - state.deleted_backup_sets)
         if not names:
@@ -385,7 +385,7 @@ class BackupOperations:
         failed = False
         for name in names:
             try:
-                await BackupOperations._backup_set(name, state, server=server, comment=comment)
+                await BackupOperations._backup_set(name, state, server=server, comment=comment, use_file_cache=use_file_cache)
             except (OSError, ValueError, asyncio.IncompleteReadError, InconsistentStateError, SystemExit) as error:
                 Log.error("Push backup failed server=%s set=%s reason=%s", server or state.fqdn or state.ip, name, str(error) or type(error).__name__)
                 failed = True
@@ -393,7 +393,7 @@ class BackupOperations:
             raise SystemExit(1)
 
     @staticmethod
-    async def _backup_set(name: str, state: ClientState, *, server: str | None, comment: str | None) -> UUID:
+    async def _backup_set(name: str, state: ClientState, *, server: str | None, comment: str | None, use_file_cache: bool) -> UUID:
         """Back up one set using the common client upload path."""
         set_id = state.backup_sets.get(name)
         if set_id is None or name in state.deleted_backup_sets:
@@ -436,6 +436,7 @@ class BackupOperations:
                 client_config=client_config,
                 comment=comment,
                 cache_path=cache_path,
+                use_file_cache=use_file_cache,
             )
             return snapshot_id
         except BackupCleanupRequiredError as blocked:
@@ -475,6 +476,7 @@ class BackupOperations:
         client_config: dict[str, dict[str, object]] | None = None,
         comment: str | None = None,
         cache_path: Path | None = None,
+        use_file_cache: bool = True,
     ) -> tuple[UUID, PruneStatus]:
         """Upload requested bodies and return the committed UUID and prune status."""
         from p8472backup.client.chunker._fastcdc import MAX_CHUNK_SIZE
@@ -524,7 +526,7 @@ class BackupOperations:
                 else:
                     break
 
-            file_cache = connections.enter_context(closing(FileCache(cache_path))) if cache_path is not None else None
+            file_cache = connections.enter_context(closing(FileCache(cache_path, enabled=use_file_cache))) if cache_path is not None else None
             last_transfer = monotonic()
 
             async def upload_pending() -> None:

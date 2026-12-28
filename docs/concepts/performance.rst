@@ -9,8 +9,12 @@ The client uses a local file cache under ``$HOME/.cache/8472backup/`` to reuse
 chunk IDs for unchanged files. The cache is scoped to the repository, backup
 set, and key domain. Files with a recent change time are read from their
 source. After a successful backup, the client publishes an updated cache.
-The client skips its cache directory during backup. You can delete the cache
-at any time. The next run reads the source data and rebuilds it.
+It omits entries at or after the newest change time among the files whose
+contents were read during that run. The client skips its cache directory
+during backup. Use ``--files-cache=disabled`` with ``backup`` or ``backup-all``
+to bypass cache reads and writes and read every selected file's contents.
+You can delete the cache at any time. The next cached run reads the source
+data and rebuilds it.
 
 Source disk speed, directory and file counts, and the cost of scanning and
 hashing still affect run time. See :doc:`python-and-cython` and

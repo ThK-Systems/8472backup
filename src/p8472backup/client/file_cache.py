@@ -41,7 +41,7 @@ class CachedChunk:
 class FileCache:
     """Read the last cache and publish a fresh one after a successful backup."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, enabled: bool = True) -> None:
         self.path = path
         self.directory: Path | None = None
         self._previous: sqlite3.Connection | None = None
@@ -49,6 +49,13 @@ class FileCache:
         self._temporary: Path | None = None
         self._boot = b""
         self._cutoff = time_ns() - _RECENT_FILE_NS
+        self._newest_read_ctime = 0
+
+        if not enabled:
+            with suppress(OSError):
+                if S_ISDIR(path.parent.lstat().st_mode):
+                    self.directory = path.parent
+            return
 
         try:
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -59,7 +66,7 @@ class FileCache:
             with NamedTemporaryFile(dir=path.parent, prefix=".files-", delete=False) as file:
                 self._temporary = Path(file.name)
             self._next = sqlite3.connect(self._temporary)
-            self._next.execute("CREATE TABLE files (path BLOB PRIMARY KEY, stamp BLOB, chunks BLOB, checksum INTEGER) WITHOUT ROWID")
+            self._next.execute("CREATE TABLE files (path BLOB PRIMARY KEY, stamp BLOB, chunks BLOB, checksum INTEGER, ctime_ns INTEGER) WITHOUT ROWID")
             self.directory = path.parent
         except (OSError, ValueError, sqlite3.Error) as error:
             Log.warning("Could not prepare backup file cache: %s", error)
@@ -99,16 +106,21 @@ class FileCache:
             return None
         return chunks
 
-    def remember(self, path: Path, stamp: FileStamp, chunks: FileChunks) -> None:
+    def remember(self, path: Path, stamp: FileStamp, chunks: FileChunks, *, read_content: bool) -> None:
         """Stage a chunk list for a file whose change time has settled."""
-        if self._next is None or not 0 < stamp[3] < self._cutoff:
+        if self._next is None:
+            return
+        ctime_ns = stamp[3]
+        if read_content:
+            self._newest_read_ctime = max(self._newest_read_ctime, ctime_ns)
+        if not 0 < ctime_ns < self._cutoff:
             return
         filename = os.fsencode(path)
         version = self._boot + repr(stamp).encode("ascii")
         data = b"".join(_CHUNK.pack(object_id, size) for object_id, size in chunks)
         checksum = crc32(data, crc32(filename, crc32(version)))
         try:
-            self._next.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?)", (filename, version, data, checksum))
+            self._next.execute("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?)", (filename, version, data, checksum, ctime_ns))
         except sqlite3.Error as error:
             Log.warning("Could not write backup file cache: %s", error)
             self.close()
@@ -118,6 +130,9 @@ class FileCache:
         if self._next is None or self._temporary is None:
             return
         try:
+            if 0 < self._newest_read_ctime < self._cutoff:
+                # Read files at the newest timestamp again to cover coarse filesystem clocks.
+                self._next.execute("DELETE FROM files WHERE ctime_ns >= ?", (self._newest_read_ctime,))
             self._next.commit()
             self._next.close()
             self._next = None

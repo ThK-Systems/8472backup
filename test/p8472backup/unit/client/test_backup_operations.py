@@ -110,10 +110,10 @@ def test_backup_all_propagates_exit_status_and_stops() -> None:
         patch.object(BackupOperations, "push", side_effect=SystemExit(130)) as push,
         pytest.raises(SystemExit) as failure,
     ):
-        asyncio.run(BackupOperations.push_all())
+        asyncio.run(BackupOperations.push_all(use_file_cache=False))
 
     assert failure.value.code == 130
-    push.assert_awaited_once_with(server="first.example.net", comment=None)
+    push.assert_awaited_once_with(server="first.example.net", comment=None, use_file_cache=False)
 
 
 def test_maintenance_does_not_retry_after_losing_the_operation_reply() -> None:

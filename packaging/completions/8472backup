@@ -34,10 +34,10 @@ _8472backup()
             options+=' --server --hash --key-domain --new-key-domain'
             ;;
         backup)
-            options+=' --server --comment'
+            options+=' --server --comment --files-cache'
             ;;
         backup-all)
-            options+=' --comment'
+            options+=' --comment --files-cache'
             ;;
         repo-info|list-paths|cleanup)
             options+=' --server --set'
@@ -67,7 +67,7 @@ _8472backup()
         backup|backup-all|check|prune|cleanup|compact) options+=' --quiet' ;;
     esac
 
-    local value_options='--server --sets --path --hash --passphrase --argon2id --uuid --key-domain --comment --set --newest --snapshot --strip-components --private-key --recipient --fingerprint -o'
+    local value_options='--server --sets --path --hash --passphrase --argon2id --uuid --key-domain --comment --files-cache --set --newest --snapshot --strip-components --private-key --recipient --fingerprint -o'
     local argument= end_options= word index positional=0
     for ((index = start; index < cword; index++)); do
         word="${words[index]}"
@@ -93,6 +93,7 @@ _8472backup()
 
     case "$argument" in
         --hash) mapfile -t COMPREPLY < <(compgen -W 'sha256 blake3' -- "$cur") ;;
+        --files-cache) mapfile -t COMPREPLY < <(compgen -W 'disabled' -- "$cur") ;;
         --path|--private-key|--recipient) _filedir ;;
         '')
             if [[ -z $end_options && $cur == -* ]]; then

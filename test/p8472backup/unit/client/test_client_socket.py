@@ -142,6 +142,16 @@ def test_push_reuses_cached_chunks_and_supplies_missing_bodies(tmp_path: Path, c
     data = b"backup dataset"
     source_file = source / "file"
     source_file.write_bytes(data)
+    newest_file = source / "newest"
+    newest_file.touch()
+    newest_stat = newest_file.stat()
+    newest_ctime = source_file.stat().st_ctime_ns + 1
+
+    def ordered_stamp(info: os.stat_result) -> file_cache.FileStamp:
+        device, inode, size, ctime = file_cache.file_stamp(info)
+        return device, inode, size, newest_ctime if inode == newest_stat.st_ino else ctime
+
+    monkeypatch.setattr(backup_client, "file_stamp", ordered_stamp)
     cache_path = source / ".cache" / "8472backup" / "test.sqlite3"
     set_file = tmp_path / "set.toml"
     set_file.write_text('[common]\npaths = ["source"]\n', encoding="utf-8")
@@ -151,9 +161,9 @@ def test_push_reuses_cached_chunks_and_supplies_missing_bodies(tmp_path: Path, c
         while chunk := stream.read(4):
             yield chunk
 
-    async def upload(facade: ServerFacade) -> UUID:
+    async def upload(facade: ServerFacade, *, use_file_cache: bool = True) -> UUID:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            snapshot_id, _ = await BackupOperations.upload_backup(set_file, set_id, key, client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command, cache_path=cache_path)
+            snapshot_id, _ = await BackupOperations.upload_backup(set_file, set_id, key, client_id=client_id, key_id=key_id, id_hash=ObjectIdHash.SHA256, command=command, cache_path=cache_path, use_file_cache=use_file_cache)
         return snapshot_id
 
     def restored_file(facade: ServerFacade, snapshot_id: UUID) -> bytes:
@@ -188,15 +198,25 @@ def test_push_reuses_cached_chunks_and_supplies_missing_bodies(tmp_path: Path, c
 
     with patch.object(chunker, "iter_chunks", side_effect=small_chunks) as chunk_source, patch.object(backup_client, "_read_cached_chunk", wraps=backup_client._read_cached_chunk) as reread:
         assert restored_file(first, asyncio.run(upload(first))) == data
-        chunk_source.assert_called_once()
+        assert chunk_source.call_count == 2
         chunk_source.reset_mock()
         assert restored_file(first, asyncio.run(upload(first))) == data
-        chunk_source.assert_not_called()
+        chunk_source.assert_called_once()
         reread.assert_not_called()
+        chunk_source.reset_mock()
+
+        previous_cache = cache_path.read_bytes()
+        previous_inode = cache_path.stat().st_ino
+        assert restored_file(first, asyncio.run(upload(first, use_file_cache=False))) == data
+        assert chunk_source.call_count == 2
+        assert cache_path.stat().st_ino == previous_inode and cache_path.read_bytes() == previous_cache
+        reread.assert_not_called()
+        chunk_source.reset_mock()
 
         assert restored_file(second, asyncio.run(upload(second))) == data
-        chunk_source.assert_not_called()
+        chunk_source.assert_called_once()
         assert reread.call_count == 4
+        chunk_source.reset_mock()
         reread.reset_mock()
 
         before = source_file.stat()
@@ -205,7 +225,7 @@ def test_push_reuses_cached_chunks_and_supplies_missing_bodies(tmp_path: Path, c
         after = source_file.stat()
         assert after.st_mtime_ns == before.st_mtime_ns and after.st_ctime_ns != before.st_ctime_ns
         assert restored_file(second, asyncio.run(upload(second))) == data.upper()
-        chunk_source.assert_called_once()
+        assert chunk_source.call_count == 2
         reread.assert_not_called()
 
 
@@ -3483,7 +3503,10 @@ def test_named_backup_registers_a_configured_set(tmp_path: Path, prepared_init_e
                 assert stderr.startswith(registration)
                 assert _assert_committed_snapshot((status, stdout, stderr.removeprefix(registration)), "second") == published.snapshot_id
 
-            _assert_committed_snapshot(await _run_client(prepared_init_environment, "backup", "second"), "second")
+            cache_file = cache_dir / f"files-v1-{state.client_id}-{set_id}-{state.default_key_id}-blake3.sqlite3"
+            cache_inode = cache_file.stat().st_ino
+            _assert_committed_snapshot(await _run_client(prepared_init_environment, "backup", "second", "--files-cache=disabled"), "second")
+            assert cache_file.stat().st_ino == cache_inode
             assert client_state._read_state(state_path) == state
             assert await _run_client(prepared_init_environment, "remove-set", "second") == (0, b"", b"INFO Backup set 'second' marked for deletion.\n")
             assert await _run_client(prepared_init_environment, "backup", "second", *options) == (1, b"", b"ERROR Backup failed: Unknown active backup set: second\n")

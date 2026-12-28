@@ -289,7 +289,7 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
 
 .. code-block:: text
 
-   8472backup backup [NAME] [--server SERVER] [--comment TEXT] [--quiet] [--help]
+   8472backup backup [NAME] [--server SERVER] [--comment TEXT] [--files-cache=disabled] [--quiet] [--help]
 
 * ``NAME`` selects a configured backup set. On an initialized client, the
   command registers a new named set on the selected server before backing it
@@ -300,6 +300,8 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
 * ``--comment TEXT`` stores a comment of up to 40 characters in each snapshot
   created by the command. The backup server can read the comment and displays
   it in ``list``.
+* ``--files-cache=disabled`` reads and chunks all selected file contents. The
+  server requests only missing objects.
 * ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
 
@@ -307,6 +309,7 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
 
    $ 8472backup backup
    $ 8472backup backup Documents --server backup.example.net
+   $ 8472backup backup Documents --files-cache=disabled
    $ 8472backup backup --comment "Before upgrade"
    $ 8472backup backup --quiet
 
@@ -325,10 +328,12 @@ repository registrations.
 
 .. code-block:: text
 
-   8472backup backup-all [--comment TEXT] [--quiet] [--help]
+   8472backup backup-all [--comment TEXT] [--files-cache=disabled] [--quiet] [--help]
 
 * ``--comment TEXT`` stores a comment of up to 40 characters in each snapshot
   created by the run.
+* ``--files-cache=disabled`` reads and chunks all selected file contents for
+  every active set in the run. The servers request only missing objects.
 * ``--quiet`` suppresses routine output across the run.
 * ``-h``, ``--help`` shows command help.
 
