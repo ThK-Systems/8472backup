@@ -194,9 +194,11 @@ class RepositoryOperations:
         fqdn, ip = config_server_names(server)
         print(format_backup_set(load_backup_set(set_config, server=fqdn, server_ip=ip, include_builtin_defaults=False)))
 
-    def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None, key_id: UUID | None = None, new_key_domain: bool = False) -> None:
-        """Register a configured backup set and record its confirmed UUID."""
+    async def add_set(self, name: str, *, server: str | None, id_hash: ObjectIdHash | None = None, key_id: UUID | None = None, new_key_domain: bool = False) -> ClientState:
+        """Register a configured backup set and return the saved client state."""
         with locked_client_state(server) as (state_path, state, directory_fd):
+            if state.repository_deleted:
+                raise ValueError("The repository is marked as deleted")
             if name in state.deleted_backup_sets:
                 raise ValueError(f"Backup set {name!r} was deleted. Choose a different name.")
             directory = find_config_dir()
@@ -212,7 +214,7 @@ class RepositoryOperations:
                 if key_id is not None and key_id != state.backup_set_keys.get(name, state.default_key_id):
                     raise ValueError(f"Cannot change the key domain of backup set {name!r}")
                 Log.info("Backup set %r is already registered.", name)
-                return
+                return state
 
             selected_hash = id_hash or ObjectIdHash.BLAKE3
             domain = key_id or state.default_key_id
@@ -238,7 +240,7 @@ class RepositoryOperations:
                 request["set_id"] = str(pending.set_id)
                 request["protected_key"] = pending.protected_key.to_record()
             command = ClientConnection.ssh_command_for_state(state)
-            set_id = asyncio.run(self._exchange_set(Action.ADD_SET, request, command))
+            set_id = await self._exchange_set(Action.ADD_SET, request, command)
             if set_id in state.backup_sets.values() or (pending.set_id is not None and set_id != pending.set_id):
                 raise InconsistentStateError("The server returned an unexpected backup set ID")
             del pending_sets[name]
@@ -254,6 +256,7 @@ class RepositoryOperations:
             )
             write_client_state(state_path, updated_state, directory_fd, replace_existing=True)
             Log.info("Registered backup set %r.", name)
+            return updated_state
 
     def remove_set(self, name: str, *, server: str | None) -> None:
         """Retire a server-side set and mark its matching local entry as deleted."""

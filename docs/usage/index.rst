@@ -291,7 +291,11 @@ suppresses this warning. The server logs the reason with the snapshot UUID.
 
    8472backup backup [NAME] [--server SERVER] [--comment TEXT] [--quiet] [--help]
 
-* ``NAME`` selects a registered backup set. Omit it to back up all active sets.
+* ``NAME`` selects a configured backup set. On an initialized client, the
+  command registers a new named set on the selected server before backing it
+  up. It uses BLAKE3 and the repository's default key domain. To choose another
+  hash or key domain, use ``add-set`` first. Omit ``NAME`` to back up all
+  active registered sets.
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--comment TEXT`` stores a comment of up to 40 characters in each snapshot
   created by the command. The backup server can read the comment and displays

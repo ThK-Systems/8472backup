@@ -74,7 +74,7 @@ def main(argv: list[str] | None = None) -> None:
     remove_snapshot = commands.add_parser("remove-snapshot", parents=[server_options], help="Remove one snapshot after its protection expires")
     remove_snapshot.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     backup = commands.add_parser("backup", parents=[server_options], help="Run a push backup for one set or all active sets")
-    backup.add_argument("name", nargs="?", help="Registered backup-set name (default: all active sets)")
+    backup.add_argument("name", nargs="?", help="Backup-set name, registered on first use (default: all active sets)")
     backup_all = commands.add_parser("backup-all", help="Back up all active sets on all registered servers")
     for backup_command in (backup, backup_all):
         backup_command.add_argument("--comment", metavar="TEXT", help=f"Add a snapshot comment of up to {MAX_SNAPSHOT_COMMENT_CHARS} characters")
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
                         client_id=args.uuid,
                     )
                 case "add-set":
-                    operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain)
+                    asyncio.run(operations.add_set(args.name, server=args.server, id_hash=args.hash, key_id=args.key_domain, new_key_domain=args.new_key_domain))
                 case "list-state":
                     operations.list_state(server=args.server)
                 case "keygen-recovery":

@@ -3350,6 +3350,53 @@ def test_add_set_retries_after_losing_confirmation(tmp_path: Path, prepared_init
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("quiet", (False, True))
+def test_named_backup_registers_a_configured_set(tmp_path: Path, prepared_init_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, quiet: bool) -> None:
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    facade = ServerFacade(storage, server_fqdn="backup.example.net")
+    config = Path(prepared_init_environment["P8472BACKUP_CONFIG_DIR"])
+    config_contents = '[common]\npaths = ["../source.txt"]\n'
+    (tmp_path / "source.txt").write_text("backup contents", encoding="utf-8")
+    (config / "first.toml").write_text(config_contents, encoding="utf-8")
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    options = ("--quiet",) if quiet else ()
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(prepared_init_environment, "init", "127.0.0.1", "--sets", "first", "--unattended") == (0, b"", b"")
+            (state_path,) = Path(prepared_init_environment["TEST_STATE_ROOT"]).glob("*.toml")
+            original = state_path.read_bytes()
+            (config / "second.toml").write_text(config_contents, encoding="utf-8")
+            _assert_committed_snapshot(await _run_client(prepared_init_environment, "backup"), "first")
+            assert await _run_client(prepared_init_environment, "backup", "missing", *options) == (1, b"", b"ERROR Backup failed: Unknown backup set: missing\n")
+            assert state_path.read_bytes() == original
+
+            status, stdout, stderr = await _run_client(prepared_init_environment, "backup", "second", *options)
+            state = client_state._read_state(state_path)
+            set_id = state.backup_sets["second"]
+            assert state.key_id_for_set(set_id) == state.default_key_id
+            assert state.backup_set_hashes["second"] == ObjectIdHash.BLAKE3
+            (backup_set,) = (entry for entry in facade.list(state.client_id).backup_sets if entry.name == "second")
+            (published,) = backup_set.snapshots
+            if quiet:
+                assert (status, stdout, stderr) == (0, b"", b"")
+            else:
+                registration = b"INFO Registered backup set 'second'.\n"
+                assert stderr.startswith(registration)
+                assert _assert_committed_snapshot((status, stdout, stderr.removeprefix(registration)), "second") == published.snapshot_id
+
+            _assert_committed_snapshot(await _run_client(prepared_init_environment, "backup", "second"), "second")
+            assert client_state._read_state(state_path) == state
+            assert await _run_client(prepared_init_environment, "remove-set", "second") == (0, b"", b"INFO Backup set 'second' marked for deletion.\n")
+            assert await _run_client(prepared_init_environment, "backup", "second", *options) == (1, b"", b"ERROR Backup failed: Unknown active backup set: second\n")
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("conflict", (False, True))
 def test_add_set_registers_for_authenticated_ssh_client(tmp_path: Path, version_environment: dict[str, str], caplog: pytest.LogCaptureFixture, conflict: bool) -> None:
     storage = tmp_path / "storage"
@@ -3627,6 +3674,7 @@ def test_remove_repo_marks_state_after_server_confirmation(tmp_path: Path, versi
             assert tomllib.loads(state_path.read_text(encoding="utf-8")) == state
             assert state_path.stat().st_mode & 0o777 == 0o600
 
+            assert await _run_client(version_environment | {"PATH": ""}, "add-set", "first") == (1, b"", b"ERROR Add-set failed: The repository is marked as deleted\n")
             status, state_output, error = await _run_client(version_environment | {"PATH": ""}, "list-state")
             assert status == 0 and not error
             assert b"Repository status: marked for deletion\n" in state_output

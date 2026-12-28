@@ -25,6 +25,7 @@ from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.config import RETENTION_SUFFIXES, backup_batch_window, backup_retry_seconds, backup_set_files, client_rss_headroom, find_client_config, find_config_dir, load_backup_set, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import birth_time, open_source, read_flags, read_holes, read_xattrs
+from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.source_selection import iter_backup_entries
 from p8472backup.client.source_selection.selection import iter_backup_sources
 from p8472backup.client.state import ClientState, locked_client_state, registered_servers
@@ -312,6 +313,8 @@ class BackupOperations:
             if state.repository_deleted:
                 raise ValueError("The repository is marked as deleted")
         if name is not None:
+            if name not in state.backup_sets:
+                state = await RepositoryOperations().add_set(name, server=state.fqdn or state.ip)
             return await BackupOperations._backup_set(name, state, server=server, comment=comment)
         await BackupOperations._backup_sets(state, server=server, comment=comment)
         return None
