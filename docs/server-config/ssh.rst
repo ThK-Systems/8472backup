@@ -22,8 +22,10 @@ its configuration above any ``Match`` blocks.
 
    AllowUsers _8472backup
 
-Enable PAM with ``UsePAM yes`` for the service account. Require public-key
-authentication and disable password and keyboard-interactive authentication.
+The Debian and Fedora packages create new service accounts with ``*`` in
+the shadow password field. These accounts support SSH public-key
+authentication with ``UsePAM no``. Require public-key authentication and
+disable password and keyboard-interactive authentication.
 Keep administrative SSH access in its own listener configuration.
 
 The packaged systemd service creates ``/etc/ssh/ssh_host_mldsa44_ed25519_key``

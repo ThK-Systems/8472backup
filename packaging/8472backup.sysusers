@@ -1,1 +1,2 @@
-u _8472backup - "8472backup server" /var/lib/8472backup-server /bin/bash
+# RPM creates the user in its pre-install script with the required password marker.
+g _8472backup -

@@ -197,6 +197,7 @@ jobs:
           service_account=$(getent passwd _8472backup)
           test "$(printf '%s\n' "$service_account" | cut -d: -f6-7)" = /var/lib/8472backup-server:/bin/bash
           test "$(id -gn _8472backup)" = _8472backup
+          getent shadow _8472backup | cut -d: -f2 | grep -Fxq '*'
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = '_8472backup:_8472backup 600'
           for directory in /srv/8472backup /var/lib/8472backup-server /var/lib/8472backup-server/.ssh; do
@@ -303,6 +304,7 @@ jobs:
           test "$(getent passwd backup || true)" = "$original_backup_account"
           test "$(getent passwd _8472backup | cut -d: -f6-7)" = /var/lib/8472backup-server:/bin/bash
           test "$(id -gn _8472backup)" = _8472backup
+          getent shadow _8472backup | cut -d: -f2 | grep -Fxq '*'
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test "$(stat -c '%U:%G %a' /etc/8472backup/server.toml)" = '_8472backup:_8472backup 600'
           for directory in /srv/8472backup /var/lib/8472backup-server /var/lib/8472backup-server/.ssh; do

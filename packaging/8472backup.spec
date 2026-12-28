@@ -47,7 +47,9 @@ Requires:       openssh-clients >= 10.6
 Requires:       tzdata
 Requires:       bash
 Requires(pre):  /usr/bin/systemd-sysusers
+Requires(pre):  shadow-utils
 Recommends:     openssh-server >= 10.6
+Provides:       user(_8472backup)
 %{?systemd_requires}
 
 %description server
@@ -143,6 +145,13 @@ expected=$(%{python3} -c 'from packaging.version import Version; print(Version("
 test "$(%{buildroot}%{clientdir}/8472backup --version)" = "$expected"
 test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
 PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
+
+%pre server
+if ! getent passwd _8472backup >/dev/null; then
+    # Use an invalid password value that permits public-key authentication without PAM.
+    useradd --system --gid _8472backup --home-dir /var/lib/8472backup-server --no-create-home \
+        --comment '8472backup server' --shell /bin/bash --password '*' _8472backup || exit 1
+fi
 
 %post server
 service_user=_8472backup

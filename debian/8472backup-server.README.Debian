@@ -5,7 +5,8 @@ The 8472backupd service starts after installation. The service and SSH
 connector share the dedicated _8472backup account. The installer creates
 the user and group as needed, with /bin/bash as the shell and
 /var/lib/8472backup-server as the home. Keep its SSH settings and credentials
-under ~_8472backup/.ssh.
+under ~_8472backup/.ssh. Newly created accounts have an unusable password
+and support SSH public-key authentication with UsePAM no.
 
 On the first installation, debconf asks for the backup storage directory.
 The installer stores the answer in storage.storage_root in

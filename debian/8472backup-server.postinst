@@ -66,7 +66,9 @@ if [ "$1" = configure ]; then
         addgroup --system "$service_user"
     fi
     if ! getent passwd "$service_user" >/dev/null; then
-        adduser --system --ingroup "$service_user" --home "$service_home" --no-create-home --shell /bin/bash "$service_user"
+        # Use an invalid password value that permits public-key authentication without PAM.
+        useradd --system --gid "$service_user" --home-dir "$service_home" --no-create-home \
+            --shell /bin/bash --password '*' "$service_user"
     fi
     if [ "$(id -u "$service_user")" -eq 0 ] || [ "$(id -gn "$service_user")" != "$service_user" ] ||
         [ "$(getent passwd "$service_user" | cut -d: -f6-7)" != "$service_home:/bin/bash" ]; then
