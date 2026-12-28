@@ -22,7 +22,7 @@ _HOST_KEY_ALIAS = re.compile(r"[a-zA-Z0-9._:%-]+|\[[a-zA-Z0-9._:%-]+\]:[0-9]+")
 CLIENT_SSH_IDENTITY = "8472backup-client"
 
 
-def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None, port: int | None = None) -> list[str]:
+def ssh_command(host_alias: str, ip: str | None = None, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None, port: int | None = None) -> list[str]:
     """Build the common OpenSSH options for a restricted connection."""
     if not _HOST_KEY_ALIAS.fullmatch(host_alias):
         raise ValueError("Invalid SSH host key alias")
@@ -54,7 +54,8 @@ def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pin
             "ConnectTimeout=10",
         )
     )
-    command.extend(("-o", f"HostName={ip}", "-o", f"HostKeyAlias={host_alias}"))
+    if ip is not None:
+        command.extend(("-o", f"HostName={ip}", "-o", f"HostKeyAlias={host_alias}"))
     if port is not None:
         command.extend(("-o", f"Port={port}"))
     if pinned_hosts is not None:

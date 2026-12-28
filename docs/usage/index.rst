@@ -54,13 +54,18 @@ for deletion. Each row shows the saved FQDN or IP address.
 server-version
 ^^^^^^^^^^^^^^
 
-Print the version of the selected backup server over SSH.
+Print the version of the running backup server over SSH. You can query a server
+before registering a repository. The SSH identity must be authorized on the
+server, and the server's SSH host key must already be trusted.
 
 .. code-block:: text
 
    8472backup server-version [--server SERVER] [--help]
 
-* ``--server SERVER`` selects a registered server by name or IP address.
+* ``--server SERVER`` accepts a server name, IP address, or SSH alias. For a
+  registered target, the client uses the saved SSH settings. For other targets,
+  it uses the configured OpenSSH settings with strict host-key checking.
+  Omit the option when exactly one server is registered.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console

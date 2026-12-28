@@ -643,6 +643,59 @@ def test_client_prints_selected_server_version_over_ssh(tmp_path: Path, version_
         assert re.fullmatch(rf"Unix socket request protocol_version={header.PROTOCOL_VERSION} action=VERSION request_id=\d+ client_ip=192\.0\.2\.5", message)
 
 
+@pytest.mark.parametrize("other_server_registered", (False, True))
+def test_client_queries_the_version_of_an_unregistered_server(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, other_server_registered: bool) -> None:
+    monkeypatch.setattr(server_main, "VERSION", "1.0.0-test")
+    state_root = Path(version_environment["TEST_STATE_ROOT"])
+    server = "other.example.net" if other_server_registered else "staging-backup"
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    if other_server_registered:
+        (config / "client.toml").write_text(f'[ssh.server."{server}"]\nconfig = "ssh.conf"\n', encoding="utf-8")
+        (config / "ssh.conf").write_text(f"Host {server}\n    HostName 192.0.2.43\n", encoding="utf-8")
+    else:
+        (state_root / "backup.example.net.toml").unlink()
+        state_root.rmdir()
+        state_root.parent.rmdir()
+    ssh = tmp_path / "ssh"
+    ssh.write_text(
+        f"""#!{sys.executable}
+import os
+import sys
+
+assert "StrictHostKeyChecking=yes" in sys.argv
+assert "KexAlgorithms=mlkem768x25519-sha256" in sys.argv
+assert "PreferredAuthentications=publickey" in sys.argv
+assert not any(arg.startswith(("HostName=", "HostKeyAlias=")) for arg in sys.argv)
+assert ("-F" in sys.argv) == {other_server_registered!r}
+if "-F" in sys.argv:
+    assert sys.argv[sys.argv.index("-F") + 1] == {str(config / "ssh.conf")!r}
+assert sys.argv[-3:] == ["--", {server!r}, "8472backup-connector"]
+os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector"])
+""",
+        encoding="utf-8",
+    )
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock"):
+            assert await _run_client(version_environment, "server-version", "--server", server) == (0, b"1.0.0-test\n", b"")
+
+    asyncio.run(check())
+    assert state_root.parent.exists() == other_server_registered
+
+
+def test_client_requires_a_server_for_version_without_registration(init_environment: dict[str, str]) -> None:
+    assert asyncio.run(_run_client(init_environment, "server-version")) == (1, b"", b"ERROR Server version request failed: No registered backup server found; specify --server\n")
+
+
+def test_client_version_rejects_insecure_registration(version_environment: dict[str, str]) -> None:
+    (path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    path.chmod(0o644)
+
+    code, stdout, stderr = asyncio.run(_run_client(version_environment, "server-version", "--server", "backup.example.net"))
+    assert (code, stdout) == (1, b"")
+    assert b"mode 0600" in stderr
+
+
 def test_client_unlocks_the_registered_key_over_ssh(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])

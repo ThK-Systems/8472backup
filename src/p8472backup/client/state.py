@@ -5,7 +5,7 @@ import re
 import stat
 import tomllib
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from fcntl import LOCK_EX, flock
 from ipaddress import ip_address
@@ -23,6 +23,10 @@ from p8472backup.protocol.protected_key import DEFAULT_ARGON2ID, Argon2idParamet
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
 _STATE_DIRECTORY = Path("/var/lib/8472backup/state")
+
+
+class ClientStateNotFoundError(ValueError):
+    """Indicate that no saved client state matches the selection."""
 
 
 def client_state_directory() -> Path:
@@ -186,14 +190,18 @@ def prepare_client_state(
 def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState, int]]:
     """Select and read an existing state while holding its directory lock."""
     directory = client_state_directory()
-    _check_state_parent(directory)
-    with _locked_directory(directory) as directory_fd:
+    with ExitStack() as stack:
+        try:
+            _check_state_parent(directory)
+            directory_fd = stack.enter_context(_locked_directory(directory))
+        except FileNotFoundError as error:
+            raise ClientStateNotFoundError(f"No client state files in {directory}") from error
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
         if not paths:
-            raise ValueError(f"No client state files in {directory}")
+            raise ClientStateNotFoundError(f"No client state files in {directory}")
         selected = _select_client_state(paths, server)
         if selected is None:
-            raise ValueError(f"No client state for server {server}")
+            raise ClientStateNotFoundError(f"No client state for server {server}")
         path, state = selected
         yield path, state, directory_fd
 

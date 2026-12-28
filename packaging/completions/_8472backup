@@ -45,6 +45,7 @@ case "$state" in
         completion_options=('(-h --help)'{-h,--help}'[Show help]')
         case "$words[1]" in
             init|server-list|keygen-recovery|import-state|backup-all) ;;
+            server-version) completion_options+=('--server=[Select a server by name, IP address, or SSH alias]:server:_hosts') ;;
             show-set-config) completion_options+=('--server=[Apply local overrides for this server]:server:') ;;
             *) completion_options+=('--server=[Select a registered server]:server:') ;;
         esac
