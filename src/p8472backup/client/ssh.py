@@ -7,7 +7,9 @@ from binascii import Error as Base64Error
 from contextlib import suppress
 from hashlib import sha256
 from ipaddress import ip_address
+from os import geteuid
 from pathlib import Path
+from pwd import getpwuid
 from socket import getfqdn
 from subprocess import DEVNULL, TimeoutExpired, run
 
@@ -50,7 +52,12 @@ async def verify_ssh_host(server: str, state: ClientState, *, ssh_config: Path |
 async def prepare_ssh_connection(server: str, state: ClientState, command: list[str], *, ssh_config: Path | None = None) -> list[str]:
     """Prepare the client identity and request its authorization on the verified host."""
     if ssh_config is None:
-        comment = f"8472backup-{state.client_id}@{getfqdn()}"
+        uid = geteuid()
+        try:
+            local_user = getpwuid(uid).pw_name
+        except KeyError:
+            local_user = str(uid)
+        comment = f"{local_user}-8472backup@{getfqdn()}"
         identity, public_key = await asyncio.to_thread(ensure_ssh_key_pair, CLIENT_SSH_IDENTITY, comment=comment)
         key = public_key.decode("utf-8")
         command.extend(("-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-i", str(identity)))

@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Name managed client SSH keys `id_8472backup-client` and label each public key with the local user and client FQDN.
 - Prepare the hybrid SSH host key on server startup and report missing SSH listener settings in the service journal.
 - Point to the server firewall and the `_8472backup` SSH account when `init` cannot connect to the server over SSH.
 - Explain how to create a backup set when `init` finds none.

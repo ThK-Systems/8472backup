@@ -19,7 +19,7 @@ SSH_KEY_TYPE = "mldsa44-ed25519"
 SSH_KEY_ALGORITHM = f"ssh-{SSH_KEY_TYPE}"
 _PUBLIC_KEY_TYPES = (b"ssh-ed25519", SSH_KEY_ALGORITHM.encode("ascii"))
 _HOST_KEY_ALIAS = re.compile(r"[a-zA-Z0-9._:%-]+|\[[a-zA-Z0-9._:%-]+\]:[0-9]+")
-CLIENT_SSH_IDENTITY = "8472backup-client"
+CLIENT_SSH_IDENTITY = "id_8472backup-client"
 
 
 def ssh_command(host_alias: str, ip: str, *, ssh_config: Path | None = None, pinned_hosts: Path | None = None, port: int | None = None) -> list[str]:

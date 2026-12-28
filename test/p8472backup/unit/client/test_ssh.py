@@ -1,10 +1,10 @@
 import asyncio
 from base64 import b64decode, b64encode
 from pathlib import Path
-from socket import getfqdn
 from stat import S_IMODE
 from struct import pack
 from subprocess import CompletedProcess, TimeoutExpired
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID
 
@@ -262,9 +262,14 @@ def test_host_enrollment_rejects_unverified_keys(tmp_path: Path, monkeypatch: py
     assert not store.exists()
 
 
-def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, capsys: pytest.CaptureFixture[str]) -> None:
-    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment=f"8472backup-{pinned_state.client_id}@{getfqdn()}")
+@pytest.mark.parametrize("local_user", ("alice", None), ids=("named-user", "numeric-uid"))
+def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: ClientState, capsys: pytest.CaptureFixture[str], local_user: str | None) -> None:
+    identity, public_key = ensure_ssh_key_pair(CLIENT_SSH_IDENTITY, comment="previous comment")
+    private = identity.read_bytes()
     with (
+        patch.object(ssh, "geteuid", return_value=1250),
+        patch.object(ssh, "getpwuid", side_effect=[SimpleNamespace(pw_name=local_user) if local_user is not None else KeyError(1250)]) as lookup,
+        patch.object(ssh, "getfqdn", return_value="client.example.net"),
         patch.object(ssh, "_command_output", side_effect=[(255, b"", _VERIFIED), (0, b"user _8472backup\n", b"")]) as run,
         patch("builtins.input", return_value="yes") as prompt,
     ):
@@ -275,13 +280,22 @@ def test_ssh_prepares_existing_identity_with_host_verification(pinned_state: Cli
     assert "HostKeyAlgorithms=ssh-mldsa44-ed25519" in command
     assert "PubkeyAcceptedAlgorithms=ssh-mldsa44-ed25519" in command
     assert "PreferredAuthentications=publickey" in command
-    assert public_key.startswith(b"ssh-mldsa44-ed25519 ")
+    assert identity.name == "id_8472backup-client"
     assert command[:3] == ["ssh", "-l", "_8472backup"]
     assert command[-5:] == ["-i", str(identity), "--", "backup", "8472backup-connector"]
+    lookup.assert_called_once_with(1250)
     assert run.await_count == 2
     prompt.assert_called_once()
-    assert capsys.readouterr().out.startswith("\nAdd to the SERVER 'backup.example.net' _8472backup account's authorized_keys:\n\n")
-    assert identity.with_suffix(".pub").read_bytes() == public_key + b"\n"
+    expected = normalize_public_key(public_key) + f" {local_user or '1250'}-8472backup@client.example.net".encode()
+    assert capsys.readouterr().out.splitlines() == [
+        "",
+        "Add to the SERVER 'backup.example.net' _8472backup account's authorized_keys:",
+        "",
+        f'restrict,command="8472backup-connector {pinned_state.client_id}" {expected.decode()}',
+        "",
+    ]
+    assert identity.with_suffix(".pub").read_bytes() == expected + b"\n"
+    assert identity.read_bytes() == private
     assert S_IMODE(identity.stat().st_mode) == 0o600
 
 

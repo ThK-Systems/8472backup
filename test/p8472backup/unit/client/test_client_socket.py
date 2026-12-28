@@ -18,6 +18,7 @@ from hmac import digest
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path, PurePosixPath
+from pwd import getpwuid
 from shutil import which
 from struct import pack
 from tempfile import TemporaryFile
@@ -3812,7 +3813,7 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                         _assert_committed_snapshot(await _run_client(init_environment, "backup"), "documents")
                         (backup_set,) = facade.list(UUID(state["client"]["client_id"])).backup_sets
                         assert backup_set.name == "documents" and len(backup_set.snapshots) == 1
-                identity = tmp_path / "home" / ".ssh" / "8472backup-client"
+                identity = tmp_path / "home" / ".ssh" / "id_8472backup-client"
                 if custom:
                     assert not identity.exists()
                     assert b"<public key for your SSH identity>" in stdout
@@ -3820,11 +3821,11 @@ os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", cl
                     configured = Path(init_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml"
                     assert tomllib.loads(configured.read_text(encoding="utf-8"))["ssh"]["server"]["127.0.0.1"]["config"] == str(ssh_config)
                 else:
-                    assert b"Also back up the client SSH key at ~/.ssh/8472backup-client." in stdout
+                    assert b"Also back up the client SSH key at ~/.ssh/id_8472backup-client." in stdout
                     assert identity.stat().st_mode & 0o777 == 0o600
                     public_key = identity.with_suffix(".pub").read_bytes().strip()
                     assert public_key in stdout
-                    assert public_key.split()[2].startswith(f"8472backup-{state['client']['client_id']}@".encode())
+                    assert public_key.split()[2].startswith(f"{getpwuid(os.geteuid()).pw_name}-8472backup@".encode())
                 assert not (state_root / identity.name).exists()
                 known_hosts = tmp_path / "home" / ".ssh" / "known_hosts"
                 client = state["client"]["client_id"]

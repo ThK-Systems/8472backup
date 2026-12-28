@@ -49,7 +49,7 @@ printed during registration.
 
 When rotating a client key, authorize the replacement for the same client
 UUID. For managed SSH, install the replacement on the client as
-``~/.ssh/8472backup-client``. Verify a new server host fingerprint independently
+``~/.ssh/id_8472backup-client``. Verify a new server host fingerprint independently
 before updating its pin. Keep the endpoint name and registration alias when
 updating the entry. Check ``8472backup server-version`` over the configured
 connection before relying on scheduled backups.
