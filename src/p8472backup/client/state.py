@@ -23,10 +23,8 @@ from p8472backup.protocol.protected_key import DEFAULT_ARGON2ID, Argon2idParamet
 _DNS_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _FQDN = re.compile(rf"(?:{_DNS_LABEL}\.)+{_DNS_LABEL}")
 _STATE_DIRECTORY = Path("/var/lib/8472backup/state")
-
-
-class ClientStateNotFoundError(ValueError):
-    """Indicate that no saved client state matches the selection."""
+_CLIENT_STATE_SETUP = "Run '8472backup init' for a new repository or restore the existing client state."
+_NO_CLIENT_STATE = f"No client state found. {_CLIENT_STATE_SETUP}"
 
 
 def client_state_directory() -> Path:
@@ -195,27 +193,32 @@ def locked_client_state(server: str | None) -> Iterator[tuple[Path, ClientState,
             _check_state_parent(directory)
             directory_fd = stack.enter_context(_locked_directory(directory))
         except FileNotFoundError as error:
-            raise ClientStateNotFoundError(f"No client state files in {directory}") from error
+            raise ValueError(_NO_CLIENT_STATE) from error
         paths = sorted(path for path in directory.iterdir() if path.suffix == ".toml")
         if not paths:
-            raise ClientStateNotFoundError(f"No client state files in {directory}")
+            raise ValueError(_NO_CLIENT_STATE)
         selected = _select_client_state(paths, server)
         if selected is None:
-            raise ClientStateNotFoundError(f"No client state for server {server}")
+            raise ValueError(f"No client state for server {server}. Check '8472backup server-list'. {_CLIENT_STATE_SETUP}")
         path, state = selected
         yield path, state, directory_fd
 
 
-def registered_servers(*, active_only: bool = False) -> list[str]:
+def registered_servers(*, active_only: bool = False, require_state: bool = False) -> list[str]:
     """Return saved server addresses in order, optionally excluding retired repos."""
     directory = client_state_directory()
-    try:
-        _check_state_parent(directory)
-        directory.lstat()
-    except FileNotFoundError:
-        return []
-    with _locked_directory(directory):
-        states = (_read_state(path) for path in directory.iterdir() if path.suffix == ".toml")
+    with ExitStack() as stack:
+        try:
+            _check_state_parent(directory)
+            stack.enter_context(_locked_directory(directory))
+        except FileNotFoundError as error:
+            if require_state:
+                raise ValueError(_NO_CLIENT_STATE) from error
+            return []
+        paths = [path for path in directory.iterdir() if path.suffix == ".toml"]
+        if require_state and not paths:
+            raise ValueError(_NO_CLIENT_STATE)
+        states = (_read_state(path) for path in paths)
         return sorted(state.fqdn or state.ip for state in states if not active_only or not state.repository_deleted)
 
 

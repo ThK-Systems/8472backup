@@ -1,6 +1,6 @@
 ### [Unreleased]
 
-- Allow `8472backup server-version --server` to query an SSH target before registering a repository.
+- Require a saved client registration for `server-version` and explain how to initialize or restore missing client state.
 - Enforce private backup and recovery directories on the server. Repair modes on service-owned directories and request approval before the Debian installer takes ownership of an existing directory.
 
 ### [1.0.0-beta.7]

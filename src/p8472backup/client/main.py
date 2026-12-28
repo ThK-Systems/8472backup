@@ -12,15 +12,13 @@ from p8472backup import __version__
 from p8472backup.archive.objects import ObjectIdHash
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import check
-from p8472backup.client.config import find_client_config, ssh_config_for_server
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import list_snapshot_paths, recover, restore
 from p8472backup.client.snapshot_diff import snapshot_diff
-from p8472backup.client.state import ClientStateNotFoundError, locked_client_state
+from p8472backup.client.state import locked_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
-from p8472backup.common.ssh_keys import ssh_command
 from p8472backup.protocol.backup import MAX_SNAPSHOT_COMMENT_CHARS
 from p8472backup.protocol.header import MAX_VERSION_BYTES, Action
 from p8472backup.protocol.protected_key import parse_argon2id
@@ -46,8 +44,7 @@ def main(argv: list[str] | None = None) -> None:
     server_options.add_argument("--server", help="Select an existing server by its saved name or IP address")
     quiet_help = "Only report errors (for scheduled runs)"
     commands.add_parser("server-list", help="List locally registered backup servers")
-    server_version = commands.add_parser("server-version", help="Show the server version")
-    server_version.add_argument("--server", help="Select a server by name, IP address, or SSH alias")
+    commands.add_parser("server-version", parents=[server_options], help="Show the server version")
     show_set_config = commands.add_parser("show-set-config", help="Print the merged backup set configuration as TOML")
     show_set_config.add_argument("name", metavar="SET", help="Backup-set config name (without .toml)")
     show_set_config.add_argument("--server", metavar="SERVER", help="Apply local overrides for this server name or IP address")
@@ -230,15 +227,8 @@ def main(argv: list[str] | None = None) -> None:
 
 def _run_server_version(args: argparse.Namespace) -> None:
     """Print the version retrieved over SSH from the selected server."""
-    server: str | None = args.server
-    try:
-        with locked_client_state(server) as (_, state, _):
-            command = ClientConnection.ssh_command_for_state(state)
-    except ClientStateNotFoundError as error:
-        if server is None:
-            raise ValueError("No registered backup server found; specify --server") from error
-        ssh_config = ssh_config_for_server(find_client_config(), None, server)
-        command = [*ssh_command(server, ssh_config=ssh_config), "-o", "PreferredAuthentications=publickey", "--", server, "8472backup-connector"]
+    with locked_client_state(args.server) as (_, state, _):
+        command = ClientConnection.ssh_command_for_state(state)
     print(asyncio.run(_server_version(command)))
 
 

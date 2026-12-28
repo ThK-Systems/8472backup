@@ -320,7 +320,7 @@ class BackupOperations:
     async def push_all(*, comment: str | None = None) -> None:
         """Run the usual backup for each active registered server in order."""
         _validate_snapshot_comment(comment)
-        servers = registered_servers(active_only=True)
+        servers = registered_servers(active_only=True, require_state=True)
         if not servers:
             raise ValueError("No active backup repositories registered")
 

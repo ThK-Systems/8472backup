@@ -1,3 +1,4 @@
+import logging
 import tomllib
 from dataclasses import replace
 from json import loads
@@ -55,6 +56,36 @@ def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(state, "getaddrinfo", lambda *args, **kwargs: [(AF_INET, SOCK_STREAM, 0, "", ("192.0.2.42", 0))])
     monkeypatch.setattr(state, "getfqdn", lambda host: host)
     return tmp_path
+
+
+@pytest.mark.parametrize("args", (["server-version"], ["server-version", "--server", "backup.example.net"], ["backup"], ["backup-all"], ["list-state"]))
+def test_client_commands_explain_missing_state(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], args: list[str]) -> None:
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.client.missing_state"))
+    with patch.object(ClientConnection, "exchange", return_value=b"unexpected version") as exchange, pytest.raises(SystemExit) as failure:
+        main.main(args)
+
+    assert failure.value.code == 1
+    operation = "Server version request" if args[0] == "server-version" else args[0].capitalize()
+    assert capsys.readouterr() == ("", f"ERROR {operation} failed: No client state found. Run '8472backup init' for a new repository or restore the existing client state.\n")
+    exchange.assert_not_called()
+    assert not (client_home / "8472backup").exists()
+
+
+def test_server_version_rejects_an_unregistered_server_before_ssh(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.client.unregistered_server"))
+    with state.prepare_client_state("backup.example.net", ("firstset",)) as (pending, saved_state, directory_fd):
+        state.write_client_state(pending, saved_state, directory_fd)
+
+    with patch.object(ClientConnection, "exchange", return_value=b"unexpected version") as exchange, pytest.raises(SystemExit) as failure:
+        main.main(["server-version", "--server", "unknown.example.net"])
+
+    assert failure.value.code == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err.startswith("ERROR Server version request failed: No client state for server unknown.example.net.")
+    assert "8472backup server-list" in output.err
+    assert "8472backup init" in output.err
+    exchange.assert_not_called()
 
 
 @pytest.mark.parametrize("uid", (0, 1000))
@@ -389,7 +420,7 @@ def test_state_rejects_non_utf8_text_without_publishing_a_file(client_home: Path
     with pytest.raises(ValueError, match="Client state requires valid UTF-8"), state.prepare_client_state("backup.example.net", ("firstset",)) as (pending, saved, directory_fd):
         state.write_client_state(pending, replace(saved, passphrase=invalid_text), directory_fd)
     assert not list((client_home / "8472backup" / "state").iterdir())
-    with pytest.raises(ValueError, match="No client state files"), state.locked_client_state(None):
+    with pytest.raises(ValueError, match="No client state found"), state.locked_client_state(None):
         pytest.fail("A failed state write was published")
 
 

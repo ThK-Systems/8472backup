@@ -19,6 +19,8 @@ Commands that connect to a registered server use ``--server`` to select it by
 saved name or IP address. Omit the option when exactly one server is
 registered. Use :ref:`server-list <client-command-server-list>` to see the
 saved addresses. ``init`` takes the server address as a positional argument.
+If local client state is missing, run ``8472backup init`` for a new repository
+or :doc:`restore the existing client state </disaster-recovery>`.
 
 For scheduled runs, use ``--quiet`` after ``backup``, ``check``, ``prune``,
 ``cleanup``, or ``compact``. A successful run leaves stdout and stderr empty.
@@ -54,18 +56,13 @@ for deletion. Each row shows the saved FQDN or IP address.
 server-version
 ^^^^^^^^^^^^^^
 
-Print the version of the running backup server over SSH. You can query a server
-before registering a repository. The SSH identity must be authorized on the
-server, and the server's SSH host key must already be trusted.
+Print the version of the selected backup server over SSH.
 
 .. code-block:: text
 
    8472backup server-version [--server SERVER] [--help]
 
-* ``--server SERVER`` accepts a server name, IP address, or SSH alias. For a
-  registered target, the client uses the saved SSH settings. For other targets,
-  it uses the configured OpenSSH settings with strict host-key checking.
-  Omit the option when exactly one server is registered.
+* ``--server SERVER`` selects a registered server by name or IP address.
 * ``-h``, ``--help`` shows command help.
 
 .. code-block:: console
