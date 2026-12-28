@@ -47,7 +47,15 @@ _COOKIE = 0x0204
 _PLACEHOLDER = 0x0304
 _AUTHENTICATOR = 0x0404
 _PQ_GROUPS = frozenset({"x25519mlkem768", "secp256r1mlkem768", "secp384r1mlkem1024"})
-_MLDSA_OIDS = frozenset({"2.16.840.1.101.3.4.3.17", "2.16.840.1.101.3.4.3.18", "2.16.840.1.101.3.4.3.19"})
+_MLDSA_KEYS = {"2.16.840.1.101.3.4.3.17": "ML-DSA-44", "2.16.840.1.101.3.4.3.18": "ML-DSA-65", "2.16.840.1.101.3.4.3.19": "ML-DSA-87"}
+_CERT_KEY_NAMES = {
+    **_MLDSA_KEYS,
+    "1.2.840.10045.2.1": "EC",
+    "1.2.840.113549.1.1.1": "RSA",
+    "1.2.840.113549.1.1.10": "RSA-PSS",
+    "1.3.101.112": "Ed25519",
+    "1.3.101.113": "Ed448",
+}
 
 
 class _PqcUnavailableError(Exception):
@@ -116,16 +124,19 @@ async def collect(sources: tuple[str, ...], timeout: float, verification_time: d
         if outcome not in (b"sample", b"pqc-sample"):
             raise ValueError("Invalid trusted time NTS worker record")
 
-        lower, upper, sent, received = map(float, value.split())
+        group, cert_key, interval = value.split(maxsplit=2)
+        lower, upper, sent, received = map(float, interval.split())
         if math.isfinite(lower) and math.isfinite(upper) and lower <= upper and started <= sent <= received <= deadline:
             samples.append((lower, upper, sent, received))
             Log.info(
-                "Trusted time NTS sample host=%s lower=%s upper=%s rtt=%.3fs profile=%s",
+                "Trusted time NTS sample host=%s lower=%s upper=%s rtt=%.3fs profile=%s group=%s cert_key=%s",
                 host,
                 datetime.fromtimestamp(lower, UTC).isoformat(),
                 datetime.fromtimestamp(upper, UTC).isoformat(),
                 received - sent,
                 "pqc" if outcome == b"pqc-sample" else "tls1.3",
+                group.decode("ascii"),
+                cert_key.decode("ascii"),
             )
         else:
             Log.warning("Trusted time source rejected host=%s reason=invalid NTS measurement interval", host)
@@ -314,8 +325,8 @@ def _pqc_handshake(connection: Connection, tcp: socket.socket, host: str, deadli
         raise _PqcUnavailableError("TLS did not negotiate a hybrid ML-KEM group")
 
 
-def _query(host: str, deadline: float, context: Context, verification_time: datetime | None = None, *, require_pqc: bool = False) -> Sample:
-    """Authenticate one source and return its UTC interval at receipt."""
+def _query(host: str, deadline: float, context: Context, verification_time: datetime | None = None, *, require_pqc: bool = False) -> tuple[Sample, str, str]:
+    """Authenticate one source and return its UTC interval and TLS details."""
     tls = import_module("OpenSSL.SSL")
     x509 = import_module("cryptography.x509")
     verification = import_module("cryptography.x509.verification")
@@ -343,7 +354,7 @@ def _query(host: str, deadline: float, context: Context, verification_time: date
         if not chain:
             raise ValueError("Missing verified NTS-KE TLS certificate chain")
         if require_pqc:
-            if any(cert.public_key_algorithm_oid.dotted_string not in _MLDSA_OIDS for cert in chain) or any(cert.signature_algorithm_oid.dotted_string not in _MLDSA_OIDS for cert in chain[:-1]):
+            if any(cert.public_key_algorithm_oid.dotted_string not in _MLDSA_KEYS for cert in chain) or any(cert.signature_algorithm_oid.dotted_string not in _MLDSA_KEYS for cert in chain[:-1]):
                 raise _PqcUnavailableError("verified certificate path does not use ML-DSA")
         else:
             policy = verification.PolicyBuilder().store(verification.Store([chain[-1]]))
@@ -353,6 +364,9 @@ def _query(host: str, deadline: float, context: Context, verification_time: date
         validity = (cast(datetime, chain[0].not_valid_before_utc).timestamp(), cast(datetime, chain[0].not_valid_after_utc).timestamp())
         if validity[1] - validity[0] >= _NTP_ERA:
             raise ValueError("TLS certificate validity does not identify a unique NTP era")
+        group = getattr(connection, "get_group_name", lambda: None)() or "unknown"
+        cert_key_oid = chain[0].public_key_algorithm_oid.dotted_string
+        cert_key = _CERT_KEY_NAMES.get(cert_key_oid, cert_key_oid)
 
         connection.sendall(_NTS_KEY_REQUEST)
         ntp_host, port, cookie = _read_key_response(connection.recv)
@@ -389,7 +403,7 @@ def _query(host: str, deadline: float, context: Context, verification_time: date
         raise ValueError("Inconsistent authenticated NTP measurement interval")
     if upper - lower > MAX_INTERVAL_WIDTH:
         raise ValueError("Authenticated NTP measurement interval is too wide")
-    return lower, upper, sent, received
+    return (lower, upper, sent, received), group, cert_key
 
 
 def _tls_context(verification_time: datetime | None) -> Context:
@@ -421,27 +435,27 @@ def _run_worker(deadline: float, sources: list[str], verification_time: datetime
         if set_signatures(candidate._context, b"mldsa44:mldsa65:mldsa87") == 1:
             pqc_context = candidate
 
-    def query(index: int, source: str) -> tuple[str, Sample]:
+    def query(index: int, source: str) -> tuple[str, Sample, str, str]:
         if pqc_context is not None:
             try:
-                return "pqc-sample", _query(source, deadline, pqc_context, verification_time, require_pqc=True)
+                return "pqc-sample", *_query(source, deadline, pqc_context, verification_time, require_pqc=True)
             except _PqcUnavailableError as error:
                 reason = str(error)
         else:
             reason = "local TLS backend cannot attempt the PQC profile"
         print(index, "fallback", ascii(reason), flush=True)
-        return "sample", _query(source, deadline, context, verification_time)
+        return "sample", *_query(source, deadline, context, verification_time)
 
     with ThreadPoolExecutor(max_workers=len(sources)) as pool:
         queries = {pool.submit(query, index, source): index for index, source in enumerate(sources)}
         for future in as_completed(queries):
             index = queries[future]
             try:
-                profile, sample = future.result()
+                profile, sample, group, cert_key = future.result()
             except (OSError, ValueError, tls.Error, verification.VerificationError, crypto_errors.InvalidTag, crypto_errors.UnsupportedAlgorithm) as error:
                 print(index, "error", type(error).__name__, ascii(str(error)[:256]), flush=True)
             else:
-                print(index, profile, *sample, flush=True)
+                print(index, profile, group, cert_key, *sample, flush=True)
 
 
 if __name__ == "__main__":

@@ -522,8 +522,13 @@ def test_nts_tls_checks_identity_and_closes_with_alert(
             if trust != "pqc":
                 assert records.pop(0).startswith("0 fallback ")
             if error == "Complete TLS exchange":
-                index, outcome, lower, upper, sent, received = records[0].split()
+                index, outcome, group, cert_key, lower, upper, sent, received = records[0].split()
                 assert (index, outcome) == ("0", "pqc-sample" if trust == "pqc" else "sample")
+                assert cert_key == ("ML-DSA-44" if trust == "pqc" else "EC")
+                if trust == "pqc":
+                    assert group.lower() in _nts._PQ_GROUPS
+                else:
+                    assert (group != "unknown") == hasattr(openssl.SSL.Connection, "get_group_name")
                 assert float(lower) <= server_time <= float(upper)
                 assert float(sent) <= float(received)
                 assert udp.recv(4096)
@@ -586,7 +591,7 @@ def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Pa
             if host == "four.example":
                 raise ValueError("Invalid NTS authenticator")
             now = globals_["monotonic"]()
-            return {_EPOCH!r} - 1, {_EPOCH!r} + 1, now, now
+            return ({_EPOCH!r} - 1, {_EPOCH!r} + 1, now, now), "X25519MLKEM768", "EC"
 
         globals_["import_module"] = modules.__getitem__
         globals_["_query"] = query
@@ -605,7 +610,9 @@ def test_global_timeout_ends_blocked_worker_and_keeps_other_replies(tmp_path: Pa
         ("p8472backup", logging.WARNING, "Trusted time source rejected host=four.example reason=ValueError 'Invalid NTS authenticator'"),
         ("p8472backup", logging.WARNING, "Trusted time source timed out host=one.example"),
     ]
-    assert sum("Trusted time NTS sample host=" in record[2] for record in caplog.record_tuples) == 2
+    accepted = [message for message in caplog.messages if message.startswith("Trusted time NTS sample host=")]
+    assert len(accepted) == 2
+    assert all(message.endswith("profile=tls1.3 group=X25519MLKEM768 cert_key=EC") for message in accepted)
 
 
 def test_cancelling_collection_terminates_the_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -637,10 +644,10 @@ def test_nts_uses_complete_measurements_within_the_round(tmp_path: Path, monkeyp
     worker = tmp_path / "worker.py"
     records = "\n".join(
         (
-            f"0 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
-            f"1 sample {_EPOCH + 1} {_EPOCH - 1} 10.0 11.0",
-            f"2 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 16.0",
-            f"3 sample {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
+            f"0 sample X25519 RSA {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
+            f"1 sample X25519 RSA {_EPOCH + 1} {_EPOCH - 1} 10.0 11.0",
+            f"2 sample X25519 RSA {_EPOCH - 1} {_EPOCH + 1} 10.0 16.0",
+            f"3 sample X25519 RSA {_EPOCH - 1} {_EPOCH + 1} 10.0 11.0",
         )
     )
     worker.write_text(f"print({records!r}, end='')\n", encoding="utf-8")
@@ -650,6 +657,7 @@ def test_nts_uses_complete_measurements_within_the_round(tmp_path: Path, monkeyp
     with caplog.at_level(logging.INFO, logger="p8472backup"):
         assert asyncio.run(_nts.collect(_SOURCES, 5.0)) == [(_EPOCH - 1, _EPOCH + 1, 10.0, 11.0)]
 
+    assert caplog.messages[-4].endswith("profile=tls1.3 group=X25519 cert_key=RSA")
     assert caplog.messages[-3:] == [
         "Trusted time source rejected host=two.example reason=invalid NTS measurement interval",
         "Trusted time source rejected host=three.example reason=invalid NTS measurement interval",

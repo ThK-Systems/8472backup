@@ -25,7 +25,12 @@ signature. This connection also needs a hybrid ML-KEM key exchange and a
 verified ML-DSA certificate path. If the TLS backend or source cannot
 negotiate that profile, the server logs ``Trusted time NTS fallback`` with
 the source and reason. The fallback uses standard TLS 1.3 with certificate
-and hostname validation. Accepted samples report their TLS profile.
+and hostname validation. Accepted samples log the TLS profile, the negotiated
+key exchange group (``group``), and the server certificate's public key
+algorithm (``cert_key``). For example, ``profile=tls1.3 group=X25519MLKEM768
+cert_key=EC`` records a hybrid key exchange with an elliptic-curve certificate
+in the fallback profile. The group is reported as ``unknown`` if the TLS
+backend cannot expose it.
 
 Each accepted reply contributes a range of plausible UTC times. The server
 requires overlapping ranges from a majority of its configured sources and
