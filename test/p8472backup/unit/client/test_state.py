@@ -32,7 +32,11 @@ def test_client_rejects_removed_dev_option(args: tuple[str, ...], capsys: pytest
 
 @pytest.mark.parametrize(
     ("args", "error"),
-    ((["init", "backup.example.net", "--push"], "unrecognized arguments: --push"), (["pull", "backup.example.net"], "invalid choice: 'pull'"), (["set-mode", "pull"], "invalid choice: 'set-mode'")),
+    (
+        (["init", "backup.example.net", "--push"], "unrecognized arguments: --push"),
+        (["pull", "backup.example.net"], "ERROR Unknown command 'pull'."),
+        (["set-mode", "pull"], "ERROR Unknown command 'set-mode'."),
+    ),
 )
 def test_client_only_exposes_push_registration(args: list[str], error: str, capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as failure:
