@@ -31,7 +31,7 @@ import pytest
 from p8472backup.archive.compression import COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
@@ -43,6 +43,7 @@ from p8472backup.client.restore_operations import _find_entry, decode_metadata_b
 from p8472backup.client.state import ClientState
 from p8472backup.common.error import MemoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
+from p8472backup.common.terminal import format_byte_size
 from p8472backup.protocol import header
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, PruneStatus, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
@@ -1188,6 +1189,74 @@ def test_snapshot_diff_compares_authenticated_paths_within_one_set(tmp_path: Pat
                 assert await _run_client(version_environment, "snapshot-diff", str(old), str(snapshot_id)) == (1, b"", b"ERROR Snapshot-diff failed: " + diagnostic + b"\n")
 
     asyncio.run(check_diff())
+
+
+def test_snapshot_info_counts_logical_bytes_and_excludes_objects_shared_across_sets(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    first, second = state.backup_sets["first"], uuid4()
+    key_id, key = state.default_key_id, bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(
+        state.client_id,
+        {first: key_id, second: key_id},
+        backup_set_names={first: "first", second: "second"},
+        protected_keys={key_id: protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)},
+    )
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.side_effect = lambda: (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+
+    def publish(set_id: UUID, directory: str, files: dict[str, bytes]) -> tuple[UUID, dict[ObjectId, int]]:
+        session = WriteSession(key, client_id=state.client_id, key_id=key_id)
+        id_hash = state.backup_set_hashes["first"]
+        id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id, id_hash=id_hash)
+        records: list[tuple[Object, BinaryIO]] = []
+
+        def append(content: ArchiveContent) -> ObjectId:
+            obj, encrypted = session.encrypt_content(content, id_key, id_hash=id_hash)
+            records.append((obj, BytesIO(encrypted)))
+            return obj.object_id
+
+        children = {}
+        for name, body in files.items():
+            chunk = append(DataContent(COMPRESSION_NONE, len(body), body))
+            children[name.encode()] = append(MetaContent({"type": "file", "size": len(body)}, (chunk,)))
+        root = append(MetaContent({"type": "directory", "path_b64": b64encode(directory.encode()).decode()}, children=children))
+        append(SnapshotRootContent({"backup_config": {}, "hash": id_hash.value}, (root,)))
+        result = facade.backup(state.client_id, set_id, iter(records), prune="")
+        return result.snapshot_id, {obj.object_id: HEADER_SIZE + obj.length for obj, _ in records}
+
+    shared = b"s" * 2048
+    snapshot_id, stored = publish(first, "first", {"file": shared, "copy": shared, "private": b"u" * 512})
+    other_id, other_stored = publish(second, "second", {"shared": shared})
+    assert len(stored.keys() & other_stored.keys()) == 2  # The shared chunk and its metadata.
+    exclusive = sum(stored[object_id] for object_id in stored.keys() - other_stored.keys())
+    open_object = SnapshotReader.open_object
+
+    @contextmanager
+    def metadata_only(reader: SnapshotReader, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+        with open_object(reader, object_id) as (obj, body):
+            assert obj.object_type != TYPE_DATA
+            yield obj, body
+
+    async def verify() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            expected = f"Snapshot UUID: {snapshot_id}\nLogical size: 4.50 KiB (4608 bytes)\nExclusive stored size: {format_byte_size(exclusive)}\n"
+            assert await _run_client(version_environment, "snapshot-info", str(snapshot_id), "--server", "192.0.2.42") == (0, expected.encode(), b"")
+            assert await _run_client(version_environment, "snapshot-info", str(uuid4())) == (1, b"", b"ERROR Snapshot-info failed: Snapshot is not published in the selected backup set\n")
+
+            connector = [str(tmp_path / "8472backup-connector")]
+            with pytest.raises(ValueError, match="Reading snapshot info is not authorized"):
+                await ClientConnection.exchange(Action.SNAPSHOT_INFO, header.SNAPSHOT_INFO_REPLY_BYTES, payload=first.bytes + snapshot_id.bytes, command=connector)
+
+            repository.snapshot_file(second, other_id).with_suffix(".catalog").write_bytes(b"corrupt")
+            assert await _run_client(version_environment, "snapshot-info", str(snapshot_id)) == (1, b"", b"ERROR Snapshot-info failed: Snapshot storage usage could not be calculated\n")
+
+    with patch.object(SnapshotReader, "open_object", metadata_only):
+        asyncio.run(verify())
 
 
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

@@ -10,7 +10,7 @@ _8472backup()
             server-list server-version show-set-config init add-set list-state repo-info
             keygen-recovery export-state import-state
             remove-set remove-repo remove-snapshot backup backup-all list list-paths
-            snapshot-diff prune cleanup compact check recover restore mount
+            snapshot-info snapshot-diff prune cleanup compact check recover restore mount
         ' -- "$cur")
         return
     fi
@@ -58,7 +58,7 @@ _8472backup()
         mount)
             options+=' --server --set --snapshot --absolute-path --foreground -o'
             ;;
-        server-version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|snapshot-diff|compact)
+        server-version|show-set-config|list-state|remove-set|remove-repo|remove-snapshot|snapshot-info|snapshot-diff|compact)
             options+=' --server'
             ;;
         *) return ;;

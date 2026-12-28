@@ -1,4 +1,4 @@
-"""Compare the authenticated metadata trees of two snapshots."""
+"""Inspect authenticated snapshot metadata."""
 
 import os
 from collections.abc import AsyncGenerator, Iterable
@@ -9,13 +9,15 @@ from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, ObjectId
+from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_METADATA, TYPE_SNAPSHOT, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.connection import ClientConnection
-from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_snapshot_object, metadata_path, select_snapshot
+from p8472backup.client.file_metadata import archive_integer
+from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_snapshot_object, metadata_path, read_snapshot_object, select_snapshot
 from p8472backup.client.state import locked_client_state
-from p8472backup.protocol.header import MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, UUID_BYTES, Action, MountSubAction
+from p8472backup.common.terminal import format_byte_size
+from p8472backup.protocol.header import MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, SNAPSHOT_INFO_REPLY_BYTES, UUID_BYTES, Action, MountSubAction, RecoverSubAction
 
 
 if TYPE_CHECKING:
@@ -24,6 +26,40 @@ if TYPE_CHECKING:
 
 _RECORD_LIMIT = HEADER_SIZE + MAX_OBJECT_BODY_SIZE
 _CONTENT_FIELDS = {"type", "size", "target_b64", "major", "minor"}
+
+
+async def snapshot_info(snapshot_id: UUID, *, server: str | None) -> None:
+    """Print the logical size and exclusively referenced stored bytes."""
+    from p8472backup.client.encryption import ReadSession
+
+    with locked_client_state(server) as (_, state, _):
+        command = ClientConnection.ssh_command_for_state(state)
+    scope = await select_snapshot(command, Action.RECOVER, name=None, snapshot_id=snapshot_id)
+    stored = await ClientConnection.exchange(Action.SNAPSHOT_INFO, SNAPSHOT_INFO_REPLY_BYTES, payload=scope, command=command, timeout=None)
+    if len(stored) != SNAPSHOT_INFO_REPLY_BYTES:
+        raise ValueError("Invalid snapshot storage size response")
+
+    set_id = UUID(bytes=scope[:UUID_BYTES])
+    key = await BackupOperations.unlock_key(state, set_id, command=command)
+    session = ReadSession(key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
+    logical = 0
+    async with ClientConnection.open(command) as connection:
+        root_id = await connection.request(Action.RECOVER, OBJECT_ID_SIZE, payload=scope, sub_action=RecoverSubAction.START, timeout=60)
+        if len(root_id) != OBJECT_ID_SIZE:
+            raise ValueError("Invalid recovery root ID")
+        root = cast("SnapshotRootContent", await read_snapshot_object(connection, Action.RECOVER, root_id, TYPE_SNAPSHOT, session=session))
+        async with aclosing(_snapshot_entries(connection, None, root, session)) as entries:
+            async for _, entry in entries:
+                if entry.metadata["type"] == "file":
+                    size = archive_integer(entry.metadata, "size")
+                    if not 0 <= size < 2**63 or bool(entry.chunk_ids) != (size > 0):
+                        raise ValueError("Invalid archived file size")
+                    logical += size
+        await connection.finish(Action.RECOVER)
+
+    print(f"Snapshot UUID: {snapshot_id}")
+    print(f"Logical size: {format_byte_size(logical)}")
+    print(f"Exclusive stored size: {format_byte_size(int.from_bytes(stored, 'big'))}")
 
 
 async def snapshot_diff(old: UUID, new: UUID, *, server: str | None) -> None:
@@ -64,21 +100,23 @@ async def _read_root(connection: ClientConnection, scope: bytes, session: ReadSe
     return cast("SnapshotRootContent", decode_snapshot_object(record, None, TYPE_SNAPSHOT, session=session))
 
 
-async def _snapshot_entries(connection: ClientConnection, scope: bytes, root: SnapshotRootContent, session: ReadSession) -> AsyncGenerator[tuple[PurePosixPath, MetaContent]]:
+async def _snapshot_entries(connection: ClientConnection, mount_scope: bytes | None, root: SnapshotRootContent, session: ReadSession) -> AsyncGenerator[tuple[PurePosixPath, MetaContent]]:
     """Walk archived paths in path-component order without loading the entire tree."""
+    # A locked recovery connection already has a selected snapshot.
+    action, prefix = (Action.RECOVER, ()) if mount_scope is None else (Action.MOUNT, (mount_scope,))
 
     async def read_metadata(ids: Iterable[ObjectId]) -> AsyncGenerator[MetaContent]:
         """Read bounded batches and fetch any oversized records individually."""
         for group in batched(ids, MAX_METADATA_BATCH_IDS):
             received = 0
             if len(group) > 1:
-                records = await connection.request(Action.MOUNT, MAX_METADATA_BATCH_BYTES, payload=(scope, *group), sub_action=MountSubAction.METADATA_BATCH, timeout=60)
+                records = await connection.request(action, MAX_METADATA_BATCH_BYTES, payload=(*prefix, *group), sub_action=RecoverSubAction.METADATA_BATCH, timeout=60)
                 for entry in decode_metadata_batch(records, group, session):
                     received += 1
                     yield entry
                 del records
             for object_id in group[received:]:
-                record = await connection.request(Action.MOUNT, _RECORD_LIMIT, payload=(scope, object_id), sub_action=MountSubAction.OBJECT, timeout=60)
+                record = await connection.request(action, _RECORD_LIMIT, payload=(*prefix, object_id), sub_action=RecoverSubAction.OBJECT, timeout=60)
                 yield cast("MetaContent", decode_snapshot_object(record, object_id, TYPE_METADATA, session=session))
 
     roots: dict[PurePosixPath, MetaContent] = {}

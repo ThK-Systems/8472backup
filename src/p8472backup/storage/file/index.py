@@ -175,6 +175,12 @@ class LocationIndex:
         position = self._buckets[self._find_bucket(object_id, self._buckets)]
         return position - 1 if position else None
 
+    def record_length(self, number: int) -> int:
+        """Return the stored record length at a zero-based index position."""
+        if not 0 <= number < self._count:
+            raise IndexError("Invalid location index record number")
+        return int(_LOCATION_FIELDS.unpack_from(self._records, number * _RECORD_SIZE + OBJECT_ID_SIZE)[2])
+
     def pack_entry_counts(self) -> dict[int, int]:
         """Count indexed records by pack without materializing the locations."""
         counts: dict[int, int] = {}

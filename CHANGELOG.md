@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Add `8472backup snapshot-info` to show the logical size and exclusively stored bytes of a published snapshot.
 - Log the negotiated TLS group and server certificate key algorithm for accepted NTS samples.
 - Require a saved client registration for `server-version` and explain how to initialize or restore missing client state.
 - Enforce private backup and recovery directories on the server. Repair modes on service-owned directories and request approval before the Debian installer takes ownership of an existing directory.

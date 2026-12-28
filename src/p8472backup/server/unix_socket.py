@@ -273,6 +273,31 @@ async def _handle_connection(
                     async with asyncio.timeout(10):
                         data = await reader.readexactly(request.payload_length)
                     response_sub_action, payload = await asyncio.to_thread(_repository_report, facade, data, authenticated_id, action)
+            case header.Action.SNAPSHOT_INFO:
+                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != 2 * header.UUID_BYTES:
+                    raise ValueError("Invalid snapshot-info request header")
+                response_sub_action = header.ERROR_SUB_ACTION
+                if authenticated_id is None:
+                    Log.warning("Snapshot info denied request_id=%d", request.request_id)
+                    payload = b"Reading snapshot info is not authorized on this connection"
+                elif facade is None:
+                    payload = b"storage.storage_root is not configured on the server"
+                else:
+                    async with asyncio.timeout(10):
+                        selection = await reader.readexactly(request.payload_length)
+                    set_id = UUID(bytes=selection[: header.UUID_BYTES])
+                    snapshot_id = UUID(bytes=selection[header.UUID_BYTES :])
+                    try:
+                        exclusive_bytes = await asyncio.to_thread(facade.snapshot_exclusive_bytes, authenticated_id, set_id, snapshot_id)
+                        payload = exclusive_bytes.to_bytes(header.SNAPSHOT_INFO_REPLY_BYTES, "big")
+                    except FileNotFoundError:
+                        payload = b"Snapshot or repository data is unavailable"
+                    except BlockingIOError:
+                        payload = b"Backup repository is busy; retry later"
+                    except OSError, ValueError, OverflowError, InconsistentStateError, MemoryLimitError:
+                        payload = b"Snapshot storage usage could not be calculated"
+                    else:
+                        response_sub_action = header.NO_SUB_ACTION
             case header.Action.PRUNE | header.Action.CLEANUP:
                 action = header.Action(request.action)
                 operation = action.name.capitalize()

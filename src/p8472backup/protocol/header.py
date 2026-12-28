@@ -30,6 +30,7 @@ BACKUP_CLEANUP_REQUIRED = "An interrupted backup run requires cleanup."
 UUID_BYTES = 16
 CLIENT_ID_BYTES = UUID_BYTES
 BACKUP_FINISH_REPLY_BYTES = UUID_BYTES + 1
+SNAPSHOT_INFO_REPLY_BYTES = 8
 _HEADER = Struct("!HHHIQ")
 
 
@@ -53,6 +54,7 @@ class Action(IntEnum):
     CLEANUP = 16
     REPO_INFO = 17
     REMOVE_SNAPSHOT = 18
+    SNAPSHOT_INFO = 19
 
 
 class InitSubAction(IntEnum):

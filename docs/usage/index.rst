@@ -392,6 +392,25 @@ List the archived paths in a published snapshot.
 
    $ 8472backup list-paths 2a99d589-b4d3-4f5c-b1aa-c02c907e6484 --set Documents
 
+snapshot-info
+^^^^^^^^^^^^^
+
+Show the sizes of a published snapshot. ``Logical size`` is the sum of the
+archived regular-file sizes, including sparse holes and counting each hardlink
+path. ``Exclusive stored size`` sums the stored object records referenced by
+this snapshot alone. The server checks other published snapshots in the same
+key domain, including those in other backup sets. This value excludes shared
+objects and pack-level overhead. Deleting the snapshot makes its exclusive
+objects eligible for reclamation when the affected packs are compacted.
+
+.. code-block:: text
+
+   8472backup snapshot-info SNAPSHOT-UUID [--server SERVER] [--help]
+
+* ``SNAPSHOT-UUID`` identifies the snapshot. Use :ref:`list <client-command-list>` to find it.
+* ``--server SERVER`` selects a registered server by name or IP address.
+* ``-h``, ``--help`` shows command help.
+
 snapshot-diff
 ^^^^^^^^^^^^^
 

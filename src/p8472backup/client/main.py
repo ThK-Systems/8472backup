@@ -15,7 +15,7 @@ from p8472backup.client.check_operations import check
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import list_snapshot_paths, recover, restore
-from p8472backup.client.snapshot_diff import snapshot_diff
+from p8472backup.client.snapshot_operations import snapshot_diff, snapshot_info
 from p8472backup.client.state import locked_client_state
 from p8472backup.common.error import InconsistentStateError
 from p8472backup.common.log import Log
@@ -85,6 +85,8 @@ def main(argv: list[str] | None = None) -> None:
     list_paths = commands.add_parser("list-paths", parents=[server_options], help="List the archived paths in a snapshot")
     list_paths.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     list_paths.add_argument("--set", dest="set_name", metavar="NAME", help="Select a registered backup set")
+    info = commands.add_parser("snapshot-info", parents=[server_options], help="Show the logical and exclusive stored sizes of a snapshot")
+    info.add_argument("snapshot", type=UUID, metavar="SNAPSHOT-UUID", help="Select the snapshot by UUID")
     diff = commands.add_parser("snapshot-diff", parents=[server_options], help="Compare two snapshots of the same backup set")
     diff.add_argument("old_snapshot", type=UUID, metavar="OLD-SNAPSHOT-UUID", help="Snapshot to compare from")
     diff.add_argument("new_snapshot", type=UUID, metavar="NEW-SNAPSHOT-UUID", help="Snapshot to compare to")
@@ -190,6 +192,8 @@ def main(argv: list[str] | None = None) -> None:
                     BackupOperations.list(server=args.server, name=args.set_name, newest=args.newest)
                 case "list-paths":
                     asyncio.run(list_snapshot_paths(server=args.server, name=args.set_name, snapshot_id=args.snapshot))
+                case "snapshot-info":
+                    asyncio.run(snapshot_info(args.snapshot, server=args.server))
                 case "snapshot-diff":
                     asyncio.run(snapshot_diff(args.old_snapshot, args.new_snapshot, server=args.server))
                 case "prune":

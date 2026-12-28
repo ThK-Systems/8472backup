@@ -9,6 +9,7 @@ from uuid import UUID
 from p8472backup.common.error import InconsistentStateError, MemoryBusyError, MemoryLimitError
 from p8472backup.common.log import Log
 from p8472backup.common.retention import parse_prune_rule
+from p8472backup.common.terminal import format_byte_size
 from p8472backup.protocol.header import PruneStatus
 from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server import trusted_time
@@ -222,15 +223,15 @@ class ServerFacade:
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="compact", kind="maintenance") as (repository, lock):
             reclaimed = SnapshotService().compact(repository, lock, threshold_percent=self._compact_threshold_percent, target_size=self._target_pack_size_bytes)
         if reclaimed < 0:
-            return f"Pack storage grew by {_format_pack_size(-reclaimed)}."
-        return f"Reclaimed {_format_pack_size(reclaimed)}."
+            return f"Pack storage grew by {format_byte_size(-reclaimed)}."
+        return f"Reclaimed {format_byte_size(reclaimed)}."
 
     def repo_info(self, client_id: UUID, *, backup_set_name: str | None = None) -> str:
         """Summarize the authenticated repository or a selected backup set."""
         with RepositoryService().locked_repository(self._storage_root, client_id, operation="repo-info") as (repository, lock):
             backup_set = None if backup_set_name is None else repository.get_backup_set_by_name(backup_set_name)
             snapshot_count, pack_bytes = SnapshotService().repository_usage(repository, lock, backup_set=backup_set)
-            pack_size = _format_pack_size(pack_bytes)
+            pack_size = format_byte_size(pack_bytes)
             status = "marked for deletion" if repository.deleted else "active"
             lines = [f"Server: {self._server_fqdn}", f"Client UUID: {repository.client_id}", f"Repository status: {status}"]
             if backup_set is None:
@@ -246,6 +247,11 @@ class ServerFacade:
                     )
                 )
             return "\n".join(lines)
+
+    def snapshot_exclusive_bytes(self, client_id: UUID, backup_set_id: UUID, snapshot_id: UUID) -> int:
+        """Report the stored bytes exclusive to one published snapshot."""
+        with RepositoryService().locked_repository(self._storage_root, client_id, operation="snapshot-info", backup_set_id=backup_set_id, snapshot_id=snapshot_id) as (repository, lock):
+            return SnapshotService().exclusive_snapshot_bytes(repository, lock, backup_set_id, snapshot_id)
 
     def list(self, client_id: UUID, *, backup_set_id: UUID | None = None, backup_set_name: str | None = None, newest: str | None = None, allow_unavailable_metadata: bool = False) -> SnapshotListing:
         """List published snapshots for the verified client."""
@@ -305,18 +311,3 @@ class ServerFacade:
         from p8472backup.server.main import VERSION
 
         return VERSION
-
-
-def _format_pack_size(byte_count: int) -> str:
-    """Render a binary size alongside the exact byte count."""
-    if byte_count < 1024:
-        return f"{byte_count} B ({byte_count} bytes)"
-
-    size = byte_count / 1024
-    unit = "KiB"
-    for next_unit in ("MiB", "GiB", "TiB"):
-        if size < 1024:
-            break
-        size /= 1024
-        unit = next_unit
-    return f"{size:.2f} {unit} ({byte_count} bytes)"

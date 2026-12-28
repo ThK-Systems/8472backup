@@ -21,6 +21,7 @@ subcommands=(
     'backup-all:Back up all active sets on all registered servers'
     'list:List published snapshots'
     'list-paths:List archived paths'
+    'snapshot-info:Show logical and exclusive stored snapshot sizes'
     'snapshot-diff:Compare two snapshots'
     'prune:Apply the retention rules'
     'cleanup:Clean up interrupted backups'
@@ -127,7 +128,7 @@ case "$state" in
                 [[ $words[1] == backup ]] && completion_options+=('1:backup set:_nothing')
                 ;;
             show-set-config|remove-set) completion_options+=('1:backup set:_nothing') ;;
-            remove-snapshot) completion_options+=('1:snapshot UUID:_nothing') ;;
+            remove-snapshot|snapshot-info) completion_options+=('1:snapshot UUID:_nothing') ;;
             snapshot-diff) completion_options+=('1:old snapshot UUID:_nothing' '2:new snapshot UUID:_nothing') ;;
             server-list|server-version|list-state|remove-repo|compact) ;;
             *) return 1 ;;

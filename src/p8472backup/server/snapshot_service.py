@@ -350,6 +350,24 @@ class SnapshotService:
         """Return the published snapshot-to-set mapping from the verified register."""
         return self._read_registry(repository, lock).snapshots
 
+    def exclusive_snapshot_bytes(self, repository: Repository, lock: RepositoryLock, backup_set_id: UUID, snapshot_id: UUID) -> int:
+        """Sum pack records referenced only by this published snapshot."""
+        registry = self._read_registry(repository, lock)
+        if registry.snapshots.get(snapshot_id) != backup_set_id:
+            raise SnapshotNotPublishedError(f"Snapshot is not published in this set: {snapshot_id}")
+        key_id = repository.get_backup_set(backup_set_id).key_id
+        other_snapshots = [entry for entry in self._snapshots_by_key(repository, registry)[key_id] if entry[1] != snapshot_id]
+        metadata = self._read_snapshot_metadata(repository, backup_set_id, snapshot_id, lock)
+        path = repository.snapshot_file(backup_set_id, snapshot_id)
+        with self._compaction_index(repository, lock, key_id, other_snapshots) as (index, live, _):
+            selected = self._check_catalogue(path, lock, metadata, index)
+            total = 0
+            for byte, (snapshot_bits, live_bits) in enumerate(zip(selected, live, strict=True)):
+                exclusive = snapshot_bits & ~live_bits
+                if exclusive:
+                    total += sum(index.record_length(byte * 8 + bit) for bit in range(8) if exclusive & (1 << bit))
+            return total
+
     def list_snapshots(self, repository: Repository, lock: RepositoryLock) -> frozenset[Snapshot]:
         """Load published snapshot metadata under the given lock."""
         registry = self._read_registry(repository, lock)
