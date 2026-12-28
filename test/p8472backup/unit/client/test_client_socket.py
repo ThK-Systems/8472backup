@@ -1229,7 +1229,7 @@ def test_snapshot_info_counts_logical_bytes_and_excludes_objects_shared_across_s
         result = facade.backup(state.client_id, set_id, iter(records), prune="")
         return result.snapshot_id, {obj.object_id: HEADER_SIZE + obj.length for obj, _ in records}
 
-    shared = b"s" * 2048
+    shared = b"s" * (48 * 1024)
     snapshot_id, stored = publish(first, "first", {"file": shared, "copy": shared, "private": b"u" * 512})
     other_id, other_stored = publish(second, "second", {"shared": shared})
     assert len(stored.keys() & other_stored.keys()) == 2  # The shared chunk and its metadata.
@@ -1244,7 +1244,16 @@ def test_snapshot_info_counts_logical_bytes_and_excludes_objects_shared_across_s
 
     async def verify() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            expected = f"Snapshot UUID: {snapshot_id}\nLogical size: 4.50 KiB (4608 bytes)\nExclusive stored size: {format_byte_size(exclusive)}\n"
+            expected = "\n".join(
+                (
+                    f"Snapshot UUID: {snapshot_id}",
+                    "",
+                    f"{'':21}  {'SIZE':>9}  {'BYTES':>5}",
+                    f"{'Logical size':21}  {'96.50 KiB':>9}  {98816:>5}",
+                    f"{'Exclusive stored size':21}  {format_byte_size(exclusive, include_exact=False):>9}  {exclusive:>5}",
+                    "",
+                )
+            )
             assert await _run_client(version_environment, "snapshot-info", str(snapshot_id), "--server", "192.0.2.42") == (0, expected.encode(), b"")
             assert await _run_client(version_environment, "snapshot-info", str(uuid4())) == (1, b"", b"ERROR Snapshot-info failed: Snapshot is not published in the selected backup set\n")
 

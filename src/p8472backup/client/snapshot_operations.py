@@ -57,9 +57,15 @@ async def snapshot_info(snapshot_id: UUID, *, server: str | None) -> None:
                     logical += size
         await connection.finish(Action.RECOVER)
 
-    print(f"Snapshot UUID: {snapshot_id}")
-    print(f"Logical size: {format_byte_size(logical)}")
-    print(f"Exclusive stored size: {format_byte_size(int.from_bytes(stored, 'big'))}")
+    sizes = (("Logical size", logical), ("Exclusive stored size", int.from_bytes(stored, "big")))
+    rows = [(label, format_byte_size(count, include_exact=False), str(count)) for label, count in sizes]
+    label_width = max(len(label) for label, _, _ in rows)
+    size_width = max(len("SIZE"), *(len(readable) for _, readable, _ in rows))
+    bytes_width = max(len("BYTES"), *(len(count) for _, _, count in rows))
+    print(f"Snapshot UUID: {snapshot_id}\n")
+    print(f"{'':<{label_width}}  {'SIZE':>{size_width}}  {'BYTES':>{bytes_width}}")
+    for label, readable, count in rows:
+        print(f"{label:<{label_width}}  {readable:>{size_width}}  {count:>{bytes_width}}")
 
 
 async def snapshot_diff(old: UUID, new: UUID, *, server: str | None) -> None:
