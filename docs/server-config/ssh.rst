@@ -40,10 +40,10 @@ reloading it.
 Client authorization
 --------------------
 
-Keep the server's authorized keys in ``~_8472backup/.ssh/authorized_keys``.
-The home and ``.ssh`` directories have mode ``0700``. Give ``authorized_keys``
-mode ``0600`` and use ``_8472backup`` as its owner and group. Authorize each
-client's hybrid key with ``restrict`` and the forced command
+When running as ``_8472backup``, the daemon creates an empty
+``~_8472backup/.ssh/authorized_keys`` with mode ``0600`` on startup if the
+file is missing. The home and ``.ssh`` directories have mode ``0700``.
+Authorize each client's hybrid key with ``restrict`` and the forced command
 ``8472backup-connector CLIENT-UUID``. See :doc:`/quick-start` for the entry
 printed during registration.
 

@@ -92,9 +92,9 @@ def normalize_public_key(data: bytes) -> bytes:
     return b" ".join((algorithm, blob))
 
 
-def ssh_directory() -> Path:
+def ssh_directory(*, home: Path | None = None) -> Path:
     """Return the SSH directory of the current service or client account."""
-    directory = Path.home() / ".ssh"
+    directory = (Path.home() if home is None else home) / ".ssh"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:

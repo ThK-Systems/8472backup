@@ -2,11 +2,16 @@
 """Entry point for the 8472backup server service."""
 
 import asyncio
+import os
 import sys
+from fcntl import LOCK_EX, flock
+from pathlib import Path
+from pwd import getpwuid
 from socket import getfqdn
 
 from p8472backup import __version__
 from p8472backup.common.log import Log
+from p8472backup.common.ssh_keys import ssh_directory, write_ssh_file
 from p8472backup.server import admission, memory, metadata_recovery, trusted_time
 from p8472backup.server.config import ServerConfig
 from p8472backup.server.metrics import ServerMetrics, current_metrics, open_metrics_endpoint
@@ -53,6 +58,7 @@ async def _run_server() -> None:
     Log.info("Starting server")
     config = ServerConfig.load()
     config.check_storage_directories(repair_modes=True)
+    _prepare_authorized_keys()
     socket_path = config.socket_path or DEFAULT_SOCKET_PATH
     memory_budget = config.memory_budget_mib * 1024**2
     metrics = ServerMetrics(backup_jobs_limit=config.max_backup_jobs, memory_budget_bytes=memory_budget) if config.metrics_enabled else None
@@ -106,6 +112,30 @@ async def _run_server() -> None:
     finally:
         current_metrics.reset(metrics_token)
         clock.close()
+
+
+def _prepare_authorized_keys() -> None:
+    """Provide a private authorized_keys file for the SSH service account."""
+    try:
+        account = getpwuid(os.geteuid())
+    except KeyError:
+        return
+    if account.pw_name != "_8472backup":
+        return
+
+    directory = ssh_directory(home=Path(account.pw_dir))
+    path = directory / "authorized_keys"
+    if path.exists(follow_symlinks=False):
+        return
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flock(directory_fd, LOCK_EX)
+        write_ssh_file(path, b"", directory_fd, mode=0o600, replace_existing=False)
+    except FileExistsError:
+        return
+    finally:
+        os.close(directory_fd)
+    Log.info("Created SSH authorized keys file at %s", path)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from datetime import time, timedelta
 from pathlib import Path
 from shutil import copyfile
 from stat import S_IMODE
+from types import SimpleNamespace
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -211,6 +212,52 @@ def test_daemon_repairs_owned_directories_before_time_sync(config_dir: Path, mon
 
     assert [S_IMODE(path.stat().st_mode) for path in paths] == [0o700] * 3
     assert [message for message in caplog.messages if "Changed directory mode" in message] == [f"Changed directory mode from {mode} to 0700: {path}" for mode, path in zip(("0755", "0755", "0300"), paths, strict=True)]
+
+
+@pytest.mark.parametrize("concurrent_registration", (False, True), ids=("first-start", "concurrent-registration"))
+def test_daemon_prepares_authorized_keys(config_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, concurrent_registration: bool) -> None:
+    service_home = config_dir / "service-home"
+    service_home.mkdir(mode=0o700)
+    authorized_keys = service_home / ".ssh" / "authorized_keys"
+    public_key = b"existing authorized key\n"
+    monkeypatch.setattr(main, "getpwuid", Mock(return_value=SimpleNamespace(pw_name="_8472backup", pw_dir=str(service_home))))
+    monkeypatch.setattr(main, "TrustedTime", Mock(side_effect=RuntimeError("Stopped before time sync")))
+    caplog.set_level(logging.INFO, logger="p8472backup")
+
+    if concurrent_registration:
+
+        def register_client(_fd: int, _operation: int) -> None:
+            authorized_keys.touch(mode=0o600)
+            authorized_keys.write_bytes(public_key)
+
+        monkeypatch.setattr(main, "flock", register_client)
+
+    with pytest.raises(RuntimeError, match="Stopped before time sync"):
+        asyncio.run(main._run_server())
+
+    info = authorized_keys.stat()
+    assert (info.st_uid, info.st_gid, S_IMODE(info.st_mode)) == (os.geteuid(), os.getegid(), 0o600)
+    assert S_IMODE(authorized_keys.parent.stat().st_mode) == 0o700
+    assert not (config_dir / ".ssh").exists()
+    assert authorized_keys.read_bytes() == (public_key if concurrent_registration else b"")
+    authorized_keys.write_bytes(public_key)
+
+    with pytest.raises(RuntimeError, match="Stopped before time sync"):
+        asyncio.run(main._run_server())
+
+    assert authorized_keys.stat().st_ino == info.st_ino
+    assert authorized_keys.read_bytes() == public_key
+    assert caplog.messages.count(f"Created SSH authorized keys file at {authorized_keys}") == (0 if concurrent_registration else 1)
+
+
+@pytest.mark.parametrize("account", ("root", None), ids=("different-account", "unknown-account"))
+def test_daemon_skips_ssh_setup_outside_service_account(config_dir: Path, monkeypatch: pytest.MonkeyPatch, account: str | None) -> None:
+    lookup = Mock(side_effect=[SimpleNamespace(pw_name=account, pw_dir=str(config_dir)) if account is not None else KeyError()])
+    monkeypatch.setattr(main, "getpwuid", lookup)
+
+    main._prepare_authorized_keys()
+
+    assert not (config_dir / ".ssh").exists()
 
 
 def test_server_refuses_to_change_directories_with_foreign_ownership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
