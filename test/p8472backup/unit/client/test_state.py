@@ -193,13 +193,29 @@ def test_init_prompts_with_uid_when_local_user_has_no_name() -> None:
         patch.object(repository_operations, "getpwuid", side_effect=KeyError(uid)) as lookup,
         patch("builtins.input", return_value="Y") as prompt,
         patch.object(repository_operations, "find_config_dir", return_value=None),
-        pytest.raises(ValueError, match="No client configuration directory found"),
+        pytest.raises(ValueError, match="No backup sets configured"),
     ):
         RepositoryOperations().init("backup.example.net", selected_sets=None, passphrase=None, skip_ssh=False, unattended=False)
 
     lookup.assert_called_once_with(uid)
     prompt.assert_called_once()
     assert prompt.call_args.args[0].startswith(f"\nYou are initializing 8472backup as local user 'UID {uid}'.\n")
+
+
+def test_init_suggests_source_path_when_only_client_settings_exist(client_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    config_directory = client_home / ".config" / "8472backup"
+    config_directory.mkdir(parents=True)
+    (config_directory / "client.toml").touch()
+    monkeypatch.delenv("P8472BACKUP_CONFIG_DIR", raising=False)
+    monkeypatch.setattr("p8472backup.common.config._SYSTEM_CONFIG_DIR", client_home / "etc")
+    monkeypatch.setattr(Log, "_logger", logging.Logger("test.client.init"))
+
+    with patch("builtins.input", return_value="y"), patch.object(repository_operations, "prepare_client_state") as prepare, pytest.raises(SystemExit) as failure:
+        main.main(["init", "backup.example.net"])
+
+    assert failure.value.code == 1
+    assert capsys.readouterr() == ("", "ERROR Init failed: No backup sets configured. Use --path PATH to create one.\n")
+    prepare.assert_not_called()
 
 
 @pytest.mark.parametrize("prepared", (False, True), ids=("managed", "prepared"))

@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Explain how to create a backup set when `init` finds none.
 - Add `8472backup snapshot-info` to show the logical and exclusive stored sizes of a published snapshot with aligned size and byte-count columns.
 - Log the negotiated TLS group and server certificate key algorithm for accepted NTS samples.
 - Require a saved client registration for `server-version` and explain how to initialize or restore missing client state.

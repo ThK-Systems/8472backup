@@ -60,7 +60,7 @@ class RepositoryOperations:
 
         directory = find_config_dir() if path is None else next(config_directories())
         if directory is None:
-            raise ValueError("No client configuration directory found")
+            raise ValueError("No backup sets configured. Use --path PATH to create one.")
         new_set = None
         if path is None:
             sets = select_backup_sets(directory, selected_sets)
