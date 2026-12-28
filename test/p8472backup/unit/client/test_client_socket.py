@@ -602,6 +602,15 @@ def test_client_main_help_layout(capsys: pytest.CaptureFixture[str]) -> None:
     assert output.endswith("Run 8472backup <command> --help for command-specific help.\n\n")
 
 
+def test_client_reports_unknown_command_with_help_hint(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as result:
+        client_main.main(["sgsdfsfsf"])
+    assert result.value.code == 2
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err == "ERROR Unknown command 'sgsdfsfsf'.\nRun '8472backup --help' to list available commands.\n"
+
+
 @pytest.mark.parametrize("arguments", (["list", "--quiet"], ["prune", "--quiet", "--dry-run"], ["prune", "--dry-run", "--quiet"]))
 def test_client_quiet_rejects_output_commands(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as result:

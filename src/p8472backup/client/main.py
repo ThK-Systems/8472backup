@@ -25,7 +25,12 @@ from p8472backup.protocol.protected_key import parse_argon2id
 
 
 class _MainParser(argparse.ArgumentParser):
-    """Keep the top-level command list compact."""
+    """Keep top-level help and command errors compact."""
+
+    def _check_value(self, action: argparse.Action, value: object) -> None:
+        if action.dest == "command" and action.choices is not None and value not in action.choices:
+            self.exit(2, f"ERROR Unknown command {value!r}.\nRun '{self.prog} --help' to list available commands.\n")
+        super()._check_value(action, value)
 
     def format_help(self) -> str:
         """Omit the repeated command metavar and leave a trailing blank line."""
