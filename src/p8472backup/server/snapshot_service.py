@@ -443,16 +443,27 @@ class SnapshotService:
         months = count * {"M": 1, "q": 3, "y": 12}[unit]
         return shift_months(timestamp, -months)
 
-    def check(self, repository: Repository, lock: RepositoryLock) -> dict[UUID, UUID]:
-        """Verify the repository read-only and return the checked snapshot-to-set mapping."""
+    def check(self, repository: Repository, lock: RepositoryLock, *, last_snapshots: int | None = None) -> dict[UUID, UUID]:
+        """Verify the repository read-only and select checked snapshots for the client."""
         registry = self._check_registry(repository, lock)
         findings: list[str] = []
+        snapshots_by_set: dict[UUID, list[tuple[datetime, UUID]]] | None = None
+        if last_snapshots is not None:
+            reserve_workspace("check snapshot selection", len(registry.snapshots) * 256)
+            snapshots_by_set = {}
         for key_id, snapshots in self._snapshots_by_key(repository, registry).items():
-            self._check_key_domain(repository, lock, key_id, snapshots, findings)
+            self._check_key_domain(repository, lock, key_id, snapshots, findings, snapshots_by_set=snapshots_by_set)
         if findings:
             raise InconsistentStateError("\n".join(findings))
         Log.info("Repository check completed client_id=%s snapshots_checked=%d", repository.client_id, len(registry.snapshots))
-        return registry.snapshots
+        if snapshots_by_set is None:
+            return registry.snapshots
+
+        selected: dict[UUID, UUID] = {}
+        for set_id, entries in snapshots_by_set.items():
+            entries.sort(reverse=True)
+            selected.update((snapshot_id, set_id) for _, snapshot_id in entries[:last_snapshots])
+        return selected
 
     def repair_snapshot_metadata(self, repository: Repository, lock: RepositoryLock) -> int:
         """Restore verified snapshot metadata from the current recovery generation."""
@@ -736,7 +747,17 @@ class SnapshotService:
         except (OSError, ValueError, InconsistentStateError) as error:
             raise InconsistentStateError(self._check_file_error(repository, repository.path / SNAPSHOT_REGISTRY_NAME, error)) from error
 
-    def _check_key_domain(self, repository: Repository, lock: RepositoryLock, key_id: UUID, snapshots: list[tuple[UUID, UUID]], findings: list[str], *, recovery: MetadataRecovery | None = None) -> None:
+    def _check_key_domain(
+        self,
+        repository: Repository,
+        lock: RepositoryLock,
+        key_id: UUID,
+        snapshots: list[tuple[UUID, UUID]],
+        findings: list[str],
+        *,
+        recovery: MetadataRecovery | None = None,
+        snapshots_by_set: dict[UUID, list[tuple[datetime, UUID]]] | None = None,
+    ) -> None:
         index_path = repository.index_directory / str(key_id)
         try:
             index: LocationIndex | None = LocationIndex.load_from(index_path, lock)
@@ -750,7 +771,7 @@ class SnapshotService:
             self._check_snapshot_catalogues(repository, lock, snapshots, None, findings, recovery=recovery)
             return
         with index:
-            roots = self._check_snapshot_catalogues(repository, lock, snapshots, index, findings, recovery=recovery)
+            roots = self._check_snapshot_catalogues(repository, lock, snapshots, index, findings, recovery=recovery, snapshots_by_set=snapshots_by_set)
             for pack_id, unmatched in index.pack_entry_counts().items():
                 path = repository.packs_root / str(key_id) / f"{pack_id}.pack"
                 try:
@@ -768,7 +789,16 @@ class SnapshotService:
                     findings.append(self._check_file_error(repository, path, error))
 
     def _check_snapshot_catalogues(
-        self, repository: Repository, lock: RepositoryLock, snapshots: list[tuple[UUID, UUID]], index: LocationIndex | None, findings: list[str], *, live: bytearray | None = None, recovery: MetadataRecovery | None = None
+        self,
+        repository: Repository,
+        lock: RepositoryLock,
+        snapshots: list[tuple[UUID, UUID]],
+        index: LocationIndex | None,
+        findings: list[str],
+        *,
+        live: bytearray | None = None,
+        recovery: MetadataRecovery | None = None,
+        snapshots_by_set: dict[UUID, list[tuple[datetime, UUID]]] | None = None,
     ) -> set[ObjectId]:
         roots: set[ObjectId] = set()
         for set_id, snapshot_id in snapshots:
@@ -781,6 +811,8 @@ class SnapshotService:
                 findings.append(self._check_file_error(repository, path, error))
                 continue
             roots.add(metadata.root_id)
+            if snapshots_by_set is not None:
+                snapshots_by_set.setdefault(set_id, []).append((metadata.committed_at, snapshot_id))
             try:
                 self._check_catalogue(path, lock, metadata, index, live=live, recovery=recovery)
             except MemoryBusyError:

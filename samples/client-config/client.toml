@@ -9,6 +9,10 @@ config = "ssh_config"
 max_in_flight_batches = 2
 retry_timeout = "1m"
 
+[check]
+# Example for daily backups. Omit last_snapshots to verify every snapshot.
+last_snapshots = 3
+
 [exclusions]
 exclude_if_present = [".nobackup"]
 

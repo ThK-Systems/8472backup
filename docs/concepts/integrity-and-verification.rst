@@ -25,6 +25,11 @@ repository there. Select a mode based on the data you need to verify.
    size. This mode transfers file data to the client and can take longer. The
    client performs these checks without writing restored files.
 
+The client verifies every published snapshot by default. Configure
+:ref:`check.last_snapshots <client-check-settings>` to verify only the newest
+snapshots per backup set on the client. The server checks the entire
+repository in all modes.
+
 These are read-only checks. Findings are reported as errors with a failing
 exit status. See :doc:`/usage/index` for command options and
 :doc:`repository-internals` for the difference between catalogues and indexes.

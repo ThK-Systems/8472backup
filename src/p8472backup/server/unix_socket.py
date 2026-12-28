@@ -345,7 +345,7 @@ async def _handle_connection(
                 await _receive_backup(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.CHECK if request.sub_action in (header.CheckSubAction.REPOSITORY, header.CheckSubAction.SNAPSHOTS):
-                if request.payload_length != 0:
+                if request.payload_length and (request.sub_action == header.CheckSubAction.REPOSITORY or request.payload_length > header.MAX_SET_REQUEST_BYTES):
                     raise ValueError("Invalid check request header")
                 response_sub_action = header.ERROR_SUB_ACTION
                 if authenticated_id is None:
@@ -355,7 +355,9 @@ async def _handle_connection(
                     Log.warning("Check requires storage.storage_root")
                     payload = b"storage.storage_root is not configured on the server"
                 else:
-                    response_sub_action, payload = await asyncio.to_thread(_check_repository, facade, authenticated_id, request.sub_action)
+                    async with asyncio.timeout(10):
+                        data = await reader.readexactly(request.payload_length)
+                    response_sub_action, payload = await asyncio.to_thread(_check_repository, facade, authenticated_id, request.sub_action, data)
             case header.Action.RECOVER | header.Action.RESTORE | header.Action.CHECK:
                 await _serve_snapshot(reader, writer, request, facade, authenticated_id)
                 return
@@ -1050,10 +1052,19 @@ def _run_set_maintenance(facade: ServerFacade, payload: bytes, authenticated_id:
     return header.NO_SUB_ACTION, response
 
 
-def _check_repository(facade: ServerFacade, client_id: UUID, sub_action: int) -> tuple[int, bytes]:
+def _check_repository(facade: ServerFacade, client_id: UUID, sub_action: int, data: bytes) -> tuple[int, bytes]:
     """Return repository findings or the published snapshots checked under the lock."""
+    last_snapshots = None
+    if data:
+        try:
+            count: object = json.loads(data)
+        except ValueError, RecursionError:
+            count = None
+        if type(count) is not int or count < 1:
+            return header.ERROR_SUB_ACTION, b"Snapshot check limit must be a positive integer"
+        last_snapshots = count
     try:
-        snapshots = facade.check(client_id, include_snapshots=sub_action == header.CheckSubAction.SNAPSHOTS)
+        snapshots = facade.check(client_id, include_snapshots=sub_action == header.CheckSubAction.SNAPSHOTS, last_snapshots=last_snapshots)
     except InconsistentStateError as error:
         report: dict[str, object] = {"findings": str(error).splitlines(), "snapshots": []}
     except FileNotFoundError:

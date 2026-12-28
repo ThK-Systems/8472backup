@@ -515,9 +515,13 @@ file data. On success, the client reports what it checked on stderr.
 
 * ``--server SERVER`` selects a registered server by name or IP address.
 * ``--repository-only`` runs only the server-side repository check.
-* ``--verify-data`` also reads and authenticates all referenced file chunks.
+* ``--verify-data`` also reads and authenticates the file chunks referenced by
+  the snapshots being checked.
 * ``--quiet`` suppresses output on success.
 * ``-h``, ``--help`` shows command help.
+
+Use :ref:`check.last_snapshots <client-check-settings>` in ``client.toml`` to
+limit the client-side check to the newest snapshots per backup set.
 
 .. code-block:: console
 

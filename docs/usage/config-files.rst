@@ -67,8 +67,8 @@ both files for a set and an optional server.
 client.toml
 -----------
 
-Use this file for SSH, resource limits, and shared backup settings. The values
-below apply when a setting is omitted.
+Use this file for SSH, resource limits, integrity checks, and shared backup
+settings. The values below apply when a setting is omitted.
 
 See the `client.toml example on GitHub
 <https://github.com/ThK-Systems/8472backup/blob/master/samples/client-config/client.toml>`_.
@@ -115,6 +115,25 @@ See the `client.toml example on GitHub
    server asks the backup client to wait. A positive integer followed by
    ``s``, ``m``, ``h``, or ``d`` as a string.
    The default is ``"1m"``.
+
+.. _client-check-settings:
+
+[check]
+~~~~~~~
+
+``last_snapshots``
+   Positive integer limiting client-side verification to the newest published
+   snapshots per backup set, ordered by commit time. Applies to ``check`` and
+   ``check --verify-data``. By default, the client verifies all snapshots.
+   The server runs the full repository check in either case.
+
+For example, verify the three most recent snapshots per set on a client that
+runs daily backups. Update the client and server before enabling the limit.
+
+.. code-block:: toml
+
+   [check]
+   last_snapshots = 3
 
 [exclusions]
 ~~~~~~~~~~~~

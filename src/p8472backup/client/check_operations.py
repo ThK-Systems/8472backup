@@ -6,7 +6,7 @@ from asyncio import IncompleteReadError
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import suppress
 from itertools import batched
-from json import loads
+from json import dumps, loads
 from typing import TYPE_CHECKING, cast
 from uuid import UUID
 
@@ -37,8 +37,11 @@ async def check(*, server: str | None, repository_only: bool, verify_data: bool)
     """Run the server check and, when requested, verify each checked snapshot locally."""
     with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state)
+    client_config = {} if repository_only else read_client_config(find_client_config())
+    last_snapshots = client_config.get("check", {}).get("last_snapshots")
+    request = b"" if last_snapshots is None else dumps(last_snapshots).encode("ascii")
     phase = CheckSubAction.REPOSITORY if repository_only else CheckSubAction.SNAPSHOTS
-    payload = await ClientConnection.exchange(Action.CHECK, MAX_LIST_BYTES, sub_action=phase, command=command, timeout=None)
+    payload = await ClientConnection.exchange(Action.CHECK, MAX_LIST_BYTES, payload=request, sub_action=phase, command=command, timeout=None)
     findings, snapshots = _read_check_report(payload)
     if findings:
         for finding in findings:
@@ -50,7 +53,7 @@ async def check(*, server: str | None, repository_only: bool, verify_data: bool)
         Log.info("Repository check passed.")
         return
 
-    headroom = client_rss_headroom(read_client_config(find_client_config()))
+    headroom = client_rss_headroom(client_config)
     metadata_window = MAX_METADATA_BATCH_IDS if headroom >= _METADATA_BUFFER_BYTES else 1
     set_names = {set_id: name for name, set_id in state.backup_sets.items()}
     failed = False

@@ -272,11 +272,11 @@ class ServerFacade:
                 raise ValueError("Snapshot is not published in the selected backup set")
             return set_id
 
-    def check(self, client_id: UUID, *, include_snapshots: bool = False) -> dict[UUID, UUID] | None:
-        """Check repository consistency and optionally return the checked snapshot IDs."""
+    def check(self, client_id: UUID, *, include_snapshots: bool = False, last_snapshots: int | None = None) -> dict[UUID, UUID] | None:
+        """Check repository consistency and optionally select snapshots for the client."""
         try:
             with RepositoryService().locked_repository(self._storage_root, client_id, operation="check") as (repository, lock):
-                snapshots = SnapshotService().check(repository, lock)
+                snapshots = SnapshotService().check(repository, lock, last_snapshots=last_snapshots if include_snapshots else None)
         except ValueError as error:
             raise InconsistentStateError(f"repository.json: {error}") from error
         return snapshots if include_snapshots else None

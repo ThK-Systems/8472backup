@@ -3048,6 +3048,59 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
         assert before == {path: sha256(path.read_bytes()).digest() for path in repository.path.rglob("*") if path.is_file()}
 
 
+def test_client_check_limits_verification_per_set_after_checking_the_repository(tmp_path: Path, version_environment: dict[str, str]) -> None:
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    first, second = state.backup_sets["first"], uuid4()
+    state = replace(state, backup_sets={"first": first, "second": second}, backup_set_hashes={"first": ObjectIdHash.SHA256, "second": ObjectIdHash.SHA256})
+    state_path.write_text(state.to_toml(), encoding="utf-8")
+    config = Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml"
+    key_id, key = state.default_key_id, bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    repository = facade.init_repository(state.client_id, {first: key_id, second: key_id}, backup_set_names={first: "first", second: "second"}, protected_keys={key_id: protected})
+    session = WriteSession(key, client_id=state.client_id, key_id=key_id)
+    id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
+    root, body = session.encrypt_content(SnapshotRootContent({"backup_config": {}, "hash": "sha256"}), id_key)
+
+    # UUID order differs from commit order, with a tie at the limit of the first set.
+    with patch.object(trusted_time, "server_clock", create=True) as clock:
+        clock.bounds.side_effect = lambda: (clock.now(),) * 2
+        for set_id, day, number in ((first, 1, 9), (first, 2, 8), (first, 2, 7), (first, 3, 6), (first, 4, 5), (second, 1, 12), (second, 4, 11)):
+            clock.now.return_value = datetime(2026, 1, day, tzinfo=UTC)
+            with patch("p8472backup.server.snapshot_service.uuid4", return_value=UUID(int=number)):
+                facade.backup(state.client_id, set_id, iter(((root, BytesIO(body)),)), prune="")
+
+    async def verify() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            assert await _run_client(version_environment, "check") == (0, b"", b"INFO Verified metadata for 7 snapshots across 2 backup sets.\n")
+            config.write_text("[check]\nlast_snapshots = 3\n", encoding="utf-8")
+            expected = {(first, UUID(int=number)) for number in (5, 6, 8)} | {(second, UUID(int=number)) for number in (11, 12)}
+            for args, scope in (((), b"metadata"), (("--verify-data",), b"metadata and file data")):
+                opened.reset_mock()
+                assert await _run_client(version_environment, "check", *args) == (0, b"", b"INFO Verified " + scope + b" for 5 snapshots across 2 backup sets.\n")
+                assert {call.args[1:] for call in opened.call_args_list} == expected
+
+            opened.reset_mock()
+            assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"INFO Repository check passed.\n")
+            opened.assert_not_called()
+
+            command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
+            for invalid in (b"0", b"true", b"["):
+                with pytest.raises(ValueError, match="Snapshot check limit must be a positive integer"):
+                    await ClientConnection.exchange(Action.CHECK, header.MAX_LIST_BYTES, payload=invalid, sub_action=CheckSubAction.SNAPSHOTS, command=command)
+
+            older_catalogue = repository.snapshot_file(first, UUID(int=9)).with_suffix(".catalog")
+            older_catalogue.write_bytes(b"corrupt")
+            status, stdout, stderr = await _run_client(version_environment, "check")
+            assert (status, stdout) == (1, b"")
+            assert f"ERROR Check failed: {older_catalogue.relative_to(repository.path)}:".encode() in stderr
+            opened.assert_not_called()
+
+    with patch.object(facade, "check_snapshot", wraps=facade.check_snapshot) as opened:
+        asyncio.run(verify())
+
+
 @pytest.mark.parametrize(
     "payload",
     (

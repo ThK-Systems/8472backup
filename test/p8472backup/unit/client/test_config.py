@@ -447,6 +447,14 @@ def test_backup_retry_timeout_rejects_invalid_durations(config_dir: Path, value:
         read_client_config(client_config)
 
 
+@pytest.mark.parametrize("value", ("0", "-1", "true", "3.0", '"3"'))
+def test_last_snapshots_rejects_values_other_than_positive_integers(config_dir: Path, value: str) -> None:
+    client_config = config_dir / "client.toml"
+    client_config.write_text(f"[check]\nlast_snapshots = {value}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"client\.toml: check\.last_snapshots must be a positive integer"):
+        read_client_config(client_config)
+
+
 def test_client_rss_target_is_local_and_defaults_to_128_mib(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Path, "read_text", lambda *args, **kwargs: "10000 8192")
     monkeypatch.setattr(os, "sysconf", lambda name: 4096)
@@ -480,6 +488,7 @@ def test_client_rss_target_rejects_non_positive_integers(config_dir: Path, value
         ('[common]\npaths = ["/source"]\n', "common supports only"),
         ("[cleanup]\nunknown = true\n", "unsupported cleanup option"),
         ("[backup]\nmax_rss = 64\n", "backup supports only"),
+        ("[check]\nlast_snapshot = 3\n", "check supports only last_snapshots"),
         ('[ssh]\nconfig = ""\n', "ssh.config must be a non-empty path"),
     ),
 )

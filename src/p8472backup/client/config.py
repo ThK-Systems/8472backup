@@ -158,7 +158,7 @@ def read_client_config(path: Path | None, *, base_directory: Path | None = None)
             config = tomllib.load(stream)
     except FileNotFoundError:
         return {}
-    if unknown := set(config) - {"ssh", "backup", "scripts", *_BACKUP_DEFAULTS}:
+    if unknown := set(config) - {"ssh", "backup", "check", "scripts", *_BACKUP_DEFAULTS}:
         raise ValueError(f"{path}: unsupported tables: {', '.join(sorted(unknown))}")
     sections: dict[str, dict[str, object]] = {}
     for name, settings in config.items():
@@ -171,6 +171,11 @@ def read_client_config(path: Path | None, *, base_directory: Path | None = None)
             if type(max_rss) is not int or max_rss < 1:
                 raise ValueError(f"{path}: common.max_rss must be a positive integer in MiB")
             _validate_section(name, settings)
+        elif name == "check":
+            if settings.keys() - {"last_snapshots"}:
+                raise ValueError(f"{path}: check supports only last_snapshots")
+            if (limit := settings.get("last_snapshots")) is not None and (type(limit) is not int or limit < 1):
+                raise ValueError(f"{path}: check.last_snapshots must be a positive integer")
         elif name != "backup":
             _section_for_server(name, settings, None)
             allowed = {"exclusions": set(_EXCLUSION_KEYS), "cleanup": {"auto-cleanup"}}.get(name)

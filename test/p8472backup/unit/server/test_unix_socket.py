@@ -52,6 +52,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(PROTOCOL_VERSION, Action.INIT, InitSubAction.REGISTER, 0, "INIT", "Invalid init request header", id="init-payload"),
         pytest.param(PROTOCOL_VERSION, Action.INIT, 99, 0, "INIT", "Invalid init sub-action", id="init-sub-action"),
         pytest.param(PROTOCOL_VERSION, Action.CHECK, CheckSubAction.REPOSITORY, 1, "CHECK", "Invalid check request header", id="check-payload"),
+        pytest.param(PROTOCOL_VERSION, Action.CHECK, CheckSubAction.SNAPSHOTS, 4097, "CHECK", "Invalid check request header", id="check-limit-length"),
         pytest.param(PROTOCOL_VERSION, Action.SNAPSHOT_INFO, 0, UUID_BYTES, "SNAPSHOT_INFO", "Invalid snapshot-info request header", id="snapshot-info-payload"),
     ),
 )
