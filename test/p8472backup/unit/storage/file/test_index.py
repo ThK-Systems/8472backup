@@ -82,6 +82,9 @@ class TestLocationIndex:
         assert found_first == first
         assert found_second == second
         assert found_third == third
+        assert index.record_length(0) == first.length
+        with pytest.raises(IndexError, match="Invalid location index record number"):
+            index.record_length(len(index))
 
     def test_resolves_collisions_and_keeps_first_location_per_object_id(self) -> None:
         index = LocationIndex()

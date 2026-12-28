@@ -9,7 +9,7 @@ import sys
 import tomllib
 from base64 import b64decode, b64encode
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,7 +23,7 @@ from struct import pack
 from tempfile import TemporaryFile
 from types import SimpleNamespace
 from typing import Any, BinaryIO
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -31,9 +31,9 @@ import pytest
 from p8472backup.archive.compression import COMPRESSION_NONE, padme_size
 from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, state as client_state
+from p8472backup.client import backup_operations as backup_client, connection, encryption, main as client_main, repository_operations, snapshot_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import _read_check_report
 from p8472backup.client.connection import ClientConnection
@@ -1261,11 +1261,53 @@ def test_snapshot_info_counts_logical_bytes_and_excludes_objects_shared_across_s
             with pytest.raises(ValueError, match="Reading snapshot info is not authorized"):
                 await ClientConnection.exchange(Action.SNAPSHOT_INFO, header.SNAPSHOT_INFO_REPLY_BYTES, payload=first.bytes + snapshot_id.bytes, command=connector)
 
+            authenticated = [*connector, str(state.client_id)]
+            with pytest.raises(ValueError, match="Snapshot or repository data is unavailable"):
+                await ClientConnection.exchange(Action.SNAPSHOT_INFO, header.SNAPSHOT_INFO_REPLY_BYTES, payload=first.bytes + uuid4().bytes, command=authenticated)
+            with RepositoryLock(repository.path), pytest.raises(ValueError, match="Backup repository is busy; retry later"):
+                await ClientConnection.exchange(Action.SNAPSHOT_INFO, header.SNAPSHOT_INFO_REPLY_BYTES, payload=first.bytes + snapshot_id.bytes, command=authenticated)
+
             repository.snapshot_file(second, other_id).with_suffix(".catalog").write_bytes(b"corrupt")
             assert await _run_client(version_environment, "snapshot-info", str(snapshot_id)) == (1, b"", b"ERROR Snapshot-info failed: Snapshot storage usage could not be calculated\n")
 
     with patch.object(SnapshotReader, "open_object", metadata_only):
         asyncio.run(verify())
+
+
+@pytest.mark.parametrize(
+    ("stored_length", "root_length", "message"),
+    (
+        (header.SNAPSHOT_INFO_REPLY_BYTES - 1, OBJECT_ID_SIZE, "Invalid snapshot storage size response"),
+        (header.SNAPSHOT_INFO_REPLY_BYTES, OBJECT_ID_SIZE - 1, "Invalid recovery root ID"),
+        (header.SNAPSHOT_INFO_REPLY_BYTES, OBJECT_ID_SIZE, "Invalid archived file size"),
+    ),
+)
+def test_snapshot_info_rejects_invalid_size_data(version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stored_length: int, root_length: int, message: str) -> None:
+    state_directory = Path(version_environment["TEST_STATE_ROOT"])
+    (state_path,) = state_directory.glob("*.toml")
+    state = client_state._read_state(state_path)
+    snapshot_id = uuid4()
+    scope = state.backup_sets["first"].bytes + snapshot_id.bytes
+    recovery = MagicMock()
+    recovery.__aenter__.return_value = Mock(request=AsyncMock(return_value=bytes(root_length)))
+    root = SnapshotRootContent({"backup_config": {}, "hash": ObjectIdHash.BLAKE3.value}, (bytes(OBJECT_ID_SIZE),))
+
+    async def invalid_entries(*_args: object) -> AsyncIterator[tuple[PurePosixPath, MetaContent]]:
+        yield PurePosixPath("/file"), MetaContent({"type": "file", "size": 1})
+
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: state_directory)
+    monkeypatch.setattr(snapshot_operations, "_snapshot_entries", invalid_entries)
+    with (
+        patch.object(ClientConnection, "ssh_command_for_state", return_value=["ssh"]),
+        patch.object(snapshot_operations, "select_snapshot", return_value=scope),
+        patch.object(ClientConnection, "exchange", return_value=bytes(stored_length)),
+        patch.object(BackupOperations, "unlock_key", return_value=bytes(KEY_SIZE)),
+        patch.object(ClientConnection, "open", return_value=recovery),
+        patch.object(snapshot_operations, "read_snapshot_object", return_value=root),
+        pytest.raises(ValueError, match=message),
+    ):
+        asyncio.run(snapshot_operations.snapshot_info(snapshot_id, server=None))
+    assert capsys.readouterr().out == ""
 
 
 def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:

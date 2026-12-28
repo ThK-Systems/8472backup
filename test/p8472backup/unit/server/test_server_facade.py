@@ -53,6 +53,17 @@ def test_repo_info_formats_pack_size(tmp_path: Path, byte_count: int, size: str)
     assert report.splitlines()[-1] == f"Pack size: {size} ({byte_count} bytes)"
 
 
+@pytest.mark.parametrize(
+    ("reclaimed", "report"),
+    ((-1024, "Pack storage grew by 1.00 KiB (1024 bytes)."), (1024, "Reclaimed 1.00 KiB (1024 bytes).")),
+)
+def test_compact_reports_net_pack_size_change(tmp_path: Path, reclaimed: int, report: str) -> None:
+    facade = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
+    facade.init_repository(_CLIENT_ID, {_FIRST_SET: _KEY_ID})
+    with patch.object(SnapshotService, "compact", return_value=reclaimed):
+        assert facade.compact(_CLIENT_ID) == report
+
+
 def test_init_repository_registers_sets_and_prepares_each_key_domain(tmp_path: Path) -> None:
     service = ServerFacade(tmp_path, server_fqdn=_SERVER_FQDN)
     backup_sets = {_FIRST_SET: _KEY_ID, _SECOND_SET: _KEY_ID, _THIRD_SET: _OTHER_KEY_ID}

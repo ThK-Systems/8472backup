@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, Action, CheckSubAction, FrameHeader, InitSubAction
+from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, CheckSubAction, FrameHeader, InitSubAction
 from p8472backup.server import unix_socket
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.unix_socket import open_unix_socket
@@ -52,6 +52,7 @@ def test_socket_accepts_connections(tmp_path: Path) -> None:
         pytest.param(PROTOCOL_VERSION, Action.INIT, InitSubAction.REGISTER, 0, "INIT", "Invalid init request header", id="init-payload"),
         pytest.param(PROTOCOL_VERSION, Action.INIT, 99, 0, "INIT", "Invalid init sub-action", id="init-sub-action"),
         pytest.param(PROTOCOL_VERSION, Action.CHECK, CheckSubAction.REPOSITORY, 1, "CHECK", "Invalid check request header", id="check-payload"),
+        pytest.param(PROTOCOL_VERSION, Action.SNAPSHOT_INFO, 0, UUID_BYTES, "SNAPSHOT_INFO", "Invalid snapshot-info request header", id="snapshot-info-payload"),
     ),
 )
 def test_socket_rejects_invalid_request(tmp_path: Path, caplog: pytest.LogCaptureFixture, protocol_version: int, action: int, sub_action: int, payload_length: int, action_name: str, message: str) -> None:
@@ -153,8 +154,11 @@ def test_repository_registration_rejects_invalid_records_before_writing(fields: 
     assert caplog.messages == [f"Init request failed reason=ValueError detail={message!r}"]
 
 
-@pytest.mark.parametrize(("action", "sub_action", "response_sub_action"), ((Action.INIT, InitSubAction.REGISTER, InitSubAction.ERROR), (Action.ADD_SET, 0, ERROR_SUB_ACTION)))
-def test_repository_requests_report_unconfigured_storage(tmp_path: Path, action: Action, sub_action: int, response_sub_action: int) -> None:
+@pytest.mark.parametrize(
+    ("action", "sub_action", "payload", "response_sub_action"),
+    ((Action.INIT, InitSubAction.REGISTER, b"{}", InitSubAction.ERROR), (Action.ADD_SET, 0, b"{}", ERROR_SUB_ACTION), (Action.SNAPSHOT_INFO, 0, bytes(2 * UUID_BYTES), ERROR_SUB_ACTION)),
+)
+def test_repository_requests_report_unconfigured_storage(tmp_path: Path, action: Action, sub_action: int, payload: bytes, response_sub_action: int) -> None:
     async def check() -> None:
         path = tmp_path / "server.sock"
         message = b"storage.storage_root is not configured on the server"
@@ -162,8 +166,8 @@ def test_repository_requests_report_unconfigured_storage(tmp_path: Path, action:
             reader, writer = await asyncio.open_unix_connection(str(path))
             try:
                 identity = FrameHeader(PROTOCOL_VERSION, Action.INIT, InitSubAction.IDENTIFY, 0, CLIENT_ID_BYTES)
-                request = FrameHeader(PROTOCOL_VERSION, action, sub_action, 42, 2)
-                writer.write(identity.to_bytes() + uuid4().bytes + request.to_bytes() + b"{}")
+                request = FrameHeader(PROTOCOL_VERSION, action, sub_action, 42, len(payload))
+                writer.write(identity.to_bytes() + uuid4().bytes + request.to_bytes() + payload)
                 await writer.drain()
                 assert await FrameHeader.read_from(reader) == FrameHeader(PROTOCOL_VERSION, action, response_sub_action, 42, len(message))
                 assert await reader.readexactly(len(message)) == message
