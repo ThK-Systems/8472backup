@@ -15,9 +15,13 @@ is /srv/8472backup, including for unattended installations without a
 preseeded 8472backup-server/storage-root value. Upgrades keep the existing
 configuration.
 
-The recovery state is kept in /var/lib/8472backup-server. Both the storage
-directory and the recovery state need to be writable by _8472backup.
-Start-up requires working NTS time sources.
+The storage directory must be owned by _8472backup:_8472backup with mode
+0700. On first installation, debconf asks for approval before taking
+ownership of an existing directory. The daemon checks the storage directory,
+the recovery state directory (normally /var/lib/8472backup-server), and its
+recovery subdirectory. At startup it sets mode 0700 on existing directories
+owned by the service account and its group. Startup requires working NTS
+time sources.
 
 To opt into stricter filesystem protection, install the example
 10-strict.conf in /etc/systemd/system/8472backupd.service.d/ and adjust its

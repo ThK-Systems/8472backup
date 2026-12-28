@@ -26,15 +26,20 @@ fallbacks used when an option is omitted.
 ---------
 
 ``storage_root``
-   Directory containing the backup repositories. The ``_8472backup`` account needs
-   read, write, and search access. The package uses ``/srv/8472backup`` by default.
-   Debian can save a different path selected at first installation. There is
-   no built-in directory fallback. Backup operations require a configured root.
+   Directory containing the backup repositories. Use owner and group
+   ``_8472backup:_8472backup`` and mode ``0700``. The packaged path is
+   ``/srv/8472backup``. On first installation, Debian can save a different path
+   and asks before taking ownership of an existing directory. Backup
+   operations require a configured root.
 
 ``state_directory``
    Directory for the server's metadata recovery state. The packaged value is
    ``/var/lib/8472backup-server``. The built-in fallback is ``/var/lib/8472backup``.
-   The ``_8472backup`` account needs write access to this directory.
+   Use owner and group ``_8472backup:_8472backup`` and mode ``0700`` for the
+   state directory and its ``recovery`` subdirectory. The server creates missing
+   recovery directories when it initializes a repository. At startup it
+   corrects the mode on existing backup and recovery directories with the
+   expected owner and group. It reports an error for mismatched ownership.
 
 ``target_pack_size_bytes``
    Target size of a pack file in bytes. Use a positive integer. The default

@@ -15,9 +15,10 @@ test
 ----
 
 Validate the local configuration before restarting the service. The command
-validates settings and NTS source names and checks read, write, and search
-access to the storage root if one is configured. You can run it while the
-service is active.
+validates settings and NTS source names. It checks ownership, mode ``0700``,
+and read, write, and search access on the configured storage root and existing
+recovery state directories. It is read-only and can run while the service is
+active.
 
 .. code-block:: text
 

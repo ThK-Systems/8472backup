@@ -3,6 +3,62 @@ set -e
 
 . /usr/share/debconf/confmodule
 
+prepare_data_directory() {
+    directory=$1
+    if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+        install -d -o "$service_user" -g "$service_user" -m 0700 -- "$directory"
+    fi
+    if [ ! -d "$directory" ] || [ -L "$directory" ]; then
+        echo "The server data path must be a directory: $directory" >&2
+        exit 1
+    fi
+
+    metadata=$(stat -c '%d:%i %u:%g %a' -- "$directory")
+    owner_and_mode=${metadata#* }
+    if [ "${owner_and_mode% *}" != "$service_owner" ]; then
+        question=8472backup-server/change-directory-owner
+        db_subst "$question" DIRECTORY "$directory"
+        db_input high "$question" || [ "$?" -eq 30 ]
+        db_go
+        db_get "$question"
+        change_owner=$RET
+        db_reset "$question"
+        db_fset "$question" seen false
+        if [ "$change_owner" != true ]; then
+            db_fset 8472backup-server/storage-root seen false
+            echo "Ownership change was not approved for $directory. The directory must be owned by $service_user:$service_user." >&2
+            exit 1
+        fi
+    fi
+
+    if [ "$owner_and_mode" != "$service_owner 700" ]; then
+        python3 - "$directory" "$metadata" "$service_owner" <<'PY'
+import os
+import stat
+import sys
+
+path, expected, owner = sys.argv[1:]
+uid, gid = (int(value) for value in owner.split(":"))
+directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+try:
+    info = os.fstat(directory)
+    actual = f"{info.st_dev}:{info.st_ino} {info.st_uid}:{info.st_gid} {stat.S_IMODE(info.st_mode):o}"
+    if actual != expected:
+        sys.exit(f"Server data directory changed while configuring it: {path}")
+    if (info.st_uid, info.st_gid) != (uid, gid):
+        os.fchown(directory, uid, gid)
+    os.fchmod(directory, 0o700)
+finally:
+    os.close(directory)
+PY
+    fi
+    if ! runuser -u "$service_user" -- sh -c 'test -r "$1" && test -w "$1" && test -x "$1"' sh "$directory"; then
+        db_fset 8472backup-server/storage-root seen false
+        echo "The $service_user account needs read, write, and search access to $directory" >&2
+        exit 1
+    fi
+}
+
 if [ "$1" = configure ]; then
     service_user=_8472backup
     service_home=/var/lib/8472backup-server
@@ -17,6 +73,7 @@ if [ "$1" = configure ]; then
         echo "The $service_user account must be unprivileged and use group $service_user, home $service_home, and shell /bin/bash" >&2
         exit 1
     fi
+    service_owner="$(id -u "$service_user"):$(id -g "$service_user")"
     for directory in "$service_home" "$service_home/.ssh"; do
         if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
             mkdir -m 0700 -- "$directory"
@@ -60,19 +117,17 @@ from pathlib import Path
 
 template = Path("/usr/share/8472backup-server/server-config.toml").read_text(encoding="utf-8")
 storage_root = sys.argv[1]
+if Path(storage_root).is_symlink():
+    sys.exit(f"The server data path must be a directory: {storage_root}")
 setting = f"storage_root = {json.dumps(storage_root, ensure_ascii=False)}"
 config, replacements = re.subn(r"^storage_root = .*$", lambda _: setting, template, flags=re.MULTILINE)
 if replacements != 1 or tomllib.loads(config)["storage"]["storage_root"] != storage_root:
     sys.exit("Could not set the backup storage directory in server.toml")
 sys.stdout.buffer.write(config.encode("utf-8"))
 PY
-        if [ ! -d "$storage_root" ]; then
-            install -d -o "$service_user" -g "$service_user" -m 0700 -- "$storage_root"
-        fi
-        if ! runuser -u "$service_user" -- sh -c 'test -r "$1" && test -w "$1" && test -x "$1"' sh "$storage_root"; then
-            db_fset 8472backup-server/storage-root seen false
-            echo "The $service_user account needs read, write, and search access to the storage directory" >&2
-            exit 1
+        prepare_data_directory "$storage_root"
+        if [ -e "$service_home/recovery" ] || [ -L "$service_home/recovery" ]; then
+            prepare_data_directory "$service_home/recovery"
         fi
         chmod 0600 "$temporary_config"
         chown "$service_user:$service_user" "$temporary_config"

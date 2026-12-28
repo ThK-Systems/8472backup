@@ -2,9 +2,7 @@
 """Run the local 8472backup server administration CLI."""
 
 import argparse
-from os import R_OK, W_OK, X_OK, access
 from socket import gethostname
-from stat import S_ISDIR
 from uuid import UUID
 
 from p8472backup import __version__
@@ -48,12 +46,7 @@ def main(argv: list[str] | None = None) -> None:
 
 def _test_configuration(config: ServerConfig) -> None:
     TrustedTime.validate_sources(config.time_sources)
-    storage_root = config.storage_root
-    if storage_root is not None:
-        if not S_ISDIR(storage_root.stat().st_mode):
-            raise NotADirectoryError(f"storage.storage_root is not a directory: {storage_root}")
-        if not access(storage_root, R_OK | W_OK | X_OK, effective_ids=True):
-            raise PermissionError(f"storage.storage_root requires read, write, and search access: {storage_root}")
+    config.check_storage_directories()
     print(f"Configuration OK ({config.source_path or 'defaults'})")
 
 

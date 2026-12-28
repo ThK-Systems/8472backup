@@ -1,6 +1,8 @@
 """Load optional server settings from server.toml."""
 
+import os
 import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from datetime import time, timedelta
@@ -10,6 +12,8 @@ from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from p8472backup.common.config import config_directories
+from p8472backup.common.log import Log
+from p8472backup.server import metadata_recovery
 from p8472backup.server.admission import DEFAULT_MAX_BACKUP_JOBS, DEFAULT_MAX_REPOSITORY_OPERATIONS
 from p8472backup.server.memory import DEFAULT_MEMORY_BUDGET
 from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_START
@@ -51,6 +55,42 @@ class ServerConfig:
     metrics_address: str = "127.0.0.1"
     metrics_port: int = 8472
     source_path: Path | None = field(default=None, compare=False, repr=False)
+
+    def check_storage_directories(self, *, repair_modes: bool = False) -> None:
+        """Check existing directories as the service user before using them."""
+        if self.storage_root is None and self.state_directory is None:
+            return
+        state_directory = self.state_directory or metadata_recovery.DEFAULT_STATE_DIRECTORY
+        expected_owner = (os.geteuid(), os.getegid())
+        for path, required in ((self.storage_root, True), (state_directory, False), (state_directory / "recovery", False)):
+            if path is None:
+                continue
+            try:
+                directory = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                if required:
+                    raise
+                # Recovery state is created when the first repository is registered.
+                continue
+            try:
+                info = os.fstat(directory)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NotADirectoryError(f"{path} is not a directory or is a symbolic link")
+                owner = (info.st_uid, info.st_gid)
+                if owner != expected_owner:
+                    raise PermissionError(f"{path} is owned by {owner[0]}:{owner[1]}, expected {expected_owner[0]}:{expected_owner[1]}")
+                mode = stat.S_IMODE(info.st_mode)
+                # Use the pinned inode even if the owner currently lacks read access.
+                descriptor_path = f"/proc/self/fd/{directory}"
+                if mode != 0o700:
+                    if not repair_modes:
+                        raise PermissionError(f"{path} has mode {mode:04o}, expected 0700")
+                    os.chmod(descriptor_path, 0o700)
+                    Log.warning("Changed directory mode from %04o to 0700: %s", mode, path)
+                if not os.access(descriptor_path, os.R_OK | os.W_OK | os.X_OK, effective_ids=True):
+                    raise PermissionError(f"{path} requires read, write, and search access")
+            finally:
+                os.close(directory)
 
     @classmethod
     def load(cls) -> ServerConfig:

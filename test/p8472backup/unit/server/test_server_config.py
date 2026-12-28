@@ -1,7 +1,10 @@
+import asyncio
 import logging
+import os
 from datetime import time, timedelta
 from pathlib import Path
 from shutil import copyfile
+from stat import S_IMODE
 from unittest.mock import Mock
 from zoneinfo import ZoneInfo
 
@@ -113,7 +116,7 @@ def admin_config_dir(config_dir: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_admin_config_reports_the_selected_file(admin_config_dir: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    (admin_config_dir / "repositories").mkdir()
+    (admin_config_dir / "repositories").mkdir(mode=0o700)
     user_config = admin_config_dir / ".config" / "8472backup"
     user_config.mkdir(parents=True)
     (user_config / "server.toml").write_text("invalid TOML", encoding="utf-8")
@@ -165,8 +168,8 @@ def test_admin_config_reports_unusable_storage_root(admin_config_dir: Path, caps
     if kind == "file":
         storage_root.touch()
     elif kind == "denied":
-        storage_root.mkdir()
-        monkeypatch.setattr(admin, "access", Mock(return_value=False))
+        storage_root.mkdir(mode=0o700)
+        monkeypatch.setattr(os, "access", Mock(return_value=False))
 
     with pytest.raises(SystemExit) as failure:
         admin.main(["test"])
@@ -176,3 +179,60 @@ def test_admin_config_reports_unusable_storage_root(admin_config_dir: Path, caps
     assert output.out == ""
     assert str(storage_root) in output.err
     assert message in output.err
+
+
+@pytest.mark.parametrize("directory", ("repositories", "state", "state/recovery"))
+def test_admin_rejects_nonprivate_directories(admin_config_dir: Path, capsys: pytest.CaptureFixture[str], directory: str) -> None:
+    (admin_config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\nstate_directory = "state"\n', encoding="utf-8")
+    for name in ("repositories", "state", "state/recovery"):
+        (admin_config_dir / name).mkdir(mode=0o700)
+    path = admin_config_dir / directory
+    path.chmod(0o755)
+
+    with pytest.raises(SystemExit) as failure:
+        admin.main(["test"])
+
+    assert failure.value.code == 1
+    assert capsys.readouterr() == ("", f"ERROR Configuration test failed: {path} has mode 0755, expected 0700\n")
+    assert S_IMODE(path.stat().st_mode) == 0o755
+
+
+def test_daemon_repairs_owned_directories_before_time_sync(config_dir: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    (config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\nstate_directory = "state"\n', encoding="utf-8")
+    paths = [config_dir / name for name in ("repositories", "state", "state/recovery")]
+    for path in paths:
+        path.mkdir(mode=0o755)
+    paths[-1].chmod(0o300)
+    clock = Mock(side_effect=RuntimeError("Stopped before time sync"))
+    monkeypatch.setattr(main, "TrustedTime", clock)
+
+    with pytest.raises(RuntimeError, match="Stopped before time sync"):
+        asyncio.run(main._run_server())
+
+    assert [S_IMODE(path.stat().st_mode) for path in paths] == [0o700] * 3
+    assert [message for message in caplog.messages if "Changed directory mode" in message] == [f"Changed directory mode from {mode} to 0700: {path}" for mode, path in zip(("0755", "0755", "0300"), paths, strict=True)]
+
+
+def test_server_refuses_to_change_directories_with_foreign_ownership(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = tmp_path / "repositories"
+    directory.mkdir(mode=0o755)
+    group = directory.stat().st_gid
+    monkeypatch.setattr(os, "getegid", lambda: group + 1)
+
+    with pytest.raises(PermissionError, match="is owned by .* expected"):
+        ServerConfig(storage_root=directory).check_storage_directories(repair_modes=True)
+
+    assert S_IMODE(directory.stat().st_mode) == 0o755
+
+
+def test_server_refuses_a_recovery_directory_symlink(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    target = tmp_path / "target"
+    target.mkdir(mode=0o755)
+    (state / "recovery").symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(NotADirectoryError, match="recovery.*symbolic link"):
+        ServerConfig(state_directory=state).check_storage_directories(repair_modes=True)
+
+    assert S_IMODE(target.stat().st_mode) == 0o755

@@ -224,22 +224,26 @@ jobs:
           apt-get purge -y 8472backup-server
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test -d /srv/8472backup
-          denied_storage=/srv/8472backup-no-read
+          custom_storage='/srv/8472 backup custom'
           denied_log=$(mktemp)
-          install -d -o _8472backup -g _8472backup -m 0300 "$denied_storage"
-          printf '8472backup-server 8472backup-server/storage-root string %s\n' "$denied_storage" | debconf-set-selections
+          install -d -m 0755 "$custom_storage"
+          install -m 0600 /dev/null "$custom_storage/existing-file"
+          printf '8472backup-server 8472backup-server/storage-root string %s\n' "$custom_storage" | debconf-set-selections
           if dpkg -i ./debs/8472backup-server_*_all.deb > "$denied_log" 2>&1; then
-            echo 'The installer accepted a storage directory without read access' >&2
+            echo 'The installer accepted a storage directory without ownership approval' >&2
             exit 1
           fi
-          grep -Fq 'The _8472backup account needs read, write, and search access to the storage directory' "$denied_log"
+          grep -Fq 'Ownership change was not approved' "$denied_log"
           test ! -e /etc/8472backup/server.toml
+          test "$(stat -c '%U:%G %a' "$custom_storage")" = 'root:root 755'
           rm -- "$denied_log"
-          rmdir -- "$denied_storage"
-          printf '%s\n' '8472backup-server 8472backup-server/storage-root string /srv/8472 backup custom' | debconf-set-selections
+          install -d -o _8472backup -g _8472backup -m 0755 /var/lib/8472backup-server/recovery
+          printf '%s\n' '8472backup-server 8472backup-server/change-directory-owner boolean true' | debconf-set-selections
           dpkg --configure 8472backup-server
           grep -Fxq 'storage_root = "/srv/8472 backup custom"' /etc/8472backup/server.toml
-          test "$(stat -c '%U:%G %a' '/srv/8472 backup custom')" = '_8472backup:_8472backup 700'
+          test "$(stat -c '%U:%G %a' "$custom_storage")" = '_8472backup:_8472backup 700'
+          test "$(stat -c '%U:%G %a' "$custom_storage/existing-file")" = 'root:root 600'
+          test "$(stat -c '%U:%G %a' /var/lib/8472backup-server/recovery)" = '_8472backup:_8472backup 700'
           test "$(getent passwd _8472backup)" = "$service_account"
           runuser -u _8472backup -- 8472backup-admin test
 

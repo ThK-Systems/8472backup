@@ -52,6 +52,7 @@ def main() -> None:
 async def _run_server() -> None:
     Log.info("Starting server")
     config = ServerConfig.load()
+    config.check_storage_directories(repair_modes=True)
     socket_path = config.socket_path or DEFAULT_SOCKET_PATH
     memory_budget = config.memory_budget_mib * 1024**2
     metrics = ServerMetrics(backup_jobs_limit=config.max_backup_jobs, memory_budget_bytes=memory_budget) if config.metrics_enabled else None

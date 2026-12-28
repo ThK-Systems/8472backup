@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+- Enforce private backup and recovery directories on the server. Repair modes on service-owned directories and request approval before the Debian installer takes ownership of an existing directory.
+
 ### [1.0.0-beta.7]
 
 - Add `8472backup backup-all` to back up all active sets on the client's registered servers.

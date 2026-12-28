@@ -3,5 +3,14 @@ Type: string
 Default: /srv/8472backup
 _Description: Backup storage directory:
  Enter an absolute path for the backup repositories. The installer will
- create the directory if needed. The backup service account must be able
- to read, write, and search it.
+ create the directory if needed. It must be owned by _8472backup:_8472backup
+ with mode 0700.
+
+Template: 8472backup-server/change-directory-owner
+Type: boolean
+Default: false
+_Description: Give the backup service account ownership of this directory?
+ The directory ${DIRECTORY} has a different owner or group.
+ .
+ If you confirm, the installer will set its owner and group to _8472backup
+ and its permissions to 0700. This applies to the directory itself.
