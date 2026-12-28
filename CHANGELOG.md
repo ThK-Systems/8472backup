@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Speed up `8472backup check` by batching metadata reads and file chunk presence requests. Update the client and server together.
 - Exclude entries at or after the newest freshly read file change time from the file cache and add `--files-cache=disabled` to `backup` and `backup-all`.
 - Report unknown client commands with a short error and a hint to run `--help`.
 - Cache chunk IDs on the client to avoid reading unchanged files again on subsequent backups.

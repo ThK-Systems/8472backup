@@ -37,16 +37,17 @@ from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OB
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client import backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, snapshot_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
-from p8472backup.client.check_operations import _read_check_report
+from p8472backup.client.check_operations import _check_entries, _read_check_report
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ArchiveContent, ReadSession, WriteSession, decrypt_content, derive_id_key, protect_key, unprotect_key
 from p8472backup.client.repository_operations import RepositoryOperations
 from p8472backup.client.restore_operations import _find_entry, decode_metadata_batch, decode_object_batch, select_snapshot
 from p8472backup.client.state import ClientState
-from p8472backup.common.error import MemoryBusyError, ServerBusyError
+from p8472backup.common.error import InconsistentStateError, MemoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.common.terminal import format_byte_size
 from p8472backup.protocol import header
+from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS
 from p8472backup.protocol.header import ERROR_SUB_ACTION, Action, BackupSubAction, CheckSubAction, FrameHeader, PruneStatus, RecoverSubAction
 from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
@@ -2907,6 +2908,43 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
 
 
 @pytest.mark.parametrize(
+    ("last_reply", "error"),
+    (
+        (b"\x01\x01", None),
+        (b"\x01\x00", InconsistentStateError),
+        (b"\x01\x02", ValueError),
+        (b"\x01", ValueError),
+    ),
+    ids=("complete", "missing-in-final-batch", "invalid-presence-byte", "short-presence-reply"),
+)
+def test_check_batches_chunk_presence_across_files(last_reply: bytes, error: type[Exception] | None) -> None:
+    count = MAX_ANNOUNCED_OBJECTS + 2
+    chunk_ids = tuple(index.to_bytes(OBJECT_ID_SIZE, "big") for index in range(count))
+    entries = {(index + count).to_bytes(OBJECT_ID_SIZE, "big"): MetaContent({"type": "file", "size": 1}, (object_id,)) for index, object_id in enumerate(chunk_ids)}
+    root = SnapshotRootContent({"backup_config": {}}, tuple(entries))
+    session = ReadSession(bytes(KEY_SIZE), client_id=uuid4(), key_id=uuid4())
+    connector = AsyncMock(spec=ClientConnection)
+    connector.request.side_effect = (b"\x01" * MAX_ANNOUNCED_OBJECTS, last_reply)
+
+    async def read(object_id: ObjectId, object_type: int) -> MetaContent:
+        assert object_type == TYPE_METADATA
+        return entries[object_id]
+
+    if error is None:
+        asyncio.run(_check_entries(connector, root, read, session=session, metadata_window=1, verify_data=False))
+    else:
+        with pytest.raises(error) as result:
+            asyncio.run(_check_entries(connector, root, read, session=session, metadata_window=1, verify_data=False))
+        expected = f"referenced chunk {chunk_ids[-1].hex()} is missing" if error is InconsistentStateError else "Invalid check chunk presence response"
+        assert str(result.value) == expected
+
+    requests = connector.request.await_args_list
+    assert [call.args for call in requests] == [(Action.CHECK, MAX_ANNOUNCED_OBJECTS), (Action.CHECK, 2)]
+    assert [call.kwargs["payload"] for call in requests] == [b"".join(chunk_ids[:MAX_ANNOUNCED_OBJECTS]), b"".join(chunk_ids[MAX_ANNOUNCED_OBJECTS:])]
+    assert all(call.kwargs["sub_action"] == CheckSubAction.CONTAINS for call in requests)
+
+
+@pytest.mark.parametrize(
     ("damage", "normal_error", "deep_error"),
     (
         ("none", None, None),
@@ -2914,9 +2952,14 @@ def test_compact_reclaims_packs_and_preserves_a_protected_set(tmp_path: Path, ve
         ("data", None, "Object authentication failed"),
         ("metadata", "Object authentication failed", "Object authentication failed"),
         ("size", None, "chunk sizes total"),
+        ("invalid-size", "invalid archived file size", "invalid archived file size"),
+        ("oversized", None, None),
+        ("low-memory", None, None),
     ),
 )
 def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_environment: dict[str, str], damage: str, normal_error: str | None, deep_error: str | None) -> None:
+    if damage == "low-memory":
+        (Path(version_environment["P8472BACKUP_CONFIG_DIR"]) / "client.toml").write_text("[common]\nmax_rss = 1\n", encoding="utf-8")
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
     set_id, key_id, key = state.backup_sets["first"], state.default_key_id, bytes(KEY_SIZE)
@@ -2927,9 +2970,11 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
     id_key = derive_id_key(key, client_id=state.client_id, key_id=key_id)
     source = b"data"
     chunk, chunk_body = session.encrypt_content(DataContent(COMPRESSION_NONE, len(source), source), id_key)
-    size = len(source) + int(damage == "size")
-    file_entry, file_body = session.encrypt_content(MetaContent({"type": "file", "size": size}, (chunk.object_id,)), id_key)
-    directory, directory_body = session.encrypt_content(MetaContent({"type": "directory"}, children={b"file": file_entry.object_id}), id_key)
+    size = "unknown" if damage == "invalid-size" else len(source) + int(damage == "size")
+    padding = bytes(header.MAX_METADATA_BATCH_BYTES) if damage == "oversized" else b""
+    file_entry, file_body = session.encrypt_content(MetaContent({"type": "file", "size": size}, (chunk.object_id,), padding=padding), id_key)
+    empty_entry, empty_body = session.encrypt_content(MetaContent({"type": "file", "size": 0}), id_key)
+    directory, directory_body = session.encrypt_content(MetaContent({"type": "directory"}, children={b"empty": empty_entry.object_id, b"file": file_entry.object_id}), id_key)
     root, root_body = session.encrypt_content(SnapshotRootContent({"backup_config": {}, "hash": "sha256"}, (directory.object_id,)), id_key)
     records: list[tuple[Object, BinaryIO]] = []
     if damage != "missing":
@@ -2938,22 +2983,39 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
         records.append((chunk, BytesIO(chunk_body)))
     if damage == "metadata":
         file_body = file_body[:-1] + bytes((file_body[-1] ^ 1,))
-    records.extend(((file_entry, BytesIO(file_body)), (directory, BytesIO(directory_body)), (root, BytesIO(root_body))))
+    records.extend(((empty_entry, BytesIO(empty_body)), (file_entry, BytesIO(file_body)), (directory, BytesIO(directory_body)), (root, BytesIO(root_body))))
 
     async def verify() -> None:
         async with open_unix_socket(tmp_path / "server.sock", facade=facade):
-            with patch.object(SnapshotReader, "open_object", autospec=True, side_effect=SnapshotReader.open_object) as read:
+            with (
+                patch.object(SnapshotReader, "open_object", autospec=True, side_effect=SnapshotReader.open_object) as read,
+                patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as batches,
+            ):
                 assert await _run_client(version_environment, "check", "--repository-only") == (0, b"", b"INFO Repository check passed.\n")
                 read.assert_not_called()
+                batches.assert_not_called()
                 normal = await _run_client(version_environment, "check")
-                assert chunk.object_id not in {call.args[1] for call in read.call_args_list}
+                opened_ids = [call.args[1] for call in read.call_args_list]
+                assert chunk.object_id not in opened_ids
+                assert opened_ids.count(empty_entry.object_id) == 1
+                assert opened_ids.count(file_entry.object_id) == (2 if damage == "oversized" else 1)
+                if damage == "low-memory":
+                    batches.assert_not_called()
+                else:
+                    batches.assert_called_once()
+                    assert batches.call_args.args[1] == empty_entry.object_id + file_entry.object_id
             deep = await _run_client(version_environment, "check", "--verify-data", "--server", "192.0.2.42")
             if damage == "none":
                 command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
-                async with ClientConnection.open(command) as connector:
-                    await connector.request(Action.CHECK, 32, payload=set_id.bytes + snapshot.snapshot_id.bytes, sub_action=CheckSubAction.START)
-                    with pytest.raises(ValueError, match="Invalid check object ID batch length"):
-                        await connector.request(Action.CHECK, 1, payload=b"x", sub_action=CheckSubAction.CONTAINS)
+                for sub_action, payload, message in (
+                    (CheckSubAction.CONTAINS, b"x", "Invalid check object ID batch length"),
+                    (CheckSubAction.METADATA_BATCH, file_entry.object_id * (header.MAX_METADATA_BATCH_IDS + 1), "Invalid check metadata batch length"),
+                    (CheckSubAction.METADATA_BATCH, chunk.object_id, "Check metadata batch contains a non-metadata object"),
+                ):
+                    async with ClientConnection.open(command) as connector:
+                        await connector.request(Action.CHECK, 32, payload=set_id.bytes + snapshot.snapshot_id.bytes, sub_action=CheckSubAction.START)
+                        with pytest.raises(ValueError, match=message):
+                            await connector.request(Action.CHECK, 1, payload=payload, sub_action=sub_action)
 
                 original_state = state_path.read_bytes()
                 state_path.write_text(replace(state, passphrase=f"{state.passphrase}-incorrect").to_toml(), encoding="utf-8")
@@ -2974,6 +3036,8 @@ def test_client_check_verifies_encrypted_snapshots(tmp_path: Path, version_envir
                 assert expected.encode() in stderr
                 if damage == "missing":
                     assert chunk.object_id.hex().encode() in stderr
+                elif damage == "metadata":
+                    assert file_entry.object_id.hex().encode() in stderr
 
     with patch.object(trusted_time, "server_clock", create=True) as clock:
         clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)

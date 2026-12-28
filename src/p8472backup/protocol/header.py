@@ -101,6 +101,7 @@ class CheckSubAction(IntEnum):
     OBJECT = RecoverSubAction.OBJECT
     SNAPSHOTS = 4
     CONTAINS = 5
+    METADATA_BATCH = 7
 
 
 class MountSubAction(IntEnum):

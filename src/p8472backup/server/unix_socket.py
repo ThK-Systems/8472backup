@@ -509,7 +509,7 @@ def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payl
             return obj.to_header(), (os.fdopen(os.dup(source.fileno()), "rb"), offset, obj.length)
 
 
-def _read_object_records(snapshot: SnapshotReader, ids: bytes, *, data_batch: bool) -> bytes:
+def _read_object_records(snapshot: SnapshotReader, ids: bytes, *, data_batch: bool, operation: str = "Recovery") -> bytes:
     """Read the ordered prefix of records that fits in one batch."""
     from p8472backup.server.memory import reserve_workspace
 
@@ -520,7 +520,7 @@ def _read_object_records(snapshot: SnapshotReader, ids: bytes, *, data_batch: bo
         with snapshot.open_object(object_id) as (obj, body):
             if obj.object_type != object_type:
                 kind = "data" if data_batch else "metadata"
-                raise ValueError(f"Recovery {kind} batch contains a non-{kind} object")
+                raise ValueError(f"{operation} {kind} batch contains a non-{kind} object")
             length = len(records) + HEADER_SIZE + obj.length
             if length > limit:
                 break
@@ -567,6 +567,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
 
     checking = request.action == header.Action.CHECK
     operation = "Check" if checking else "Recovery"
+    batch_sub_actions = (header.CheckSubAction.METADATA_BATCH,) if checking else (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH)
     current = request
     streaming = False
     try:
@@ -605,12 +606,12 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 if checking and current.sub_action == header.CheckSubAction.CONTAINS:
                     if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
                         raise ValueError("Invalid check object ID batch length")
-                elif not checking and current.sub_action in (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH):
+                elif current.sub_action in batch_sub_actions:
                     data_batch = current.sub_action == header.RecoverSubAction.DATA_BATCH
                     max_ids = header.MAX_DATA_BATCH_IDS if data_batch else header.MAX_METADATA_BATCH_IDS
                     if not 0 < current.payload_length <= max_ids * OBJECT_ID_SIZE or current.payload_length % OBJECT_ID_SIZE:
                         kind = "data" if data_batch else "metadata"
-                        raise ValueError(f"Invalid recovery {kind} batch length")
+                        raise ValueError(f"Invalid {operation.lower()} {kind} batch length")
                 elif (current.sub_action, current.payload_length) != (header.RecoverSubAction.OBJECT, OBJECT_ID_SIZE):
                     raise ValueError(f"Invalid {operation.lower()} object request")
                 return await reader.readexactly(current.payload_length)
@@ -633,8 +634,8 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         response = replace(current, payload_length=len(presence))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes() + presence), loop).result()
                         continue
-                    if current.sub_action in (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH):
-                        records = _read_object_records(snapshot, payload, data_batch=current.sub_action == header.RecoverSubAction.DATA_BATCH)
+                    if current.sub_action in batch_sub_actions:
+                        records = _read_object_records(snapshot, payload, data_batch=current.sub_action == header.RecoverSubAction.DATA_BATCH, operation=operation)
                         response = replace(current, payload_length=len(records))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes(), records), loop).result()
                         continue

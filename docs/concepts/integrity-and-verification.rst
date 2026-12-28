@@ -14,9 +14,10 @@ repository there. Select a mode based on the data you need to verify.
 
 ``check``
    After the server check, the client unlocks the relevant domain keys and
-   authenticates the snapshot roots and filesystem metadata. It walks the
-   metadata tree and asks the server whether each referenced file chunk belongs
-   to the snapshot and is available.
+   authenticates the snapshot roots and filesystem metadata. It fetches
+   metadata in bounded batches and groups chunk presence checks across files.
+   The server checks whether each referenced chunk is in the snapshot catalogue
+   and location index.
 
 ``check --verify-data``
    The client also reads and authenticates the referenced file chunks, verifies
