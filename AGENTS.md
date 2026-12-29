@@ -23,6 +23,7 @@ IMPORTANT:
 - Always delete every testdata including testdata for performance tests after running the test
 - Use $PROJECT_HOME/playground/ for testdata, if exists
 - DO NOT CHANGE anything, unless I say "ENGAGE" or "Quapla'"
+- DO NOT TEST or CHANGE anything, when I write "NT".
 - In case of any change, suggest a commit message
 - After the first release, add an entry to CHANGELOG.md for most changes under [Unreleased]
 - Use test-driven-development (only) in case of an bugfix
