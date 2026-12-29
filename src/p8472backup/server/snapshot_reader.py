@@ -21,6 +21,7 @@ class SnapshotReader:
     _catalogue_bits: bytearray
     _pack_directory: Path
     _lock: RepositoryLock
+    catalogue_path: Path
     _idle_pack: tuple[int, Pack, BinaryIO] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property

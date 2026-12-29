@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Speed up directory scans and sequential copies in `mount`. Reuse authenticated metadata, cache encrypted records temporarily and release the repository lock before sending each scan section. Update the server and client together.
 - Batch metadata and file data across directories in `restore` and `recover`, with up to four outstanding data requests when client memory permits. Update the server and client together.
 - Use one SSH connection per `restore`, `recover`, `list-paths` or `mount` operation, including key retrieval. Update the server and client together.
 - Keep the current pack open across consecutive reads in `restore`, `recover`, `check` and individual `mount` requests.

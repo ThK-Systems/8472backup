@@ -24,6 +24,12 @@ MAX_METADATA_BATCH_BYTES = 64 * 1024
 MAX_DATA_BATCH_IDS = 16
 MAX_DATA_BATCH_BYTES = 1024 * 1024
 MAX_RECOVERY_BATCH_IDS = 64
+MAX_MOUNT_SCAN_RECORDS = 32_768
+MAX_MOUNT_SCAN_BYTES = 16 * 1024**2
+MAX_MOUNT_FRAME_BYTES = 1024**2
+MOUNT_CURSOR_BYTES = 4
+MAX_MOUNT_CHUNKS = 4
+MAX_MOUNT_CHUNK_BYTES = 8 * 1024**2 + 1024  # One maximum-size chunk plus its envelope.
 MOUNT_SNAPSHOT_UNAVAILABLE = "Snapshot is no longer published"
 MOUNT_REPOSITORY_BUSY = "Backup repository is busy; retry later"
 MOUNT_READ_FAILED = "Mount request failed"
@@ -114,6 +120,8 @@ class MountSubAction(IntEnum):
     OBJECT = RecoverSubAction.OBJECT
     METADATA_BATCH = RecoverSubAction.METADATA_BATCH
     DATA_BATCH = RecoverSubAction.DATA_BATCH
+    METADATA_SCAN = 7
+    CHUNK_BATCH = 8
 
 
 @dataclass(frozen=True)

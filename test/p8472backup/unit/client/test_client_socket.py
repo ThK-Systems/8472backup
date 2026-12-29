@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import signal
+import sqlite3
 import sys
 import time
 import tomllib
@@ -2164,9 +2165,14 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
             assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.DATA_BATCH) == record * 2
             with patch.object(header, "MAX_DATA_BATCH_BYTES", len(record)):
                 assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.DATA_BATCH) == record
+            with patch.object(header, "MAX_MOUNT_CHUNK_BYTES", len(record)):
+                assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.CHUNK_BATCH) == record
             for other_id in (first_root.object_id, other_object.object_id):
-                with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
-                    await connector.request(Action.MOUNT, 4096, payload=scope + first_object.object_id + other_id, sub_action=header.MountSubAction.DATA_BATCH)
+                for action in (header.MountSubAction.DATA_BATCH, header.MountSubAction.CHUNK_BATCH):
+                    with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                        await connector.request(Action.MOUNT, 4096, payload=scope + first_object.object_id + other_id, sub_action=action)
+            with patch.object(SnapshotReader, "open_object", side_effect=OSError("Pack unavailable")), pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+                await connector.request(Action.MOUNT, 4096, payload=scope + bytes(header.MOUNT_CURSOR_BYTES), sub_action=header.MountSubAction.METADATA_SCAN)
 
             for path in (catalogue, checkpoint):
                 original = path.read_bytes()
@@ -2478,6 +2484,221 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     try:
         asyncio.run(check())
     finally:
+        sys.modules.pop(mount.__name__, None)
+
+
+def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
+        monkeypatch.setenv(name, version_environment[name])
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: Path(version_environment["TEST_STATE_ROOT"]))
+    with client_state.locked_client_state(None) as (_, state, _):
+        set_id, key_id = state.backup_sets["first"], state.default_key_id
+    key = bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    source = tmp_path / "source"
+    for i in range(8):
+        directory = source / f"d{i}"
+        directory.mkdir(parents=True)
+        for j in range(32):
+            (directory / f"f{j:02}").write_bytes(bytes((i, j)))
+    os.setxattr(source / "d7/f01", "user.archive", b"secret attribute")
+    os.link(source / "d7/f30", source / "d7/alias")
+    (source / "d7/link").symlink_to("f01")
+    (source / "d7/nested").mkdir()
+    block_size = 8 * 1024**2
+    with (source / "d7/nested/file").open("wb") as stream:
+        stream.write(b"a" * block_size)
+        stream.write(b"b" * block_size)
+        stream.write(b"tail")
+    config = tmp_path / "first.toml"
+    config.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "zstd"\n')
+    snapshot = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+
+    def reply(token: dict[bytes, int], name: bytes, attributes: Any, offset: int) -> bool:
+        if len(token) == 7:
+            return False
+        token[name] = attributes.st_ino
+        return True
+
+    fuse = SimpleNamespace(Operations=object, ROOT_INODE=1, EntryAttributes=SimpleNamespace, FileInfo=SimpleNamespace, FUSEError=RuntimeError, readdir_reply=reply, asyncio=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse.asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    headroom = Mock(return_value=64 * 1024**2)
+    monkeypatch.setattr(mount, "client_rss_headroom", headroom)
+    monkeypatch.setattr(mount, "_LISTED_FILES", 32)
+    monkeypatch.setattr(header, "MAX_MOUNT_FRAME_BYTES", 4096)
+    monkeypatch.setattr(header, "MAX_MOUNT_SCAN_RECORDS", 160)
+    frames: list[int] = []
+    read_response = ClientConnection.read_response
+
+    async def receive(self: ClientConnection, request: FrameHeader, max_response: int, *, final: bool = False, timeout: float | None = 10) -> bytes:
+        result = await read_response(self, request, max_response, final=final, timeout=timeout)
+        if request.action == Action.MOUNT and request.sub_action == header.MountSubAction.METADATA_SCAN:
+            with RepositoryLock(repository.path) as lock:
+                lock.require_held()
+            frames.append(len(result))
+        return result
+
+    monkeypatch.setattr(ClientConnection, "read_response", receive)
+
+    async def list_directory(operations: Any, inode: int) -> dict[bytes, int]:
+        handle = await operations.opendir(inode, None)
+        names: dict[bytes, int] = {}
+        while True:
+            part: dict[bytes, int] = {}
+            await operations.readdir(handle, len(names), part)
+            if not part:
+                break
+            names.update(part)
+        await operations.releasedir(handle)
+        return names
+
+    async def check() -> None:
+        command = ClientConnection.ssh_command_for_state(state, client_config_path=None)
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connection:
+            operations = mount._MountOperations(mount._Entry(snapshot=(set_id, snapshot.snapshot_id)), connection, state, 16 * 1024**2)
+            try:
+                root = (await operations.lookup(1, b"source", None)).st_ino
+                first = (await operations.lookup(root, b"d0", None)).st_ino
+                await operations.lookup(first, b"f00", None)
+                assert not frames
+                folders = await list_directory(operations, root)
+                last: dict[bytes, int] = {}
+                for name, folder in folders.items():
+                    files = await list_directory(operations, folder)
+                    if name == b"d7":
+                        last = files
+                    assert len(files) == (35 if name == b"d7" else 32)
+                assert max(frames) <= 4096 and frames.count(header.MOUNT_CURSOR_BYTES) == 4
+                assert len(operations._groups) == 32
+                assert len(operations._inodes) < 120
+                scan = header.MountSubAction.METADATA_SCAN
+                scope = set_id, snapshot.snapshot_id
+                start = bytes(header.MOUNT_CURSOR_BYTES)
+                frames.clear()
+                with patch.object(header, "MAX_MOUNT_SCAN_BYTES", 4096):
+                    cursor = await operations._request(scan, scope, 4096, start)
+                assert 0 < int.from_bytes(cursor) < 160 and sum(frames[:-1]) <= 4096
+                with patch.object(header, "MAX_MOUNT_SCAN_RECORDS", 512), patch.object(unix_socket, "monotonic", side_effect=[0, 1]):
+                    cursor = await operations._request(scan, scope, 4096, start)
+                assert int.from_bytes(cursor) == 256
+                assert last[b"alias"] == last[b"f30"]
+                assert await operations.readlink(last[b"link"], None) == b"f01"
+                nested = await list_directory(operations, last[b"nested"])
+                large = await operations.open(nested[b"file"], os.O_RDONLY, None)
+                with patch.object(operations, "_request", wraps=operations._request) as reads:
+                    assert await operations.read(large.fh, 0, 1) == b"a"
+                    assert await operations.read(large.fh, block_size - 1, 2) == b"ab"
+                    assert await operations.read(large.fh, 2 * block_size, 4) == b"tail"
+                assert [call.args[0] for call in reads.call_args_list] == [header.MountSubAction.OBJECT, header.MountSubAction.CHUNK_BATCH]
+                await operations.release(large.fh)
+                folder = folders[b"d7"]
+                inode = last[b"f01"]
+                assert inode not in operations._inodes
+                assert (await operations.lookup(folder, b"f01", None)).st_ino == inode
+                assert (await operations.getattr(inode, None)).st_size == 2
+                assert b"user.archive" in await operations.listxattr(inode, None)
+                assert await operations.getxattr(inode, b"user.archive", None) == b"secret attribute"
+                handle = await operations.open(inode, os.O_RDONLY, None)
+                second = await operations.open(inode, os.O_RDONLY, None)
+                await operations.forget([(inode, 2)])
+                await operations.release(second.fh)
+                assert await operations.read(handle.fh, 0, 2) == bytes((7, 1))
+                await operations.release(handle.fh)
+                with pytest.raises(RuntimeError, match=str(errno.ESTALE)):
+                    await operations.getattr(inode, None)
+                assert (await operations.lookup(folder, b"f01", None)).st_ino == inode
+
+                # Force eviction, then require a fresh authentication of the encrypted cache.
+                assert operations._hot
+                headroom.return_value = 0
+                for _ in range(256):
+                    if not operations._hot:
+                        break
+                    await operations.getattr(inode, None)
+                directory = await operations._directory_metadata(operations._inode(folder).entry, operations._inode(folder).scope)
+                assert not operations._hot
+                oid = directory.children[b"f01"]
+                cache = operations._spill
+                (record,) = cache.execute("SELECT record FROM metadata WHERE id=?", (oid,)).fetchone()
+                assert b"secret attribute" not in record
+                with patch.object(operations, "_request", side_effect=AssertionError("The record should be cached")):
+                    assert (await operations.getattr(inode, None)).st_size == 2
+                    cache.execute("UPDATE metadata SET record=? WHERE id=?", (record[:-1] + bytes((record[-1] ^ 1,)), oid))
+                    with pytest.raises(RuntimeError, match=str(errno.EIO)):
+                        await operations.getattr(inode, None)
+            finally:
+                operations.close_cache()
+            assert operations._spill is None
+            await connection.finish(Action.MOUNT)
+
+    try:
+        asyncio.run(check())
+    finally:
+        sys.modules.pop(mount.__name__, None)
+
+
+def test_mount_disables_scan_on_cache_errors_and_drains_pending_frames(monkeypatch: pytest.MonkeyPatch) -> None:
+    fuse = SimpleNamespace(Operations=object, ROOT_INODE=1, EntryAttributes=SimpleNamespace, asyncio=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "pyfuse3", fuse)
+    monkeypatch.setitem(sys.modules, "pyfuse3.asyncio", fuse.asyncio)
+    mount = import_module("p8472backup.client.mount_operations")
+    scope = uuid4(), uuid4()
+    connection = AsyncMock(spec=ClientConnection)
+    operations = mount._MountOperations(mount._Entry(), connection, Mock(), 0)
+    headroom = Mock(return_value=0)
+    monkeypatch.setattr(mount, "client_rss_headroom", headroom)
+    oid = bytes(OBJECT_ID_SIZE)
+    obj = Object(TYPE_METADATA, oid, ENCRYPTED_BODY_OVERHEAD)
+    frame = obj.to_header() + bytes(obj.length)
+
+    async def check() -> None:
+        await operations._scan(scope)
+        operations._listed = mount._SCAN_THRESHOLD
+        await operations._scan(scope)
+        connection.send_request.assert_not_awaited()
+        headroom.return_value = 32 * 1024**2
+        with patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("Cannot create file")):
+            await operations._scan(scope)
+        assert operations._cursor is None and operations._spill is None
+        operations._cursor = 0
+        connection.read_response.side_effect = [frame, frame, bytes(header.MOUNT_CURSOR_BYTES)]
+        with patch.object(sqlite3, "connect") as connect:
+            connect.return_value.executemany.side_effect = sqlite3.OperationalError("Disk full")
+            await operations._scan(scope)
+            connect.return_value.close.assert_called_once()
+        assert connection.read_response.await_count == 3
+        assert operations._cursor is None and not operations._disconnected
+        operations._spill = Mock()
+        operations._spill.execute.side_effect = sqlite3.OperationalError("Read error")
+        assert operations._cached_metadata(oid, Mock()) is None
+        assert operations._spill is None
+        operations._cursor = 0
+        connection.read_response.side_effect = ValueError(header.MOUNT_READ_FAILED)
+        await operations._scan(scope)
+        assert operations._cursor is None and not operations._disconnected
+        operations._cursor = 5
+        connection.read_response.side_effect = [(5).to_bytes(header.MOUNT_CURSOR_BYTES), b""]
+        with pytest.raises(ValueError, match="Invalid mount scan cursor"):
+            await operations._scan(scope)
+        with pytest.raises(ValueError, match="Invalid mount scan size"):
+            await operations._scan(scope)
+        assert operations._disconnected
+        with pytest.raises(ValueError, match="Invalid mount metadata record"):
+            list(mount._scan_records(frame[:-1]))
+
+    try:
+        asyncio.run(check())
+    finally:
+        operations.close_cache()
         sys.modules.pop(mount.__name__, None)
 
 

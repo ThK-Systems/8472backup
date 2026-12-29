@@ -444,9 +444,13 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                 valid_length = length == pair_size
             case header.MountSubAction.OBJECT:
                 valid_length = length == pair_size + OBJECT_ID_SIZE
-            case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH:
+            case header.MountSubAction.METADATA_SCAN:
+                valid_length = length == pair_size + header.MOUNT_CURSOR_BYTES
+            case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH | header.MountSubAction.CHUNK_BATCH:
                 ids_size = length - pair_size
                 max_ids = header.MAX_DATA_BATCH_IDS if request.sub_action == header.MountSubAction.DATA_BATCH else header.MAX_METADATA_BATCH_IDS
+                if request.sub_action == header.MountSubAction.CHUNK_BATCH:
+                    max_ids = header.MAX_MOUNT_CHUNKS
                 valid_length = 0 < ids_size <= max_ids * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
             case _:
                 valid_length = False
@@ -457,12 +461,12 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             payload = await reader.readexactly(length)
         try:
             try:
-                prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, cache)
+                reply = await asyncio.to_thread(_mount_response, facade, client_id, request, payload, cache)
             except MemoryBusyError:
                 if not cache.index_buckets.clear():
                     raise
                 cache.clear()
-                prefix, body = await asyncio.to_thread(_mount_response, facade, client_id, request.sub_action, payload, None)
+                reply = await asyncio.to_thread(_mount_response, facade, client_id, request, payload, None)
         except SnapshotNotPublishedError:
             await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
         except BlockingIOError as error:
@@ -474,24 +478,31 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
             await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_READ_FAILED.encode("ascii"))
         else:
             async with asyncio.timeout(60):
-                if body is None:
-                    await _reply(writer, request, request.sub_action, prefix)
+                if isinstance(reply, bytes):
+                    await _reply(writer, request, request.sub_action, reply)
                 else:
-                    source, offset, count = body
-                    with source:
-                        response = replace(request, payload_length=len(prefix) + count)
-                        writer.write(response.to_bytes() + prefix)
-                        await writer.drain()
-                        if await loop.sendfile(writer.transport, source, offset, count) != count:
-                            raise OSError("Truncated mount object")
+                    try:
+                        if request.sub_action != header.MountSubAction.METADATA_SCAN:
+                            length = sum(len(prefix) + count for prefix, _, _, count in reply)
+                            writer.write(replace(request, payload_length=length).to_bytes())
+                        for prefix, source, offset, count in reply:
+                            writer.write(prefix)
+                            await writer.drain()
+                            if await loop.sendfile(writer.transport, source, offset, count) != count:
+                                raise OSError("Truncated mount object")
+                    finally:
+                        for _, source, _, _ in reply:
+                            source.close()
+                del reply
         request = await header.FrameHeader.read_from(reader)
         while request.action == header.Action.GET_PROTECTED_KEY:
             await _serve_protected_key(reader, writer, request, facade, client_id)
             request = await header.FrameHeader.read_from(reader)
 
 
-def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache | None) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
-    """Read small replies or retain a verified immutable pack descriptor for streaming."""
+def _mount_response(facade: ServerFacade, client_id: UUID, request: header.FrameHeader, payload: bytes, cache: MountCatalogueCache | None) -> bytes | list[tuple[bytes, BinaryIO, int, int]]:
+    """Read small replies or retain verified immutable pack descriptors for streaming."""
+    sub_action = request.sub_action
     if sub_action == header.MountSubAction.LIST:
         groups = facade.mount_listing(client_id)
         rows = []
@@ -501,22 +512,85 @@ def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payl
         listing = json.dumps(rows, separators=(",", ":")).encode("ascii")
         if len(listing) > header.MAX_LIST_BYTES:
             raise ValueError("Mount listing exceeds the maximum response size")
-        return listing, None
+        return listing
 
     set_id = UUID(bytes=payload[: header.UUID_BYTES])
     snapshot_id = UUID(bytes=payload[header.UUID_BYTES : 2 * header.UUID_BYTES])
     ids = payload[2 * header.UUID_BYTES :]
     with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT, catalogue_cache=cache) as snapshot:
+        if sub_action == header.MountSubAction.METADATA_SCAN:
+            return [(b"", *_mount_scan(snapshot, request, int.from_bytes(ids)))]
         if sub_action in (header.MountSubAction.METADATA_BATCH, header.MountSubAction.DATA_BATCH):
-            return _read_object_records(snapshot, ids, data_batch=sub_action == header.MountSubAction.DATA_BATCH), None
-        object_id = snapshot.root_id if sub_action == header.MountSubAction.ROOT else ids
-        with snapshot.open_object(object_id) as (obj, source):
-            if obj.length < ENCRYPTED_BODY_OVERHEAD:
-                raise ValueError("Invalid encrypted object length")
-            # Compaction publishes new packs and unlinks old ones. An open descriptor
-            # remains readable after the lock is released and the pack is unlinked.
-            offset = source.tell()
-            return obj.to_header(), (os.fdopen(os.dup(source.fileno()), "rb"), offset, obj.length)
+            return _read_object_records(snapshot, ids, data_batch=sub_action == header.MountSubAction.DATA_BATCH)
+        objects = (snapshot.root_id,) if sub_action == header.MountSubAction.ROOT else read_object_ids(ids)
+        streams: list[tuple[bytes, BinaryIO, int, int]] = []
+        remaining = header.MAX_MOUNT_CHUNK_BYTES
+        try:
+            for object_id in objects:
+                with snapshot.open_object(object_id) as (obj, source):
+                    if obj.length < ENCRYPTED_BODY_OVERHEAD:
+                        raise ValueError("Invalid encrypted object length")
+                    if sub_action == header.MountSubAction.CHUNK_BATCH:
+                        if obj.object_type != TYPE_DATA:
+                            raise ValueError("Invalid mount data chunk")
+                        remaining -= HEADER_SIZE + obj.length
+                        if remaining < 0:
+                            break
+                    # The verified pack remains readable after compaction unlinks it.
+                    streams.append((obj.to_header(), os.fdopen(os.dup(source.fileno()), "rb"), source.tell(), obj.length))
+            return streams or b""
+        except BaseException:
+            for _, stream, _, _ in streams:
+                stream.close()
+            raise
+
+
+def _mount_scan(snapshot: SnapshotReader, request: header.FrameHeader, cursor: int) -> tuple[BinaryIO, int, int]:
+    """Prepare a bounded run of encrypted metadata before releasing the repository lock."""
+    from p8472backup.server.memory import reserve_workspace
+
+    reserve_workspace("mount scan", 3 * header.MAX_MOUNT_FRAME_BYTES)
+    output = TemporaryFile()
+    try:
+        frame = bytearray()
+        total = 0
+        deadline = monotonic() + 0.25
+        # Catalogue order is stable across compaction. Every ID is checked against
+        # the verified membership bitmap again by open_object.
+        with snapshot.catalogue_path.open("rb") as catalogue:
+            catalogue.seek(cursor * OBJECT_ID_SIZE)
+            for index in range(header.MAX_MOUNT_SCAN_RECORDS):
+                object_id = catalogue.read(OBJECT_ID_SIZE)
+                if not object_id:
+                    cursor = 0
+                    break
+                if index and index % 256 == 0 and monotonic() >= deadline:
+                    break
+                with snapshot.open_object(object_id) as (obj, source):
+                    size = HEADER_SIZE + obj.length
+                    # Oversized metadata is still available via an individual read.
+                    if obj.object_type == TYPE_METADATA and size <= header.MAX_MOUNT_FRAME_BYTES:
+                        if total + size > header.MAX_MOUNT_SCAN_BYTES:
+                            break
+                        if len(frame) + size > header.MAX_MOUNT_FRAME_BYTES:
+                            output.write(replace(request, payload_length=len(frame)).to_bytes())
+                            output.write(frame)
+                            frame.clear()
+                        frame.extend(obj.to_header())
+                        obj.read_body(source, on_block=frame.extend)
+                        total += size
+                cursor += 1
+        if frame:
+            output.write(replace(request, payload_length=len(frame)).to_bytes())
+            output.write(frame)
+        output.write(replace(request, payload_length=header.MOUNT_CURSOR_BYTES).to_bytes())
+        output.write(cursor.to_bytes(header.MOUNT_CURSOR_BYTES))
+        length = output.tell()
+        output.seek(0)
+        return output, 0, length
+    except BaseException:
+        output.close()
+        raise
 
 
 def _read_object_records(snapshot: SnapshotReader, ids: bytes, *, data_batch: bool, operation: str = "Recovery") -> bytes:

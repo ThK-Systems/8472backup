@@ -67,6 +67,16 @@ Each snapshot shows paths relative to the common parent of its archived source
 roots. Use ``--absolute-path`` to show the full archived source paths below
 the snapshot directory.
 
+Opening a file by path loads its metadata on demand. When you browse a larger
+tree, the client can fetch metadata in batches and keep encrypted records in
+a private temporary file. The file can grow with the size of the snapshot's
+metadata. The client removes it when you switch snapshots or unmount.
+If temporary storage is unavailable, the client continues reading on demand.
+
+The client uses ``common.max_rss`` in ``client.toml`` to adjust the in-memory
+cache and read-ahead. This is a soft target. Opening large directories and
+reading large chunks can temporarily require more memory.
+
 Unmount when finished.
 
 .. code-block:: console
