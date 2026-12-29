@@ -52,7 +52,7 @@ svg {
 h1,h2,h3,p,figure {
   margin:0
 }
-p+p {
+p+p,.installation-figure+p {
   margin-top:1.15rem
 }
 strong {
@@ -515,6 +515,16 @@ h3 {
     opacity:1
   }
 }
+#installation {
+  display:flow-root
+}
+.installation-figure {
+  display:block;
+  float:right;
+  width:min(28%,205px);
+  height:auto;
+  margin:1.65rem 0 12px 30px
+}
 .open-source-figure,.encryption-figure,.support-figure,.engineering-figure {
   max-width:480px;
   margin:28px auto 0
@@ -942,6 +952,11 @@ figcaption {
   }
 }
 @media(max-width:760px) {
+  .installation-figure {
+    float:none;
+    width:min(54%,175px);
+    margin:1.15rem auto 16px
+  }
   .hero-inner {
     grid-template-columns:1fr;
     padding:44px 24px 35px;

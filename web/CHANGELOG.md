@@ -1,4 +1,16 @@
 ### [29.12.2026]
+- Release `0.3.8`
+- Restore the installation paragraph spacing and lower the illustration slightly.
+- Add a WebP illustration alongside the installation text from the second paragraph.
+- Remove the distribution logo row from the installation section.
+- Add 24 pixels of extra spacing between the Debian and Ubuntu installation logos.
+- Widen the Debian logo and narrow the other three installation logos by another 15%.
+- Refine the relative widths of the four installation logos.
+- Balance the four installation logos at a common visible height of about 66 pixels on wide screens.
+- Add Ubuntu and Fedora installation logos and replace the Red Hat logo with a transparent SVG.
+- Place the Debian and Red Hat logos in Installation and remove the Ansible logo.
+- Place the Ansible Community logo between the Ansible Integration paragraphs.
+- Add an Ansible Integration chapter and feature it in the hero banner.
 - Release `0.3.7`
 - Place the Community Support illustration before the closing paragraph.
 - Split Community Support and planned Commercial Support, with separate illustrations and navigation links.
