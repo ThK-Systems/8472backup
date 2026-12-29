@@ -29,14 +29,15 @@ import pyfuse3  # type: ignore[import-not-found, unused-ignore]
 import pyfuse3.asyncio  # type: ignore[import-not-found, unused-ignore]
 
 from p8472backup.archive.datacontent import DataContent
-from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
+from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
+from p8472backup.client._attributes import set_attributes
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_client_config, read_client_config
 from p8472backup.client.connection import ClientConnection
 from p8472backup.client.encryption import ReadSession
-from p8472backup.client.file_metadata import archive_integer, archive_permissions, decode_xattrs, device_number
+from p8472backup.client.file_metadata import decode_xattrs
 from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_object_batch, decode_snapshot_object, metadata_path, small_file_chunk
 from p8472backup.client.state import ClientState, locked_client_state
 from p8472backup.common.error import ServerBusyError
@@ -150,7 +151,7 @@ def _mount_tree(data: bytes, *, name: str | None, snapshot_id: UUID | None) -> _
         seen_names.add(set_name)
         timestamps: dict[bytes, dict[bytes, _Entry]] = {}
         for raw_snapshot in cast("list[object]", snapshots):
-            if not isinstance(raw_snapshot, list) or len(raw_snapshot) != 2:
+            if not isinstance(raw_snapshot, list) or len(cast("list[object]", raw_snapshot)) != 2:
                 raise ValueError("Invalid snapshot in mount listing")
             raw_snapshot_id, raw_timestamp = cast("list[object]", raw_snapshot)
             if not isinstance(raw_snapshot_id, str) or not isinstance(raw_timestamp, str):
@@ -216,45 +217,16 @@ def _attributes(inode: int, entry: _Entry) -> pyfuse3.EntryAttributes:
     """Translate archived stat fields or describe a virtual directory."""
     attributes: pyfuse3.EntryAttributes = pyfuse3.EntryAttributes()
     attributes.st_ino = inode
-    attributes.st_mode = stat.S_IFDIR | 0o500
-    attributes.st_nlink = 1
-    attributes.st_uid = os.geteuid()
-    attributes.st_gid = os.getegid()
     attributes.attr_timeout = attributes.entry_timeout = 30
     if entry.metadata is None:
+        attributes.st_mode = stat.S_IFDIR | 0o500
+        attributes.st_nlink = 1
+        attributes.st_uid = os.geteuid()
+        attributes.st_gid = os.getegid()
         attributes.st_mtime_ns = entry.mtime_ns
-        return attributes
-
-    metadata = entry.metadata.metadata
-    mtime = archive_integer(metadata, "mtime_ns")
-    uid = archive_integer(metadata, "uid", default=attributes.st_uid)
-    gid = archive_integer(metadata, "gid", default=attributes.st_gid)
-    nlink = archive_integer(metadata, "nlink", default=1)
-    if not (0 <= uid < 0xFFFFFFFF and 0 <= gid < 0xFFFFFFFF and 0 < nlink < 2**32):
-        raise ValueError("Invalid archived owner or link count")
-    kind = ENTRY_MODES[str(metadata["type"])]
-    size = 0
-    if kind == stat.S_IFREG:
-        size = archive_integer(metadata, "size")
-        if not 0 <= size < 2**63 or bool(entry.metadata.chunk_ids) != (size > 0):
-            raise ValueError("Invalid archived file size or chunk list")
-    elif kind == stat.S_IFLNK:
-        size = len(_symlink_target(entry.metadata))
-    elif kind in (stat.S_IFBLK, stat.S_IFCHR):
-        attributes.st_rdev = device_number(metadata)
-    attributes.st_mode = kind | archive_permissions(metadata)
-    attributes.st_uid, attributes.st_gid = uid, gid
-    attributes.st_nlink = nlink
-    attributes.st_mtime_ns = mtime
-    attributes.st_atime_ns = archive_integer(metadata, "atime_ns", default=mtime)
-    attributes.st_ctime_ns = archive_integer(metadata, "ctime_ns", default=mtime)
-    if "btime_ns" in metadata and hasattr(attributes, "st_birthtime_ns"):
-        attributes.st_birthtime_ns = archive_integer(metadata, "btime_ns")
-    attributes.st_size = size
-    blocks = archive_integer(metadata, "blocks", default=(size + 511) // 512)
-    if not 0 <= blocks < 2**63:
-        raise ValueError("Invalid archived block count")
-    attributes.st_blocks = blocks
+    else:
+        symlink_size = len(_symlink_target(entry.metadata)) if entry.metadata.metadata["type"] == "symlink" else 0
+        set_attributes(attributes, entry.metadata, symlink_size)
     return attributes
 
 
@@ -460,7 +432,11 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         if self._until_rss_check <= 0:
             self._until_rss_check = 256
             free = client_rss_headroom(self._config) - _WORKSPACE - (self._cache_limit - self._cached_bytes)
+            # A scan can evict decoded entries to the encrypted cache. Preserve
+            # enough headroom to read a large file immediately after a full walk.
             self._hot_limit = max(0, self._hot_bytes + free)
+            if self._spill is not None:
+                self._hot_limit = min(self._hot_limit, _CACHE_LIMIT)
         for oid, entry in result.items():
             if oid not in self._hot:
                 cost = 3200 + 256 * len(entry.children) + 128 * len(entry.chunk_ids) + len(entry.padding)

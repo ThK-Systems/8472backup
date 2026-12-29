@@ -39,7 +39,9 @@ server, with runtime dependencies handled by the package manager. Install
 `8472backup-client` on the machines you want to back up and `8472backup-server`
 on the backup host.
 
-Download the packages for your distribution and architecture from
+Both packages contain native code. Choose the architecture of each host
+(`amd64` or `arm64` on Debian, `x86_64` or `aarch64` on Fedora) when
+downloading from
 [GitHub Releases](https://github.com/ThK-Systems/8472backup/releases).
 On Debian Forky you can also use the
 [ThK-Systems APT repository](https://8472backup.readthedocs.io/en/latest/installation.html#thk-systems-apt-repository).

@@ -2207,10 +2207,10 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
 
             load_index = LocationIndex.load_from
 
-            def load_under_pressure(path: Path, lock: RepositoryLock, *, bucket_cache: IndexBucketCache | None = None) -> LocationIndex:
+            def load_under_pressure(path: Path, lock: RepositoryLock, *, readonly: bool, bucket_cache: IndexBucketCache | None = None) -> LocationIndex:
                 if bucket_cache is not None:
                     raise MemoryBusyError("Server memory is currently reserved")
-                return load_index(path, lock)
+                return load_index(path, lock, readonly=readonly)
 
             with patch.object(LocationIndex, "load_from", side_effect=load_under_pressure) as attempts:
                 assert await read(first.snapshot_id, first_object) == first_object.to_header() + body

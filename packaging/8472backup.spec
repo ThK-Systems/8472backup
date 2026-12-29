@@ -4,7 +4,7 @@
 # The launchers import private modules from their own directories.
 %undefine _py3_shebang_P
 %global clientdir %{_libdir}/8472backup-client
-%global serverdir %{_datadir}/8472backup-server
+%global serverdir %{_libdir}/8472backup-server
 %global blake3_version 1.0.12
 
 Name:           8472backup
@@ -37,7 +37,7 @@ and server-enforced snapshot retention.
 
 %package server
 Summary:        Encrypted backup repository server
-BuildArch:      noarch
+Requires:       python(abi) = %{python3_version}
 Requires:       python3 >= 3.14
 Requires:       python3dist(cryptography) >= 49.0.0
 Requires:       python3dist(pyopenssl)
@@ -94,7 +94,7 @@ find "$sitearch/p8472backup" -type f -name '*.pyc' -delete
 install -d "$client/p8472backup" "$server/p8472backup/archive"
 cp -a "$sitearch"/8472backup-*.dist-info "$client/"
 mv "$sitearch"/8472backup-*.dist-info "$server/"
-rm -f "$client"/*.dist-info/RECORD "$server"/*.dist-info/{RECORD,WHEEL}
+rm -f "$client"/*.dist-info/RECORD "$server"/*.dist-info/RECORD
 rm -rf "$client"/*.dist-info/licenses "$server"/*.dist-info/licenses
 for item in __init__.py common protocol; do
     cp -a "$sitearch/p8472backup/$item" "$client/p8472backup/"
@@ -117,7 +117,7 @@ done
 install -d %{buildroot}%{_licensedir}/8472backup-client
 mv blake3-licenses %{buildroot}%{_licensedir}/8472backup-client/
 hardlink --content %{buildroot}%{_licensedir}/8472backup-client/blake3-licenses
-find "$client" -type f -name '*.so' -exec strip --strip-unneeded {} +
+find "$client" "$server" -type f -name '*.so' -exec strip --strip-unneeded {} +
 
 mv %{buildroot}%{_bindir}/8472backup "$client/"
 ln -sr "$client/8472backup" %{buildroot}%{_bindir}/8472backup
@@ -127,6 +127,7 @@ for command in 8472backupd 8472backup-admin 8472backup-connector; do
 done
 install -D -m 0600 samples/server-config/server-config.toml %{buildroot}%{_sysconfdir}/8472backup/server.toml
 install -D -m 0644 samples/systemd/8472backupd.service %{buildroot}%{_unitdir}/8472backupd.service
+sed -i 's|PYTHONPATH=/usr/lib/8472backup-server |PYTHONPATH=%{serverdir} |' %{buildroot}%{_unitdir}/8472backupd.service
 install -D -m 0644 packaging/8472backup.sysusers %{buildroot}%{_sysusersdir}/8472backup.conf
 install -D -t %{buildroot}%{_docdir}/8472backup-client/examples -m 0644 \
     samples/client-config/*.toml samples/client-config/samples.exclude
@@ -144,7 +145,8 @@ export PYTHONDONTWRITEBYTECODE=1
 expected=$(%{python3} -c 'from packaging.version import Version; print(Version("%{version}".replace("~", "-")))')
 test "$(%{buildroot}%{clientdir}/8472backup --version)" = "$expected"
 test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
-PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
+PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes; from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
+PYTHONPATH=%{buildroot}%{serverdir} %{python3} -sP -c 'from p8472backup.storage.file import _index'
 
 %pre server
 if ! getent passwd _8472backup >/dev/null; then

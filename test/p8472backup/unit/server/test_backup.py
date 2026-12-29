@@ -165,6 +165,17 @@ def test_backup_and_incremental_backup_restore_both_file_versions(tmp_path: Path
     facade.check(_CLIENT_ID)
 
 
+def test_mount_only_reorders_complete_catalogue_batches(backup_repository: tuple[ServerFacade, Repository]) -> None:
+    facade, _ = backup_repository
+    snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_DATA, BytesIO(b"d")), (_ROOT, BytesIO(_ROOT_BODY)))), prune="")
+    ids = (_ROOT.object_id, _DATA.object_id)
+    with facade.mount(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+        assert reader.scan_order(ids, remaining=4096, max_record=4096) == ids[::-1]
+        assert reader.scan_order(ids, remaining=1, max_record=4096) == ids
+        with pytest.raises(FileNotFoundError, match="not in the snapshot catalogue"):
+            reader.scan_order((bytes(32),), remaining=4096, max_record=4096)
+
+
 @pytest.mark.parametrize("operation", ("restore", "recover", "mount"))
 def test_snapshot_read_keeps_the_selected_index_and_lock_for_the_context(backup_repository: tuple[ServerFacade, Repository], operation: str) -> None:
     facade, repository = backup_repository
@@ -174,9 +185,10 @@ def test_snapshot_read_keeps_the_selected_index_and_lock_for_the_context(backup_
     original_load = LocationIndex.load_from
     loaded_indexes: list[ReferenceType[LocationIndex]] = []
 
-    def track_index_load(path: Path, lock: RepositoryLock) -> LocationIndex:
+    def track_index_load(path: Path, lock: RepositoryLock, *, readonly: bool, bucket_cache: None) -> LocationIndex:
+        assert readonly and bucket_cache is None
         assert path == repository.index_directory / str(_OTHER_KEY_ID)
-        index = original_load(path, lock)
+        index = original_load(path, lock, readonly=readonly)
         loaded_indexes.append(ref(index))
         return index
 
@@ -324,6 +336,8 @@ def test_restore_rejects_malformed_object_ids(backup_repository: tuple[ServerFac
         pytest.param(_ROOT.object_id + _DATA.object_id[:-1], "truncated object ID", id="partial-id"),
         pytest.param(b"", "snapshot root is missing", id="empty"),
         pytest.param(_DATA.object_id, "snapshot root is missing", id="missing-root"),
+        pytest.param(b"x" + _ROOT.object_id + bytes(31), "snapshot root is missing", id="unaligned-root"),
+        pytest.param(_DATA.object_id * 4096 + _ROOT.object_id + _DATA.object_id, "duplicate entries: 4096", id="duplicate-across-blocks"),
         pytest.param(_ROOT.object_id * 2 + _DATA.object_id, "duplicate entries: 1", id="duplicate-root"),
         pytest.param(_ROOT.object_id + _DATA.object_id * 2, "duplicate entries: 1", id="duplicate-data"),
         pytest.param(_ROOT.object_id + bytes(OBJECT_ID_SIZE), "missing index references: 1", id="unindexed-id"),

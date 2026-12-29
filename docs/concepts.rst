@@ -54,7 +54,8 @@ affect backup and recovery.
    expires. Use a dry run to see which snapshots pruning would remove.
 :doc:`concepts/python-and-cython`
    Python coordinates filesystem, network, and repository operations. Cython
-   implements the parts of chunking that process file bytes.
+   scans file bytes for chunk boundaries, decodes common metadata, prepares
+   FUSE attributes, and checks server indexes and snapshot catalogues.
 :doc:`concepts/ransomware-protection`
    The backup server protects committed snapshots for a minimum period even
    when a client is compromised. The server and its storage must remain under

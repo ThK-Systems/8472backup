@@ -169,9 +169,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: debs-*
+          name: debs-${{ matrix.arch }}
           path: debs
-          merge-multiple: true
 
       - name: Test installation and co-installation
         env:
@@ -184,13 +183,16 @@ jobs:
           apt-get install -y --no-install-recommends systemd
           apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
           test "$(8472backup --version)" = "$PYTHON_VERSION"
+          PYTHONPATH=/usr/lib/8472backup-client python3 -sP -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes'
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test -r /usr/share/bash-completion/completions/8472backup
           test -r /usr/share/zsh/vendor-completions/_8472backup
           bash -n /usr/share/bash-completion/completions/8472backup
           apt-get remove -y 8472backup-client
           original_backup_account=$(getent passwd backup)
-          apt-get install -y --no-install-recommends ./debs/8472backup-server_*_all.deb
+          apt-get install -y --no-install-recommends ./debs/8472backup-server_*_"$ARCHITECTURE".deb
+          grep -Fq 'PYTHONPATH=/usr/lib/8472backup-server /usr/bin/python3 -sP -m p8472backup.server.ssh_host_key' /usr/lib/systemd/system/8472backupd.service
+          PYTHONPATH=/usr/lib/8472backup-server /usr/bin/python3 -sP -c 'from p8472backup.server import ssh_host_key; from p8472backup.storage.file import _index'
           systemd-analyze verify /usr/lib/systemd/system/8472backupd.service
           systemctl --root=/ is-enabled --quiet 8472backupd.service
           test "$(getent passwd backup)" = "$original_backup_account"
@@ -215,6 +217,7 @@ jobs:
           test ! -e /usr/share/8472backup-server/sshd_config
           docs_url="https://8472backup.readthedocs.io/en/$RELEASE_TAG/"
           for package in 8472backup-client 8472backup-server; do
+            test "$(dpkg-query -W -f='${Architecture}' "$package")" = "$ARCHITECTURE"
             test "$(dpkg-query -W -f='${Homepage}' "$package")" = 'https://www.8472backup.org'
             zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.Debian
             zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.md*
@@ -230,7 +233,7 @@ jobs:
           install -d -m 0755 "$custom_storage"
           install -m 0600 /dev/null "$custom_storage/existing-file"
           printf '8472backup-server 8472backup-server/storage-root string %s\n' "$custom_storage" | debconf-set-selections
-          if dpkg -i ./debs/8472backup-server_*_all.deb > "$denied_log" 2>&1; then
+          if dpkg -i ./debs/8472backup-server_*_"$ARCHITECTURE".deb > "$denied_log" 2>&1; then
             echo 'The installer accepted a storage directory without ownership approval' >&2
             exit 1
           fi
@@ -300,7 +303,10 @@ jobs:
             "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           dnf -y --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=False --setopt=tsflags= install \
-            "$topdir"/RPMS/noarch/8472backup-server-*.rpm
+            "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-server-*.rpm
+          libdir=$(rpm --eval '%{_libdir}')
+          grep -Fq "PYTHONPATH=$libdir/8472backup-server /usr/bin/python3 -sP -m p8472backup.server.ssh_host_key" /usr/lib/systemd/system/8472backupd.service
+          PYTHONPATH="$libdir/8472backup-server" /usr/bin/python3 -sP -c 'from p8472backup.server import ssh_host_key; from p8472backup.storage.file import _index'
           test "$(getent passwd backup || true)" = "$original_backup_account"
           test "$(getent passwd _8472backup | cut -d: -f6-7)" = /var/lib/8472backup-server:/bin/bash
           test "$(id -gn _8472backup)" = _8472backup
@@ -321,15 +327,16 @@ jobs:
           test ! -e /usr/share/doc/8472backup-server/examples/sshd_config
           docs_url="https://8472backup.readthedocs.io/en/$RELEASE_TAG/"
           for package in 8472backup-client 8472backup-server; do
+            test "$(rpm -q --qf '%{ARCH}' "$package")" = "$ARCHITECTURE"
             test "$(rpm -q --qf '%{URL}' "$package")" = "$docs_url"
             zgrep -Fq "$docs_url" /usr/share/doc/"$package"/README.md
           done
           for page in /usr/share/man/man1/8472backup.1* /usr/share/man/man8/8472backup*.8*; do
             zgrep -Fq "$docs_url" "$page"
           done
-          cp "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-client-*.rpm release-rpms/
+          cp "$topdir"/RPMS/"$ARCHITECTURE"/8472backup-{client,server}-*.rpm release-rpms/
           if [[ $ARCHITECTURE == x86_64 ]]; then
-            cp "$topdir"/RPMS/noarch/8472backup-server-*.rpm "$topdir"/SRPMS/*.src.rpm release-rpms/
+            cp "$topdir"/SRPMS/*.src.rpm release-rpms/
           fi
 
       - uses: actions/download-artifact@v8

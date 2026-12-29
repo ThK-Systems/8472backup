@@ -37,6 +37,26 @@ class SnapshotReader:
         byte, bit = divmod(number, 8)
         return bool(self._catalogue_bits[byte] & (1 << bit))
 
+    def scan_order(self, ids: tuple[ObjectId, ...], remaining: int, max_record: int) -> tuple[ObjectId, ...]:
+        """Group nearby index records only when the whole batch fits the reply."""
+        index = self._require_index()
+        ordered: list[tuple[int, ObjectId]] = []
+        for object_id in ids:
+            number = index.record_number(object_id)
+            if number is None:
+                raise FileNotFoundError(f"Object is not in the snapshot catalogue: {object_id.hex()}")
+            ordered.append((number, object_id))
+        ordered.sort()
+        # The type is only known after reading the pack header. Count every
+        # eligible record as metadata so a partial batch stays in catalogue order.
+        for number, _ in ordered:
+            length = index.record_length(number)
+            if length <= max_record:
+                remaining -= length
+                if remaining < 0:
+                    return ids
+        return tuple(object_id for _, object_id in ordered)
+
     def read_object(self, object_id: ObjectId, output: BinaryIO) -> Object:
         """Copy a catalogue member's body to output and return its verified header."""
         with self.open_object(object_id) as (obj, source):

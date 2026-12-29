@@ -30,6 +30,7 @@ from p8472backup.server.snapshot import SNAPSHOT_VERSION, ObjectCatalogue, Snaps
 from p8472backup.server.snapshot_listing import BackupSetListing, SnapshotListEntry
 from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.snapshot_writer import BackupInputClosedError, BackupRecords, SnapshotWriter
+from p8472backup.storage.file._index import mark_catalogue
 from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import CHECKSUM_SIZE as PACK_CHECKSUM_SIZE, DEFAULT_TARGET_SIZE, HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
@@ -322,10 +323,7 @@ class SnapshotService:
         metadata = self._read_snapshot_metadata(repository, backup_set_id, snapshot_id, lock)
         key_id = str(backup_set.key_id)
         index_path = repository.index_directory / key_id
-        if catalogue_cache is None:
-            index = LocationIndex.load_from(index_path, lock)
-        else:
-            index = LocationIndex.load_from(index_path, lock, bucket_cache=catalogue_cache.index_buckets)
+        index = LocationIndex.load_from(index_path, lock, readonly=True, bucket_cache=catalogue_cache.index_buckets if catalogue_cache is not None else None)
         path = repository.snapshot_file(backup_set_id, snapshot_id)
         try:
             try:
@@ -849,20 +847,11 @@ class SnapshotService:
         reserve_workspace("catalogue bitmaps", size * 2 + 256)
         seen = bytearray(size)
         missing = duplicates = 0
-        for object_id in self._iter_catalogue_ids(path, lock, metadata, recovery=recovery):
-            if index is None:
-                continue
-            number = index.record_number(object_id)
-            if number is None:
-                missing += 1
-                continue
-            byte, bit = divmod(number, 8)
-            mask = 1 << bit
-            if seen[byte] & mask:
-                duplicates += 1
-            seen[byte] |= mask
-            if live is not None:
-                live[byte] |= mask
+        for block in self._iter_catalogue_blocks(path, lock, metadata, recovery=recovery):
+            if index is not None:
+                absent, repeated = mark_catalogue(index, block, seen, live)
+                missing += absent
+                duplicates += repeated
         if missing or duplicates:
             raise ValueError(f"Invalid snapshot object catalogue (missing index references: {missing}, duplicate entries: {duplicates})")
         return seen
@@ -1120,18 +1109,25 @@ class SnapshotService:
             raise ValueError("Snapshot protection deadline precedes commit time")
         return _SnapshotMetadata(root_id, committed_at.astimezone(UTC), protected_until.astimezone(UTC), checksum, comment)
 
-    def _iter_catalogue_ids(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata, *, recovery: MetadataRecovery | None = None) -> Iterator[ObjectId]:
+    def _iter_catalogue_blocks(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata, *, recovery: MetadataRecovery | None = None) -> Iterator[bytes]:
         checksum = sha256()
         root_found = False
         path = path.with_suffix(".catalog")
         source_path = lock.require_held_for(path) if recovery is None else recovery.snapshot_file(path)
+        block_size = 4096 * OBJECT_ID_SIZE
+        reserve_workspace("io", 2 * block_size)
         with source_path.open("rb") as source:
-            while object_id := source.read(OBJECT_ID_SIZE):
-                if len(object_id) != OBJECT_ID_SIZE:
+            while block := source.read(block_size):
+                if len(block) % OBJECT_ID_SIZE:
                     raise ValueError("Invalid snapshot object catalogue: truncated object ID")
-                checksum.update(object_id)
-                root_found |= object_id == metadata.root_id
-                yield object_id
+                checksum.update(block)
+                if not root_found:
+                    # A matching byte string spanning two adjacent IDs is not a root.
+                    offset = block.find(metadata.root_id)
+                    while offset >= 0 and offset % OBJECT_ID_SIZE:
+                        offset = block.find(metadata.root_id, offset + 1)
+                    root_found = offset >= 0
+                yield block
         if checksum.digest() != metadata.catalogue_checksum:
             raise ValueError("Invalid snapshot object catalogue: checksum mismatch")
         if not root_found:
@@ -1139,11 +1135,13 @@ class SnapshotService:
 
     def _read_catalogue(self, path: Path, lock: RepositoryLock, metadata: _SnapshotMetadata) -> ObjectCatalogue:
         object_ids: set[ObjectId] = set()
-        for object_id in self._iter_catalogue_ids(path, lock, metadata):
-            if object_id in object_ids:
-                raise ValueError("Invalid snapshot object catalogue: duplicate object ID")
-            reserve_catalogue_entry(len(object_ids))
-            object_ids.add(object_id)
+        for block in self._iter_catalogue_blocks(path, lock, metadata):
+            for offset in range(0, len(block), OBJECT_ID_SIZE):
+                object_id = block[offset : offset + OBJECT_ID_SIZE]
+                if object_id in object_ids:
+                    raise ValueError("Invalid snapshot object catalogue: duplicate object ID")
+                reserve_catalogue_entry(len(object_ids))
+                object_ids.add(object_id)
         return ObjectCatalogue(frozenset(object_ids))
 
     def _load_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock, *, with_catalogue: bool = True) -> Snapshot:

@@ -9,6 +9,7 @@ from stat import S_IFBLK, S_IFCHR, S_IFDIR, S_IFIFO, S_IFLNK, S_IFREG
 from struct import Struct
 from typing import cast
 
+from p8472backup.archive._metadata import decode_canonical
 from p8472backup.archive.compression import BLOCK_HEADER_SIZE, COMPRESSION_NONE, decode_block, encode_block, object_padding
 from p8472backup.archive.objects import MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, Object, ObjectId
 
@@ -57,6 +58,11 @@ class MetaContent:
     @classmethod
     def from_plaintext(cls, plaintext: bytes) -> MetaContent:
         """Decode authenticated metadata plaintext supplied by the client."""
+        return cls.decode_for_id(plaintext)[0]
+
+    @classmethod
+    def decode_for_id(cls, plaintext: bytes) -> tuple[MetaContent, bytes | None]:
+        """Decode metadata and reuse its document for the ID only if it is canonical."""
         if not _META_SUBHEADER.size <= len(plaintext) <= MAX_OBJECT_BODY_SIZE:
             raise ValueError(f"Invalid metadata object plaintext length: {len(plaintext)}")
         metadata_length: int
@@ -73,6 +79,17 @@ class MetaContent:
 
         available = MAX_OBJECT_BODY_SIZE - _META_SUBHEADER.size - (content_end - chunk_ids_offset) - padding_length
         block = decode_block(plaintext[_META_SUBHEADER.size : chunk_ids_offset], available)
+        chunk_ids = tuple(plaintext[offset : offset + OBJECT_ID_SIZE] for offset in range(chunk_ids_offset, content_end, OBJECT_ID_SIZE))
+        fields = decode_canonical(block)
+        if fields is not None:
+            content = cls(fields[0], chunk_ids, fields[1], plaintext[content_end:])
+            if not padding_length and plaintext[_META_SUBHEADER.size] == COMPRESSION_NONE:
+                return content, plaintext
+            encoded = encode_block(block, COMPRESSION_NONE, available)
+            return content, b"".join((_META_SUBHEADER.pack(len(encoded), 0), encoded, plaintext[chunk_ids_offset:content_end]))
+
+        # Nested attributes, escapes and other valid JSON need the general decoder
+        # and the writer's canonical serialization before checking the ID.
         document = loads(block.decode("utf-8"))
         if not isinstance(document, dict) or document.keys() != {"metadata", "children"} or not isinstance(document["metadata"], dict) or not isinstance(document["children"], dict):
             raise ValueError("Invalid metadata block")
@@ -83,5 +100,4 @@ class MetaContent:
             if name in children or not isinstance(encoded_id, str):
                 raise ValueError("Invalid directory child reference")
             children[name] = bytes.fromhex(encoded_id)
-        chunk_ids = tuple(plaintext[offset : offset + OBJECT_ID_SIZE] for offset in range(chunk_ids_offset, content_end, OBJECT_ID_SIZE))
-        return cls(metadata, chunk_ids, children, plaintext[content_end:])
+        return cls(metadata, chunk_ids, children, plaintext[content_end:]), None

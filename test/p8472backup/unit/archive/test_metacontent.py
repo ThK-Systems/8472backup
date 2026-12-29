@@ -1,12 +1,13 @@
+from dataclasses import replace
 from json import loads
 
 import pytest
 
-from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_ZSTD
+from p8472backup.archive.compression import COMPRESSION_LZ4, COMPRESSION_ZSTD, encode_block
 from p8472backup.archive.metacontent import MetaContent
 
 
-_FILE = {"type": "file", "path_b64": "cmVwb3J0LnR4dA==", "mode": "0640", "uid": 1000, "gid": 1000, "mtime_ns": 1796385600000000000, "size": 14}
+_FILE: dict[str, object] = {"type": "file", "path_b64": "cmVwb3J0LnR4dA==", "mode": "0640", "uid": 1000, "gid": 1000, "mtime_ns": 1796385600000000000, "size": 14}
 
 
 class TestMetaContent:
@@ -100,3 +101,40 @@ class TestMetaContent:
         assert MetaContent.from_plaintext(plaintext) == directory
         with pytest.raises(ValueError, match="Content block exceeds"):
             MetaContent.from_plaintext(plaintext[:13] + bytes([255]) * 8 + plaintext[21:])
+
+    @pytest.mark.parametrize("compression", (0, COMPRESSION_LZ4, COMPRESSION_ZSTD))
+    @pytest.mark.parametrize(
+        "entry",
+        (
+            MetaContent({**_FILE, "mtime_ns": 9_999_999_999_999_999_999}, (b"A" * 32, b"B" * 32)),
+            MetaContent({"type": "directory"}, children={b"\xff": b"a" * 32, b"file": b"b" * 32}),
+            MetaContent({"type": "symlink", "target_b64": "Li4vdGVzdA=="}),
+        ),
+    )
+    def test_native_document_matches_the_unpadded_writer(self, entry: MetaContent, compression: int) -> None:
+        if compression == COMPRESSION_LZ4:
+            pytest.importorskip("lz4.frame")
+        padded = replace(entry, padding=b"arbitrary padding")
+        decoded, canonical = MetaContent.decode_for_id(padded.to_plaintext(compression))
+        assert decoded == padded
+        assert canonical == entry.to_plaintext()
+
+    @pytest.mark.parametrize(
+        "document",
+        (
+            b'{"children":{},"metadata":{"type":"file","size":1}}',
+            b'{"children":{},"metadata":{"size":1,"size":2,"type":"file"}}',
+            b'{"children":{}, "metadata":{"type":"file"}}',
+            b'{"children":{},"metadata":{"type":"f\\u0069le"}}',
+            b'{"children":{},"metadata":{"mtime_ns":-1,"type":"file"}}',
+            b'{"children":{},"metadata":{"size":18446744073709551616,"type":"file"}}',
+            b'{"children":{},"metadata":{"type":"file","xattrs":{"x":"y"}}}',
+            b'{"children":{"YQ==":"' + b"AB" * 32 + b'"},"metadata":{"type":"directory"}}',
+            b'{"children":{"YR==":"' + b"ab" * 32 + b'"},"metadata":{"type":"directory"}}',
+        ),
+    )
+    def test_general_json_requires_reserialization_before_id_check(self, document: bytes) -> None:
+        block = encode_block(document, 0, 4096)
+        decoded, canonical = MetaContent.decode_for_id(len(block).to_bytes(8, "little") + bytes(4) + block)
+        assert canonical is None
+        assert decoded == MetaContent.from_plaintext(decoded.to_plaintext())

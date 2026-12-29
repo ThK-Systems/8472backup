@@ -102,6 +102,18 @@ build-backend = "setuptools.build_meta"
 name = "p8472backup.client.chunker._fastcdc"
 sources = ["src/p8472backup/client/chunker/_fastcdc.pyx"]
 
+[[tool.setuptools.ext-modules]]
+name = "p8472backup.archive._metadata"
+sources = ["src/p8472backup/archive/_metadata.pyx"]
+
+[[tool.setuptools.ext-modules]]
+name = "p8472backup.client._attributes"
+sources = ["src/p8472backup/client/_attributes.pyx"]
+
+[[tool.setuptools.ext-modules]]
+name = "p8472backup.storage.file._index"
+sources = ["src/p8472backup/storage/file/_index.pyx"]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

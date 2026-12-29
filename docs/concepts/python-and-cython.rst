@@ -30,6 +30,31 @@ without paying Python interpreter overhead for each iteration. See the
 Python still opens the files, fills the buffer, and passes it to the scanner.
 The extension returns the offset of the next boundary. This small interface
 lets the same portable scan produce consistent boundaries for a given input
-across architectures and read sizes. Cython is a build-time dependency and
-the client uses the compiled extension at runtime. See :doc:`chunking` for
-how those boundaries affect deduplication.
+across architectures and read sizes. See :doc:`chunking` for how those
+boundaries affect deduplication.
+
+Reading snapshots
+-----------------
+
+After authentication and decompression, the client uses Cython to decode
+common metadata documents. It can reuse the document bytes for the object
+ID check when the field order, encoding, and values exactly match the
+writer's canonical representation. Other documents, including nested
+extended attributes, go through the general JSON decoder and the writer's
+serializer. The client always verifies the object ID.
+
+The client also uses Cython to validate archived stat fields and populate
+FUSE directory entries. The FUSE binding is only needed for mounting.
+
+On the server, Cython builds and searches the compact snapshot index and
+checks catalogue entries against complete object IDs. Python manages the
+repository lock, file reads, and checksums. See :doc:`performance` for the
+memory and I/O trade-off.
+
+Building and installing
+-----------------------
+
+Both the client and the server load compiled extensions. Building from
+source requires Cython and a C compiler. The distribution packages include
+the extensions for the target architecture and Python version. See
+:doc:`/installation` for the package names.

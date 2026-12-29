@@ -181,10 +181,11 @@ class ReadSession:
             raise ValueError("Object authentication failed") from error
 
         content: ArchiveContent
+        canonical = None
         if expected_type == TYPE_DATA:
             content = DataContent.from_plaintext(plaintext)
         elif expected_type == TYPE_METADATA:
-            content = MetaContent.from_plaintext(plaintext)
+            content, canonical = MetaContent.decode_for_id(plaintext)
         else:
             content = SnapshotRootContent.from_plaintext(plaintext)
             id_hash = ObjectIdHash(cast("str", content.description["hash"]))
@@ -193,7 +194,8 @@ class ReadSession:
             if self._snapshot_id_key is None:
                 raise ValueError("Verify the snapshot root before reading its objects")
             id_hash, id_key = self._snapshot_id_key
-        if not compare_digest(identify_archive_content(id_key, content, id_hash=id_hash)[1], expected_id):
+        actual_id = identify_content(id_key, TYPE_METADATA, canonical, id_hash=id_hash) if canonical is not None else identify_archive_content(id_key, content, id_hash=id_hash)[1]
+        if not compare_digest(actual_id, expected_id):
             raise ValueError("Object content does not match its ID")
         if expected_type == TYPE_SNAPSHOT:
             self._snapshot_id_key = (id_hash, id_key)

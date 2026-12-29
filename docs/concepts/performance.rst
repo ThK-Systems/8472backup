@@ -36,6 +36,20 @@ reading data ahead within a memory budget. The client authenticates and
 decodes the objects and writes the recovered files. Total bytes, file count,
 and destination filesystem speed all matter for the duration of a full restore.
 
+The server verifies the complete index checkpoint when opening a snapshot.
+It keeps checkpoints up to 4 MiB in memory. For larger checkpoints it keeps
+the 32-byte object IDs and reads the 24-byte location fields on demand. It
+checks each page against the digest computed during verification and caches
+one page of up to 256 records. The lookup table, page digests, and catalogue
+bitmap also consume memory.
+
+During a directory scan the server groups up to 256 object IDs in index
+order to reduce pack switches. If the batch might exceed the reply limit,
+the server reads it in catalogue order so the next request can resume at
+the correct position. The client keeps up to 16 MiB of decoded metadata by
+estimated size while using the encrypted scan cache. This leaves room for
+reading file data after a directory walk.
+
 When browsing a mount, time to the first directory listing or first recovered
 file is often the more relevant measure. The mount fetches snapshot metadata
 as needed, batches directory reads, and caches recently accessed file chunks

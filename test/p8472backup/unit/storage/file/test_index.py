@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
@@ -6,7 +7,7 @@ import pytest
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, Object
 from p8472backup.server.lock import RepositoryLock
-from p8472backup.storage.file.index import LocationIndex, ObjectLocation
+from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
 
@@ -228,3 +229,62 @@ class TestLocationIndex:
             assert index.save_to(path, lock) is True
             assert LocationIndex.load_from(path, lock).get(additional_id) == additional
             assert index.save_to(path, lock) is False
+
+    @pytest.mark.parametrize("resident", (False, True))
+    def test_snapshot_index_handles_collisions_partial_pages_and_cached_buckets(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool) -> None:
+        if not resident:
+            monkeypatch.setattr("p8472backup.storage.file.index._RESIDENT_CHECKPOINT_BYTES", 0)
+        path = tmp_path / "index"
+        cache = IndexBucketCache()
+        # The same prefix sends every ID to the last bucket, forcing wraparound.
+        ids = [b"\xff" * 4 + number.to_bytes(28, "big") for number in range(257)]
+        with RepositoryLock(tmp_path) as lock, LocationIndex() as writable:
+            for number, oid in enumerate(ids):
+                writable.put(oid, ObjectLocation(number, 2**64 - 1, 100 + number))
+            writable.save_to(path, lock)
+            for _ in range(2):
+                with LocationIndex.load_from(path, lock, readonly=True, bucket_cache=cache) as index:
+                    assert index.checkpoint_checksum == writable.checkpoint_checksum
+                    assert index.get(b"\xff" * 32) is None
+                    for number in (0, 255, 256, 1):
+                        assert index.record_number(ids[number]) == number
+                        assert index.record_length(number) == 100 + number
+                        assert index.get(ids[number]) == writable.get(ids[number])
+                    with pytest.raises(RuntimeError, match="writable"):
+                        index.put(ids[0], ObjectLocation(1, 2, 3))
+                    with pytest.raises(RuntimeError, match="writable"):
+                        index.relocate(ids[0], ObjectLocation(1, 2, 100))
+                    with pytest.raises(RuntimeError, match="writable"):
+                        index.discard_packs({1})
+                    with pytest.raises(RuntimeError, match="writable"):
+                        index.pack_entry_counts()
+            assert cache.clear()
+
+    def test_snapshot_index_verifies_the_same_open_checkpoint_on_page_fetch(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("p8472backup.storage.file.index._RESIDENT_CHECKPOINT_BYTES", 0)
+        path = tmp_path / "index"
+        oid = bytes(32)
+        with RepositoryLock(tmp_path) as lock, LocationIndex() as writable:
+            writable.put(oid, ObjectLocation(1, 2, 3))
+            writable.save_to(path, lock)
+            with LocationIndex.load_from(path, lock, readonly=True) as index:
+                # The last record byte is immediately before the checkpoint digest.
+                with path.open("r+b") as checkpoint:
+                    checkpoint.seek(-33, 2)
+                    checkpoint.write(b"\xff")
+                with pytest.raises(ValueError, match="page changed"):
+                    index.get(oid)
+            with pytest.raises(ValueError, match="checksum mismatch"):
+                LocationIndex.load_from(path, lock, readonly=True)
+
+    @pytest.mark.parametrize("readonly", (False, True))
+    def test_checkpoint_rejects_duplicate_ids_even_with_a_matching_checksum(self, tmp_path: Path, readonly: bool) -> None:
+        path = tmp_path / "index"
+        with RepositoryLock(tmp_path) as lock, LocationIndex() as index:
+            index.put(b"a" * 32, ObjectLocation(1, 2, 3))
+            index.put(b"b" * 32, ObjectLocation(4, 5, 6))
+            index.save_to(path, lock)
+            data = path.read_bytes()[:-32].replace(b"b" * 32, b"a" * 32)
+            path.write_bytes(data + sha256(data).digest())
+            with pytest.raises(ValueError, match="Duplicate object ID"):
+                LocationIndex.load_from(path, lock, readonly=readonly)

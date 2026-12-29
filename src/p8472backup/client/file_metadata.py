@@ -9,6 +9,8 @@ from pathlib import Path
 from struct import Struct, calcsize
 from typing import cast
 
+from p8472backup.client._attributes import archive_integer as archive_integer, archive_permissions as archive_permissions, device_number as device_number
+
 
 _STATX_BTIME = 0x0800
 _STATX_HEADER = Struct("=I")
@@ -124,31 +126,6 @@ def set_flags(fd: int, flags: int, mask: int) -> None:
         ioctl(fd, _SET_FLAGS, _FLAGS.pack(requested))
         if (_inode_flags(fd) ^ requested) & mask:
             raise OSError(errno.EOPNOTSUPP, "Filesystem did not retain the requested flags")
-
-
-def archive_integer(metadata: dict[str, object], name: str, *, default: int | None = None) -> int:
-    """Read an integer attribute, excluding JSON booleans."""
-    value = metadata.get(name, default)
-    if type(value) is not int:
-        raise ValueError(f"Invalid archived {name}")
-    return value
-
-
-def archive_permissions(metadata: dict[str, object]) -> int:
-    """Decode the regular and special mode bits of an archive entry."""
-    mode = metadata.get("mode")
-    if not isinstance(mode, str) or not 1 <= len(mode) <= 4 or any(digit not in "01234567" for digit in mode):
-        raise ValueError("Invalid archived file permissions")
-    return int(mode, 8)
-
-
-def device_number(metadata: dict[str, object]) -> int:
-    """Read the major and minor numbers of an archived device node."""
-    major = archive_integer(metadata, "major")
-    minor = archive_integer(metadata, "minor")
-    if not (0 <= major < 2**12 and 0 <= minor < 2**20):
-        raise ValueError("Invalid archived device number")
-    return os.makedev(major, minor)
 
 
 def read_holes(fd: int, size: int) -> list[list[int]]:

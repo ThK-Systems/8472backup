@@ -2,6 +2,12 @@
 .venv/
 __pycache__/
 build/
+/src/p8472backup/archive/_metadata.c
+/src/p8472backup/archive/_metadata*.so
+/src/p8472backup/client/_attributes.c
+/src/p8472backup/client/_attributes*.so
+/src/p8472backup/storage/file/_index.c
+/src/p8472backup/storage/file/_index*.so
 /src/p8472backup/client/chunker/_fastcdc.c
 /src/p8472backup/client/chunker/_fastcdc*.so
 *.pyc

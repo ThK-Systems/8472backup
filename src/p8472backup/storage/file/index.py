@@ -11,12 +11,13 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from types import TracebackType
-from typing import Self
+from typing import BinaryIO, Self
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, OBJECT_ID_SIZE, Object, ObjectId
 from p8472backup.common.error import MemoryBusyError, MemoryLimitError
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import MemoryReservation, reserve_workspace
+from p8472backup.storage.file import _index
 from p8472backup.storage.file.packs import Pack
 
 
@@ -30,6 +31,10 @@ _CHECKPOINT_VERSION = 1
 _CHECKSUM_SIZE = sha256().digest_size
 _INDEX_OVERHEAD = 1024
 _BUCKET_SIZE = 4
+# Paging saves less than 2 MiB for checkpoints up to this size.
+_RESIDENT_CHECKPOINT_BYTES = 4 * 1024**2
+_PAGE_RECORDS = 256
+_PAGE_BYTES = _PAGE_RECORDS * _RECORD_SIZE
 
 
 @dataclass(frozen=True)
@@ -57,7 +62,7 @@ class IndexBucketCache:
             self.clear()
         return None
 
-    def remember(self, path: Path, checksum: bytes, buckets: array[int]) -> None:
+    def remember(self, path: Path, checksum: bytes, buckets: array[int] | memoryview[int]) -> None:
         """Retain an immutable copy if the connection has room for it."""
         try:
             self._memory.resize(len(buckets) * _BUCKET_SIZE + 256)
@@ -82,13 +87,18 @@ class LocationIndex:
     def __init__(self) -> None:
         self._memory = MemoryReservation()
         self._memory.resize(_INITIAL_BUCKET_COUNT * _BUCKET_SIZE + _INDEX_OVERHEAD)
-        self._buckets: array[int] = array("I", [0]) * _INITIAL_BUCKET_COUNT
+        self._buckets: array[int] | memoryview[int] = array("I", [0]) * _INITIAL_BUCKET_COUNT
         if self._buckets.itemsize != _BUCKET_SIZE:
             raise RuntimeError("Location index requires 32-bit unsigned array elements")
         self._records = bytearray()
         self._count = 0
         self._dirty = True
         self._checkpoint_checksum: bytes | None = None
+        self._readonly = False
+        self._page_source: BinaryIO | None = None
+        self._page_checksums = bytearray()
+        self._page_number = -1
+        self._page = b""
 
     def __enter__(self) -> Self:
         return self
@@ -98,6 +108,11 @@ class LocationIndex:
 
     def close(self) -> None:
         """Free the index buffers and return their working memory reservation."""
+        if self._page_source is not None:
+            self._page_source.close()
+            self._page_source = None
+        self._page_checksums = bytearray()
+        self._page = b""
         self._buckets = array("I")
         self._records = bytearray()
         self._count = 0
@@ -110,13 +125,15 @@ class LocationIndex:
         return None if self._dirty else self._checkpoint_checksum
 
     def _allocated_bytes(self) -> int:
-        return self._records.__alloc__() + len(self._buckets) * _BUCKET_SIZE + _INDEX_OVERHEAD
+        # A shared read-only table is charged to the mount's bucket cache.
+        table = 0 if isinstance(self._buckets, memoryview) else len(self._buckets) * _BUCKET_SIZE
+        return self._records.__alloc__() + self._page_checksums.__alloc__() + table + _INDEX_OVERHEAD
 
     def __len__(self) -> int:
         """Return the number of indexed objects."""
         return self._count
 
-    def _find_bucket(self, object_id: ObjectId, buckets: array[int]) -> int:
+    def _find_bucket(self, object_id: ObjectId, buckets: array[int] | memoryview[int]) -> int:
         """Find the matching bucket or the first free bucket in its probe sequence."""
         # Count the available buckets.
         capacity = len(buckets)
@@ -138,13 +155,16 @@ class LocationIndex:
         self._memory.resize(self._allocated_bytes() + capacity * _BUCKET_SIZE)
         try:
             buckets: array[int] = array("I", [0]) * capacity
-            for record_index in range(self._count):
-                offset = record_index * _RECORD_SIZE
-                object_id = bytes(self._records[offset : offset + OBJECT_ID_SIZE])
-                bucket = self._find_bucket(object_id, buckets)
-                if buckets[bucket]:
-                    raise ValueError("Duplicate object ID in location index")
-                buckets[bucket] = record_index + 1
+            if self._readonly:
+                _index.build(self, buckets)
+            else:
+                for record_index in range(self._count):
+                    offset = record_index * _RECORD_SIZE
+                    object_id = bytes(self._records[offset : offset + OBJECT_ID_SIZE])
+                    bucket = self._find_bucket(object_id, buckets)
+                    if buckets[bucket]:
+                        raise ValueError("Duplicate object ID in location index")
+                    buckets[bucket] = record_index + 1
             self._buckets = buckets
         finally:
             self._memory.resize(self._allocated_bytes())
@@ -154,35 +174,35 @@ class LocationIndex:
 
         This method is part of the public location index API.
         """
-        # Reject IDs that are not exactly 32 bytes.
-        Object.validate_object_id(object_id)
-        # Find either the bucket for this ID or the first free bucket.
-        position = self._buckets[self._find_bucket(object_id, self._buckets)]
-        # A free bucket means the ID was not found.
-        if position == 0:
-            # Signal that no location exists for the ID.
+        number = self.record_number(object_id)
+        if number is None:
             return None
-        # Convert the one-based position to an offset after the record's ID.
-        offset = (position - 1) * _RECORD_SIZE + OBJECT_ID_SIZE
-        # Decode the three stored 64-bit location fields.
-        pack_id, pack_offset, length = _LOCATION_FIELDS.unpack_from(self._records, offset)
-        # Return the decoded location.
-        return ObjectLocation(pack_id, pack_offset, length)
+        if self._page_source is not None:
+            return ObjectLocation(*self._read_location(number))
+        offset = number * _RECORD_SIZE + OBJECT_ID_SIZE
+        return ObjectLocation(*_LOCATION_FIELDS.unpack_from(self._records, offset))
 
     def record_number(self, object_id: ObjectId) -> int | None:
         """Find an object's zero-based record number in this index."""
         Object.validate_object_id(object_id)
-        position = self._buckets[self._find_bucket(object_id, self._buckets)]
+        if self._readonly:
+            position = _index.find(self, object_id)
+        else:
+            position = self._buckets[self._find_bucket(object_id, self._buckets)]
         return position - 1 if position else None
 
     def record_length(self, number: int) -> int:
         """Return the stored record length at a zero-based index position."""
         if not 0 <= number < self._count:
             raise IndexError("Invalid location index record number")
+        if self._page_source is not None:
+            return self._read_location(number)[2]
         return int(_LOCATION_FIELDS.unpack_from(self._records, number * _RECORD_SIZE + OBJECT_ID_SIZE)[2])
 
     def pack_entry_counts(self) -> dict[int, int]:
         """Count indexed records by pack without materializing the locations."""
+        if self._readonly:
+            raise RuntimeError("Operation requires a writable location index")
         counts: dict[int, int] = {}
         for offset in range(OBJECT_ID_SIZE, len(self._records), _RECORD_SIZE):
             pack_id: int
@@ -197,6 +217,8 @@ class LocationIndex:
 
         This method is part of the public location index API.
         """
+        if self._readonly:
+            raise RuntimeError("Operation requires a writable location index")
         # Reject IDs that are not exactly 32 bytes.
         Object.validate_object_id(object_id)
         # Pack and validate the location before changing the index.
@@ -247,6 +269,8 @@ class LocationIndex:
 
     def relocate(self, object_id: ObjectId, location: ObjectLocation) -> None:
         """Update an existing record after a byte-for-byte copy to another pack."""
+        if self._readonly:
+            raise RuntimeError("Operation requires a writable location index")
         number = self.record_number(object_id)
         if number is None:
             raise ValueError("Cannot relocate an object missing from the location index")
@@ -259,6 +283,8 @@ class LocationIndex:
 
     def discard_packs(self, pack_ids: set[int]) -> None:
         """Remove entries still pointing at superseded packs in place."""
+        if self._readonly:
+            raise RuntimeError("Operation requires a writable location index")
         next_offset = 0
         reserved_rebuild = False
         for offset in range(0, len(self._records), _RECORD_SIZE):
@@ -317,7 +343,7 @@ class LocationIndex:
         return True
 
     @classmethod
-    def load_from(cls, path: Path, lock: RepositoryLock, *, bucket_cache: IndexBucketCache | None = None) -> Self:
+    def load_from(cls, path: Path, lock: RepositoryLock, *, readonly: bool = False, bucket_cache: IndexBucketCache | None = None) -> Self:
         """Read and validate a checkpoint while the caller holds the repository lock.
 
         This method is part of the public location index API.
@@ -339,12 +365,33 @@ class LocationIndex:
             capacity = 1 << (required_buckets - 1).bit_length()
             index = cls()
             try:
-                index._memory.resize(index._allocated_bytes() + record_bytes + 1 + capacity * _BUCKET_SIZE)
-                index._records = bytearray(record_bytes)
-                if source.readinto(index._records) != record_bytes:
-                    raise ValueError("Truncated location index records")
                 digest = sha256(header)
-                digest.update(index._records)
+                index._readonly = readonly
+                if readonly and record_bytes > _RESIDENT_CHECKPOINT_BYTES:
+                    # Keep full IDs for collision checks. Fetch locations from the same
+                    # open file and verify each page against this checkpoint before use.
+                    pages = (count + _PAGE_RECORDS - 1) // _PAGE_RECORDS
+                    index._memory.resize(index._allocated_bytes() + count * OBJECT_ID_SIZE + pages * _CHECKSUM_SIZE + 2)
+                    reserve_workspace("snapshot index pages", 2 * _PAGE_BYTES)
+                    index._page_source = os.fdopen(os.dup(source.fileno()), "rb", buffering=0)
+                    index._records = bytearray(count * OBJECT_ID_SIZE)
+                    index._page_checksums = bytearray(pages * _CHECKSUM_SIZE)
+                    for page in range(pages):
+                        first = page * _PAGE_RECORDS
+                        size = min(_PAGE_RECORDS, count - first) * _RECORD_SIZE
+                        data = source.read(size)
+                        if len(data) != size:
+                            raise ValueError("Truncated location index records")
+                        digest.update(data)
+                        offset = page * _CHECKSUM_SIZE
+                        index._page_checksums[offset : offset + _CHECKSUM_SIZE] = sha256(data).digest()
+                        _index.copy_ids(index._records, first, data)
+                else:
+                    index._memory.resize(index._allocated_bytes() + record_bytes + 1 + capacity * _BUCKET_SIZE)
+                    index._records = bytearray(record_bytes)
+                    if source.readinto(index._records) != record_bytes:
+                        raise ValueError("Truncated location index records")
+                    digest.update(index._records)
                 checksum = digest.digest()
                 if source.read(_CHECKSUM_SIZE) != checksum:
                     raise ValueError("Location index checksum mismatch")
@@ -354,6 +401,9 @@ class LocationIndex:
                     index._rebuild_buckets(capacity)
                     if bucket_cache is not None:
                         bucket_cache.remember(path, checksum, index._buckets)
+                elif readonly:
+                    index._buckets = memoryview(cached_buckets).cast("I")
+                    index._memory.resize(index._allocated_bytes())
                 else:
                     # Keep this index's writable table independent of the cached copy.
                     index._buckets = array("I", [0]) * capacity
@@ -365,6 +415,21 @@ class LocationIndex:
             index._checkpoint_checksum = checksum
             index._dirty = False
             return index
+
+    def _read_location(self, number: int) -> tuple[int, int, int]:
+        """Cache one verified page while the snapshot holds the repository lock."""
+        page, record = divmod(number, _PAGE_RECORDS)
+        if page != self._page_number:
+            if self._page_source is None:
+                raise RuntimeError("No open snapshot index")
+            size = min(_PAGE_RECORDS, self._count - page * _PAGE_RECORDS) * _RECORD_SIZE
+            data = os.pread(self._page_source.fileno(), size, _CHECKPOINT_HEADER.size + page * _PAGE_BYTES)
+            if len(data) != size or not self._page_checksums.startswith(sha256(data).digest(), page * _CHECKSUM_SIZE):
+                raise ValueError("Location index page changed after verification")
+            self._page = data
+            self._page_number = page
+        pack_id, offset, length = _LOCATION_FIELDS.unpack_from(self._page, record * _RECORD_SIZE + OBJECT_ID_SIZE)
+        return pack_id, offset, length
 
     @classmethod
     def rebuild_from_packs(cls, packs: Mapping[int, Path], lock: RepositoryLock) -> Self:

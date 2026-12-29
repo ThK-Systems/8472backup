@@ -20,7 +20,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError, RepositoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
@@ -505,7 +505,7 @@ def _mount_response(facade: ServerFacade, client_id: UUID, request: header.Frame
     sub_action = request.sub_action
     if sub_action == header.MountSubAction.LIST:
         groups = facade.mount_listing(client_id)
-        rows = []
+        rows: list[list[object]] = []
         for set_id, (name, snapshots) in groups.items():
             items = [[str(snapshot_id), committed_at.isoformat()] for snapshot_id, committed_at in snapshots]
             rows.append([str(set_id), name, items])
@@ -549,22 +549,27 @@ def _mount_scan(snapshot: SnapshotReader, request: header.FrameHeader, cursor: i
     """Prepare a bounded run of encrypted metadata before releasing the repository lock."""
     from p8472backup.server.memory import reserve_workspace
 
-    reserve_workspace("mount scan", 3 * header.MAX_MOUNT_FRAME_BYTES)
+    reserve_workspace("mount scan", 3 * header.MAX_MOUNT_FRAME_BYTES + 64 * 1024)
     output = TemporaryFile()
     try:
         frame = bytearray()
         total = 0
         deadline = monotonic() + 0.25
-        # Catalogue order is stable across compaction. Every ID is checked against
-        # the verified membership bitmap again by open_object.
+        # The cursor counts catalogue positions, even if compaction changes the
+        # index order. Only reorder complete batches between deadline checks.
+        pending: Iterator[ObjectId] = iter(())
         with snapshot.catalogue_path.open("rb") as catalogue:
             catalogue.seek(cursor * OBJECT_ID_SIZE)
             for index in range(header.MAX_MOUNT_SCAN_RECORDS):
-                object_id = catalogue.read(OBJECT_ID_SIZE)
-                if not object_id:
+                if index % 256 == 0:
+                    if index and monotonic() >= deadline:
+                        break
+                    count = min(256, header.MAX_MOUNT_SCAN_RECORDS - index)
+                    ids = read_object_ids(catalogue.read(count * OBJECT_ID_SIZE))
+                    pending = iter(snapshot.scan_order(ids, header.MAX_MOUNT_SCAN_BYTES - total, header.MAX_MOUNT_FRAME_BYTES))
+                object_id = next(pending, None)
+                if object_id is None:
                     cursor = 0
-                    break
-                if index and index % 256 == 0 and monotonic() >= deadline:
                     break
                 with snapshot.open_object(object_id) as (obj, source):
                     size = HEADER_SIZE + obj.length
