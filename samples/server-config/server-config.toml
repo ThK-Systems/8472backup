@@ -16,7 +16,7 @@ port = 8472
 minimum_protection = "7d"
 
 [limits]
-memory_budget_mib = 128
+memory_budget_mib = 256
 # A backup uses one repository operation slot and one backup slot.
 max_repository_operations = 10
 max_backup_jobs = 3

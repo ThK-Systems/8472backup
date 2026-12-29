@@ -27,14 +27,14 @@ def config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_server_config_uses_defaults_and_overlays_only_present_settings(config_dir: Path) -> None:
-    assert ServerConfig.load() == ServerConfig()
+    assert ServerConfig.load() == ServerConfig(memory_budget_mib=256)
     user_config = config_dir / ".config" / "8472backup"
     user_config.mkdir(parents=True)
     (user_config / "server.toml").write_text('[protection]\nminimum_protection = "2h"\n', encoding="utf-8")
     assert ServerConfig.load() == ServerConfig(minimum_protection=timedelta(hours=2))
 
-    (config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\n', encoding="utf-8")
-    assert ServerConfig.load() == ServerConfig(storage_root=config_dir / "repositories")
+    (config_dir / "server.toml").write_text('[storage]\nstorage_root = "repositories"\n[limits]\nmemory_budget_mib = 128\n', encoding="utf-8")
+    assert ServerConfig.load() == ServerConfig(storage_root=config_dir / "repositories", memory_budget_mib=128)
 
 
 def test_server_config_loads_the_sample(config_dir: Path) -> None:

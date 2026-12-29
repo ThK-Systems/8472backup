@@ -9,7 +9,7 @@ from threading import Lock
 from p8472backup.common.error import MemoryBusyError, MemoryLimitError
 
 
-DEFAULT_MEMORY_BUDGET = 128 * 1024 * 1024
+DEFAULT_MEMORY_BUDGET = 256 * 1024 * 1024
 memory_budget_override: ContextVar[int | None] = ContextVar("memory_budget_override", default=None)
 _IO_WORKSPACE = 1024 * 1024
 _budget_lock = Lock()

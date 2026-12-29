@@ -82,7 +82,8 @@ See :doc:`/monitoring` for the metrics and an example alert.
 
 ``memory_budget_mib``
    Shared budget in MiB for memory reserved by active server operations. Use a
-   positive integer. The default is ``128``. When an upload object cannot
+   positive integer. The default is ``256``. The server reserves memory as
+   needed. Its total RSS can exceed this budget. When an upload object cannot
    reserve space for an in-memory buffer, the server uses a temporary file.
 
 ``max_repository_operations``
