@@ -1,4 +1,5 @@
 ### [29.12.2026]
+- List the supported CPU architectures for both client and server packages.
 - Release `0.3.8`
 - Restore the installation paragraph spacing and lower the illustration slightly.
 - Add a WebP illustration alongside the installation text from the second paragraph.
