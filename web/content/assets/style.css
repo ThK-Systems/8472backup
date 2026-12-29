@@ -151,6 +151,12 @@ h3 {
   font-size:.9rem;
   font-weight:550
 }
+.header-nav:has(>.commercial-support) {
+  gap:1.25rem
+}
+.header-nav>.commercial-support {
+  white-space:normal
+}
 .header-nav a {
   text-decoration:none;
   color:var(--muted);

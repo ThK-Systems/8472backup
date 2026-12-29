@@ -1,3 +1,10 @@
+### [29.12.2026]
+- Release `0.3.7`
+- Place the Community Support illustration before the closing paragraph.
+- Split Community Support and planned Commercial Support, with separate illustrations and navigation links.
+- Add 100% FOSS forever to the hero feature line.
+- Release `0.3.6`
+
 ### [28.12.2026]
 - Document the default backup-set directory for root in the Quick Start.
 
