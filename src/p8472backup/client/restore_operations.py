@@ -9,7 +9,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing, contextmanager, suppress
 from dataclasses import dataclass, field
 from errno import ENODATA, EOPNOTSUPP
-from itertools import batched, chain, islice
+from itertools import batched, chain, islice, tee
 from json import dumps
 from pathlib import Path, PurePosixPath
 from posixpath import commonpath
@@ -18,9 +18,10 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, BinaryIO, cast
 from uuid import UUID
 
-from p8472backup.archive.datacontent import DataContent
+from p8472backup.archive.compression import padme_size
+from p8472backup.archive.datacontent import DATA_CONTENT_HEADER_SIZE, DataContent
 from p8472backup.archive.metacontent import ENTRY_MODES, MetaContent
-from p8472backup.archive.objects import HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_client_config, read_client_config
@@ -28,7 +29,7 @@ from p8472backup.client.connection import ClientConnection
 from p8472backup.client.file_metadata import ARCHIVED_FLAGS, RESTRICTIVE_FLAGS, archive_integer, archive_permissions, decode_holes, decode_xattrs, device_number, set_flags
 from p8472backup.client.state import locked_client_state
 from p8472backup.common.log import Log
-from p8472backup.protocol.header import MAX_DATA_BATCH_BYTES, MAX_DATA_BATCH_IDS, MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
+from p8472backup.protocol.header import MAX_DATA_BATCH_BYTES, MAX_DATA_BATCH_IDS, MAX_METADATA_BATCH_BYTES, MAX_METADATA_BATCH_IDS, MAX_RECOVERY_BATCH_IDS, MAX_SET_REQUEST_BYTES, UUID_BYTES, Action, RecoverSubAction
 
 
 if TYPE_CHECKING:
@@ -38,7 +39,7 @@ if TYPE_CHECKING:
 
 _READ_AHEAD = 4
 _READ_AHEAD_HEADROOM = 1024**2
-_DATA_BATCH_HEADROOM = _READ_AHEAD_HEADROOM + MAX_DATA_BATCH_BYTES
+_METADATA_LOOKAHEAD = 512
 _SMALL_FILE_BYTES = MAX_DATA_BATCH_BYTES // MAX_DATA_BATCH_IDS
 
 type _LinkKey = tuple[str, str, tuple[ObjectId, ...]]
@@ -102,7 +103,8 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
         set_id = UUID(bytes=selected[:UUID_BYTES])
         encryption_key = await BackupOperations.unlock_key(state, set_id, connection=connection)
         session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
-        headroom = client_rss_headroom(read_client_config(client_config_path))
+        client_config = read_client_config(client_config_path)
+        headroom = client_rss_headroom(client_config)
         read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
         metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1
         buffered_metadata = 0
@@ -154,20 +156,6 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
                         frame = await connection.send_request(action, payload=object_id, sub_action=RecoverSubAction.OBJECT)
                         pending.append((object_id, object_type, frame))
 
-            async def read_small_files(ids: tuple[ObjectId, ...]) -> AsyncGenerator[DataContent]:
-                """Stream complete chunks for a group of small files in archive order."""
-                received = 0
-                if len(ids) > 1:
-                    records = await connection.request(action, MAX_DATA_BATCH_BYTES, payload=b"".join(ids), sub_action=RecoverSubAction.DATA_BATCH, timeout=60)
-                    for content in decode_object_batch(records, ids, session, object_type=TYPE_DATA):
-                        received += 1
-                        yield cast("DataContent", content)
-                        del content
-                    del records
-                async with aclosing(read_ahead((object_id, TYPE_DATA) for object_id in ids[received:])) as objects:
-                    async for content in objects:
-                        yield cast("DataContent", content)
-
             if entries is None:
                 root = cast("SnapshotRootContent", await read(root_id, TYPE_SNAPSHOT))
                 if list_paths:
@@ -193,7 +181,8 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
                             if error.errno not in (ENODATA, EOPNOTSUPP):
                                 metadata.report(target, "inherited ACL", error)
                         staged = Path(directory) / "entry"
-                        created = await _write_entry(entry, staged, target, metadata, read_metadata, read_ahead, read_small_files if headroom >= _DATA_BATCH_HEADROOM else None)
+                        async with aclosing(_read_tree(entry, connection, action, session, client_config)) as children:
+                            created = await _write_entry(entry, staged, target, metadata, children, read_ahead)
                         if index == len(entries):
                             await connection.finish(action)
                         if created:
@@ -241,6 +230,104 @@ def small_file_chunk(entry: MetaContent) -> tuple[ObjectId, int] | None:
     if type(size) is int and 0 < size <= _SMALL_FILE_BYTES and len(entry.chunk_ids) == 1:
         return entry.chunk_ids[0], size
     return None
+
+
+async def _read_data_batches(groups: list[list[ObjectId]], connection: ClientConnection, action: Action, session: ReadSession, window: int) -> AsyncGenerator[DataContent]:
+    """Keep ordered data requests in flight, normally retaining just one reply."""
+    remaining = iter(groups)
+    pending: deque[FrameHeader] = deque()
+    buffered: deque[bytes] = deque()
+    for ids in groups:
+        for group in islice(remaining, window - len(pending) - len(buffered)):
+            pending.append(await connection.send_request(action, payload=b"".join(group), sub_action=RecoverSubAction.DATA_BATCH))
+        records = buffered.popleft() if buffered else await connection.read_response(pending.popleft(), MAX_DATA_BATCH_BYTES, timeout=60)
+        received = 0
+        for content in decode_object_batch(records, tuple(ids), session, object_type=TYPE_DATA):
+            received += 1
+            yield cast("DataContent", content)
+            del content
+        del records
+        if received < len(ids):
+            # Drain the earlier replies before reading the missing suffix on the same stream.
+            while pending:
+                buffered.append(await connection.read_response(pending.popleft(), MAX_DATA_BATCH_BYTES, timeout=60))
+            for object_id in ids[received:]:
+                yield cast("DataContent", await read_snapshot_object(connection, action, object_id, TYPE_DATA, session=session))
+
+
+async def _read_tree(root: MetaContent, connection: ClientConnection, action: Action, session: ReadSession, client_config: dict[str, dict[str, object]]) -> AsyncGenerator[tuple[ObjectId, MetaContent, DataContent | None]]:
+    """Visit descendants in write order, looking ahead across directory boundaries."""
+    stack = [iter(root.children.values())]
+    cached: dict[ObjectId, MetaContent] = {}
+
+    def visible(ids: Iterable[ObjectId]) -> Iterator[ObjectId]:
+        for object_id in ids:
+            yield object_id
+            known = cached.get(object_id)
+            if known is not None and known.children:
+                yield from visible(known.children.values())
+
+    def upcoming() -> Iterator[ObjectId]:
+        # Peek only as far as the next request, even for very wide directories.
+        for depth in reversed(range(len(stack))):
+            stack[depth], siblings = tee(stack[depth])
+            yield from visible(siblings)
+
+    headroom = client_rss_headroom(client_config)
+    while stack:
+        limit = _METADATA_LOOKAHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
+        data_window = max(0, min(_READ_AHEAD, (headroom - _READ_AHEAD_HEADROOM) // MAX_DATA_BATCH_BYTES))
+        entries: list[tuple[ObjectId, MetaContent, bool]] = []
+        groups: list[list[ObjectId]] = []
+        group_bytes = 0
+        metadata_budget = _READ_AHEAD_HEADROOM
+        while stack and len(entries) + len(cached) < limit and metadata_budget >= MAX_METADATA_BATCH_BYTES:
+            object_id = next(stack[-1], None)
+            if object_id is None:
+                stack.pop()
+                continue
+            available = min(MAX_RECOVERY_BATCH_IDS, limit - len(cached) - len(entries))
+            if object_id not in cached and available > 1:
+                missing = (oid for oid in islice(upcoming(), limit) if oid not in cached)
+                ids = tuple(dict.fromkeys(islice(chain((object_id,), missing), available)))
+                if len(ids) > 1:
+                    records = await connection.request(action, MAX_METADATA_BATCH_BYTES, payload=b"".join(ids), sub_action=RecoverSubAction.METADATA_BATCH, timeout=60)
+                    metadata_budget -= len(records)
+                    cached.update(zip(ids, decode_metadata_batch(records, ids, session), strict=False))
+                    del records
+            child = cached.pop(object_id, None)
+            if child is None:
+                # An individual metadata object can exceed the entire batch budget.
+                child = cast("MetaContent", await read_snapshot_object(connection, action, object_id, TYPE_METADATA, session=session))
+                metadata_budget = 0
+            if child.children:
+                stack.append(iter(child.children.values()))
+
+            if not child.chunk_ids:
+                entries.append((object_id, child, False))
+                continue
+            size = archive_integer(child.metadata, "size")
+            if not 0 < size < 2**63:
+                raise ValueError("Invalid archived file size")
+            cost = HEADER_SIZE + padme_size(ENCRYPTED_BODY_OVERHEAD + DATA_CONTENT_HEADER_SIZE + size)
+            if not data_window or len(child.chunk_ids) != 1 or cost > MAX_DATA_BATCH_BYTES or "hardlink" in child.metadata:
+                # Drain the earlier files before a streamed read or a hardlink fallback.
+                entries.append((object_id, child, False))
+                break
+            if not groups or len(groups[-1]) == MAX_RECOVERY_BATCH_IDS or group_bytes + cost > MAX_DATA_BATCH_BYTES:
+                groups.append([])
+                group_bytes = 0
+            groups[-1].append(child.chunk_ids[0])
+            group_bytes += cost
+            entries.append((object_id, child, True))
+
+        async with aclosing(_read_data_batches(groups, connection, action, session, data_window)) as chunks:
+            for object_id, child, grouped in entries:
+                yield object_id, child, await anext(chunks) if grouped else None
+        if limit > 1 and stack:
+            headroom = client_rss_headroom(client_config)
+            if headroom < _READ_AHEAD_HEADROOM:
+                cached.clear()
 
 
 def decode_object_batch(records: bytes, group: tuple[ObjectId, ...], session: ReadSession, *, object_type: int) -> Iterator[ArchiveContent]:
@@ -548,9 +635,8 @@ async def _write_entry(
     path: Path,
     target: PurePosixPath,
     metadata: _RestoredMetadata,
-    read_metadata: Callable[[Iterable[ObjectId]], AsyncGenerator[MetaContent]],
+    children: AsyncIterator[tuple[ObjectId, MetaContent, DataContent | None]],
     read_ahead: Callable[[Iterable[tuple[ObjectId, int]]], AsyncGenerator[ArchiveContent]],
-    read_small_files: Callable[[tuple[ObjectId, ...]], AsyncGenerator[DataContent]] | None,
     *,
     prefetched: DataContent | None = None,
 ) -> bool:
@@ -582,31 +668,13 @@ async def _write_entry(
                     os.close(fd)
             except OSError as error:
                 metadata.report(target, "filesystem flags", error)
-        small_files: list[tuple[Path, MetaContent, ObjectId]] = []
-
-        async def write_small_group() -> None:
-            """Install the queued siblings as their authenticated chunks arrive."""
-            if not small_files or read_small_files is None:
-                return
-            ids = tuple(object_id for _, _, object_id in small_files)
-            async with aclosing(read_small_files(ids)) as chunks:
-                for child_path, child, _ in small_files:
-                    await _write_entry(child, child_path, target / child_path.name, metadata, read_metadata, read_ahead, read_small_files, prefetched=await anext(chunks))
-            small_files.clear()
-
-        async with aclosing(read_metadata(entry.children.values())) as children:
-            for name in entry.children:
-                child = await anext(children)
-                child_path = path / os.fsdecode(name)
-                small = small_file_chunk(child) if read_small_files is not None else None
-                if small is not None:
-                    small_files.append((child_path, child, small[0]))
-                    if len(small_files) == MAX_DATA_BATCH_IDS:
-                        await write_small_group()
-                else:
-                    await write_small_group()
-                    await _write_entry(child, child_path, target / child_path.name, metadata, read_metadata, read_ahead, read_small_files)
-            await write_small_group()
+        for name, expected in entry.children.items():
+            object_id, child, data = await anext(children)
+            if object_id != expected:
+                raise ValueError("Unexpected recovery metadata order")
+            child_path = path / os.fsdecode(name)
+            await _write_entry(child, child_path, target / child_path.name, metadata, children, read_ahead, prefetched=data)
+            del data
     elif entry_type == "symlink":
         path.symlink_to(metadata_path(entry, "target_b64"))
     elif entry_type == "file":

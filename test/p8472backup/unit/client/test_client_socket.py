@@ -35,7 +35,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, snapshot_operations, state as client_state
+from p8472backup.client import backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, restore_operations, snapshot_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import _check_entries, _read_check_report
 from p8472backup.client.connection import ClientConnection
@@ -1607,7 +1607,7 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
             for body, message in (
                 (b"", "Invalid recovery metadata batch length"),
                 (b"x", "Invalid recovery metadata batch length"),
-                (old_metadata[0] * (header.MAX_METADATA_BATCH_IDS + 1), "Invalid recovery metadata batch length"),
+                (old_metadata[0] * (header.MAX_RECOVERY_BATCH_IDS + 1), "Invalid recovery metadata batch length"),
                 (old_metadata[0] + foreign_id, "Snapshot or object is unavailable"),
                 (old_metadata[0] + old.root_id, "Recovery metadata batch contains a non-metadata object"),
             ):
@@ -1929,6 +1929,94 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert (restored / large.relative_to("/")).read_bytes() == b"local contents"
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(("operation", "window"), (("restore", 4), ("recover", 2)))
+def test_recovery_batches_across_directories_with_bounded_read_ahead(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, operation: str, window: int) -> None:
+    for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
+        monkeypatch.setenv(name, version_environment[name])
+    monkeypatch.setattr(client_state, "client_state_directory", lambda: Path(version_environment["TEST_STATE_ROOT"]))
+    with client_state.locked_client_state(None) as (_, state, _):
+        set_id, key_id = state.backup_sets["first"], state.default_key_id
+    key = bytes(KEY_SIZE)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    protected = protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade.init_repository(state.client_id, {set_id: key_id}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+
+    source = tmp_path / "source"
+    expected = {f"{i:02}/{j}": bytes((i, j)) for i in range(65) for j in range(8)}
+    for relative, data in expected.items():
+        file = source / relative
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    os.utime(source / "00", ns=(100, 200))
+    config = tmp_path / "first.toml"
+    config.write_text('[common]\npaths = ["source"]\n[compression]\nalgorithm = "none"\npadding = true\n')
+    snapshot = facade.backup(state.client_id, set_id, BackupOperations.iter_encrypted_objects(config, key, client_id=state.client_id, key_id=key_id), prune="")
+    output = tmp_path / "output"
+    output.mkdir()
+    monkeypatch.chdir(output)
+    headroom = Mock(return_value=(window + 1) * 1024**2)
+    monkeypatch.setattr(restore_operations, "client_rss_headroom", headroom)
+    if operation == "recover":
+        # Return only a prefix, with another batch already queued on the same connection.
+        monkeypatch.setattr(header, "MAX_DATA_BATCH_BYTES", 6000)
+
+    pending: list[FrameHeader] = []
+    sent: list[FrameHeader] = []
+    peak = 0
+    send_request = ClientConnection.send_request
+    read_response = ClientConnection.read_response
+
+    async def track_send(self: ClientConnection, action: Action, *, payload: bytes | tuple[bytes, ...] = b"", sub_action: int = 0) -> FrameHeader:
+        nonlocal peak
+        frame = await send_request(self, action, payload=payload, sub_action=sub_action)
+        if sub_action == RecoverSubAction.DATA_BATCH:
+            pending.append(frame)
+            peak = max(peak, len(pending))
+        else:
+            assert not pending
+        sent.append(frame)
+        return frame
+
+    async def track_response(self: ClientConnection, request: FrameHeader, max_response: int, *, final: bool = False, timeout: float | None = 10) -> bytes:
+        result = await read_response(self, request, max_response, final=final, timeout=timeout)
+        if request.sub_action == RecoverSubAction.DATA_BATCH:
+            assert pending.pop(0) == request
+            if operation == "recover":
+                headroom.return_value = 0  # Switch to individual reads in the next window.
+        return result
+
+    monkeypatch.setattr(ClientConnection, "send_request", track_send)
+    monkeypatch.setattr(ClientConnection, "read_response", track_response)
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            if operation == "restore":
+                assert await restore_operations.restore(server=None, name=None, snapshot_id=snapshot.snapshot_id)
+            else:
+                assert await restore_operations.recover(str(source), server=None, name=None, snapshot_id=snapshot.snapshot_id)
+
+    asyncio.run(check())
+    assert peak == window and not pending
+    batches = [frame for frame in sent if frame.sub_action == RecoverSubAction.DATA_BATCH]
+    assert max(frame.payload_length for frame in batches) == header.MAX_RECOVERY_BATCH_IDS * OBJECT_ID_SIZE
+    following = sent[sent.index(batches[0]) + 1 :]
+    batched_files = sum(frame.payload_length for frame in batches) // OBJECT_ID_SIZE
+    if operation == "restore":
+        assert batched_files == len(expected)
+        assert any(frame.sub_action == RecoverSubAction.METADATA_BATCH for frame in following)
+    else:
+        assert batched_files < len(expected)
+        assert not any(frame.sub_action == RecoverSubAction.METADATA_BATCH for frame in following)
+        assert any(frame.sub_action == RecoverSubAction.OBJECT for frame in following)
+    restored = output / source.relative_to("/")
+    assert (restored / "00").stat().st_mtime_ns == 200
+    assert {file.relative_to(restored).as_posix(): file.read_bytes() for file in restored.glob("*/*")} == expected
 
 
 @pytest.mark.parametrize("operation", ("recover", "restore"))

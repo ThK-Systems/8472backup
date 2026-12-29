@@ -92,11 +92,11 @@ def test_snapshot_metadata_restores_directory_and_inode_attributes(tmp_path: Pat
     assert original.stat().st_ctime_ns == before.st_ctime_ns
     assert original.stat().st_mtime_ns == before.st_mtime_ns
 
-    async def read_metadata(ids: Iterable[ObjectId]) -> AsyncGenerator[MetaContent]:
-        for object_id in ids:
+    async def read_metadata() -> AsyncGenerator[tuple[ObjectId, MetaContent, None]]:
+        for object_id in root.children.values():
             content = objects[object_id]
             assert isinstance(content, MetaContent)
-            yield content
+            yield object_id, content, None
 
     async def read_data(references: Iterable[tuple[ObjectId, int]]) -> AsyncGenerator[ArchiveContent]:
         for object_id, _ in references:
@@ -106,7 +106,7 @@ def test_snapshot_metadata_restores_directory_and_inode_attributes(tmp_path: Pat
 
     destination = tmp_path / "destination"
     status = _RestoredMetadata()
-    assert asyncio.run(_write_entry(root, destination, PurePosixPath("/destination"), status, read_metadata, read_data, None))
+    assert asyncio.run(_write_entry(root, destination, PurePosixPath("/destination"), status, read_metadata(), read_data))
     assert not status.failed
     restored = destination / "file"
     info = restored.stat()
@@ -138,7 +138,7 @@ def test_device_node_creation_uses_archived_device_number(tmp_path: Path, monkey
 
     monkeypatch.setattr(os, "mknod", denied)
     read = Mock(side_effect=AssertionError("A device node has no archive data to read"))
-    assert not asyncio.run(_write_entry(entry, path, target, state, read, read, None))
+    assert not asyncio.run(_write_entry(entry, path, target, state, read, read))
     assert state.failed
     assert not path.exists()
 
@@ -153,11 +153,11 @@ def test_device_node_creation_uses_archived_device_number(tmp_path: Path, monkey
 )
 def test_restore_refuses_unusable_inode_metadata_without_creating_files(tmp_path: Path, fields: dict[str, int | str], message: str) -> None:
     path = tmp_path / "report"
-    entry = MetaContent({"type": "file", "mode": "0600", "mtime_ns": 10, "size": 0} | fields)
+    entry = MetaContent({"type": "file", "mode": "0600", "mtime_ns": 10, "size": 0, **fields})
     read = Mock(side_effect=AssertionError("Invalid metadata cannot be used to read archive data"))
 
     with pytest.raises(ValueError, match=message):
-        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), read, read, None))
+        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), read, read))
     assert not path.exists()
 
 
@@ -176,7 +176,7 @@ def test_restore_keeps_inode_when_flag_application_fails(tmp_path: Path, monkeyp
         for item in entries:
             yield item
 
-    assert asyncio.run(_write_entry(entry, path, PurePosixPath("/restored"), state, empty, empty, None))
+    assert asyncio.run(_write_entry(entry, path, PurePosixPath("/restored"), state, Mock(), empty))
     assert path.is_dir() if kind == "directory" else path.read_bytes() == b""
     assert state.failed
 
@@ -192,6 +192,17 @@ def test_restore_rejects_an_invalid_owner_before_changing_existing_attributes(tm
     assert path.read_bytes() == b"existing contents"
 
 
+def test_restore_rejects_out_of_order_metadata(tmp_path: Path) -> None:
+    root = MetaContent({"type": "directory"}, children={b"file": b"x" * 32})
+
+    async def children() -> AsyncGenerator[tuple[ObjectId, MetaContent, None]]:
+        yield b"y" * 32, MetaContent({"type": "file", "size": 0}), None
+
+    with pytest.raises(ValueError, match="Unexpected recovery metadata order"):
+        asyncio.run(_write_entry(root, tmp_path / "dest", PurePosixPath("/dest"), _RestoredMetadata(), children(), Mock()))
+    assert not (tmp_path / "dest/file").exists()
+
+
 @pytest.mark.parametrize(("size", "message"), ((2, "exceed the archived file size"), (4, "do not match the archived file size")))
 def test_restore_rejects_chunks_of_the_wrong_size(tmp_path: Path, size: int, message: str) -> None:
     path = tmp_path / "staged"
@@ -202,7 +213,7 @@ def test_restore_rejects_chunks_of_the_wrong_size(tmp_path: Path, size: int, mes
         yield DataContent(COMPRESSION_NONE, 3, b"abc")
 
     with pytest.raises(ValueError, match=message):
-        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), Mock(), read_ahead, None))
+        asyncio.run(_write_entry(entry, path, PurePosixPath("/report"), _RestoredMetadata(), Mock(), read_ahead))
 
 
 def test_restore_refuses_to_publish_over_a_new_destination(tmp_path: Path) -> None:
@@ -440,7 +451,7 @@ def test_restore_copies_the_entry_if_the_hardlink_target_was_replaced(tmp_path: 
             assert (object_id, kind) == (chunk_id, TYPE_DATA)
             yield DataContent(COMPRESSION_NONE, len(contents), contents)
 
-    assert asyncio.run(_write_entry(entry, destination, PurePosixPath("/destination"), metadata, Mock(), read, None))
+    assert asyncio.run(_write_entry(entry, destination, PurePosixPath("/destination"), metadata, Mock(), read))
     assert metadata.failed
     assert destination.read_bytes() == contents
     assert installed.read_bytes() == b"unrelated file"

@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Batch metadata and file data across directories in `restore` and `recover`, with up to four outstanding data requests when client memory permits. Update the server and client together.
 - Use one SSH connection per `restore`, `recover`, `list-paths` or `mount` operation, including key retrieval. Update the server and client together.
 - Keep the current pack open across consecutive reads in `restore`, `recover`, `check` and individual `mount` requests.
 - Add `check.last_snapshots` to `client.toml` to limit client-side verification to the newest snapshots per backup set. Update the client and server together to use the limit.

@@ -621,7 +621,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         raise ValueError("Invalid check object ID batch length")
                 elif current.sub_action in batch_sub_actions:
                     data_batch = current.sub_action == header.RecoverSubAction.DATA_BATCH
-                    max_ids = header.MAX_DATA_BATCH_IDS if data_batch else header.MAX_METADATA_BATCH_IDS
+                    max_ids = header.MAX_METADATA_BATCH_IDS if checking else header.MAX_RECOVERY_BATCH_IDS
                     if not 0 < current.payload_length <= max_ids * OBJECT_ID_SIZE or current.payload_length % OBJECT_ID_SIZE:
                         kind = "data" if data_batch else "metadata"
                         raise ValueError(f"Invalid {operation.lower()} {kind} batch length")
@@ -651,6 +651,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                         records = _read_object_records(snapshot, payload, data_batch=current.sub_action == header.RecoverSubAction.DATA_BATCH, operation=operation)
                         response = replace(current, payload_length=len(records))
                         asyncio.run_coroutine_threadsafe(send(response.to_bytes(), records), loop).result()
+                        del records
                         continue
                     with snapshot.open_object(payload) as (obj, body):
                         # The read block and the transport buffer fit in the reserved I/O workspace.
