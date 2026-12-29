@@ -198,6 +198,47 @@ def test_snapshot_read_keeps_the_selected_index_and_lock_for_the_context(backup_
         lock.require_held()
 
 
+def test_snapshot_reader_reuses_one_pack_until_switch_or_close(backup_repository: tuple[ServerFacade, Repository]) -> None:
+    facade, _ = backup_repository
+    facade.backup(_CLIENT_ID, _SET_ID, iter(((_DATA, BytesIO(b"d")), _record(TYPE_SNAPSHOT, b"first"))), prune="")
+    new_data = _record(TYPE_DATA, b"new")
+    snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_DATA, BytesIO(b"d")), new_data, (_ROOT, BytesIO(_ROOT_BODY)))), prune="")
+
+    with facade.restore(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+        with reader.open_object(reader.root_id) as (_, first):
+            assert first.read(1) == _ROOT_BODY[:1]
+        with reader.open_object(new_data[0].object_id) as (obj, same):
+            assert same is first
+            assert same.read(obj.length) == b"new"
+        with reader.open_object(_DATA.object_id) as (obj, other):
+            assert first.closed
+            assert other.read(obj.length) == b"d"
+        assert not other.closed
+    assert other.closed
+
+
+def test_snapshot_reader_keeps_nested_reads_independent(backup_repository: tuple[ServerFacade, Repository]) -> None:
+    facade, _ = backup_repository
+    snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_DATA, BytesIO(b"d")), (_ROOT, BytesIO(_ROOT_BODY)))), prune="")
+
+    with facade.recover(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+        with reader.open_object(reader.root_id) as (obj, source):
+            assert source.read(1) == _ROOT_BODY[:1]
+            assert _read_object_body(reader, _DATA.object_id, TYPE_DATA) == b"d"
+            assert source.read(obj.length - 1) == _ROOT_BODY[1:]
+        assert source.closed
+
+
+def test_snapshot_reader_reopens_a_stream_closed_by_the_caller(backup_repository: tuple[ServerFacade, Repository]) -> None:
+    facade, _ = backup_repository
+    snapshot = facade.backup(_CLIENT_ID, _SET_ID, iter(((_ROOT, BytesIO(_ROOT_BODY)),)), prune="")
+
+    with facade.restore(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+        with reader.open_object(reader.root_id) as (_, source):
+            source.close()
+        assert _read_object_body(reader, reader.root_id, TYPE_SNAPSHOT) == _ROOT_BODY
+
+
 def test_restore_rejects_a_snapshot_from_another_set_in_the_same_key_domain(backup_repository: tuple[ServerFacade, Repository]) -> None:
     facade, _ = backup_repository
     facade.add_backup_set(_CLIENT_ID, _OTHER_SET_ID, _KEY_ID)
@@ -380,8 +421,11 @@ def test_restore_rejects_a_wrong_index_location_before_writing(backup_repository
 
     output = BytesIO()
     with facade.restore(_CLIENT_ID, _SET_ID, snapshot.snapshot_id) as reader:
+        with reader.open_object(reader.root_id) as (root, source):
+            assert source.read(root.length) == _ROOT_BODY
         with pytest.raises(ValueError, match=message):
             reader.read_object(_DATA.object_id, output)
+        assert source.closed
         assert output.getvalue() == b""
         assert _read_object_body(reader, reader.root_id, TYPE_SNAPSHOT) == _ROOT_BODY
 

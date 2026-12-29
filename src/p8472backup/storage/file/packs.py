@@ -137,10 +137,11 @@ class Pack:
     def load_from(cls, path: Path) -> Pack:
         """Load the header of a stored pack and validate the file size."""
         with path.open("rb") as source:
-            return cls._load_header(source)
+            return cls.load_header(source)
 
     @classmethod
-    def _load_header(cls, source: BinaryIO) -> Pack:
+    def load_header(cls, source: BinaryIO) -> Pack:
+        """Validate the header and file size of a newly opened pack."""
         pack = cls.from_header(source.read(HEADER_SIZE))
         if os.fstat(source.fileno()).st_size != HEADER_SIZE + pack.body_length + CHECKSUM_SIZE:
             raise ValueError("Pack file length does not match its header")
@@ -150,7 +151,7 @@ class Pack:
     def verify_checksum(cls, path: Path) -> None:
         """Read the pack records sequentially and verify the checksum trailer."""
         with path.open("rb") as source:
-            pack = cls._load_header(source)
+            pack = cls.load_header(source)
             checksum = sha256()
             remaining = pack.body_length
             buffer = memoryview(bytearray(min(remaining, _CHECKSUM_BUFFER_SIZE)))
@@ -175,7 +176,7 @@ class Pack:
     def iter_objects(cls, path: Path) -> Generator[tuple[int, Object, BinaryIO]]:
         """Yield validated headers and a stream positioned at each record's body."""
         with path.open("rb") as source:
-            pack = cls._load_header(source)
+            pack = cls.load_header(source)
             end = HEADER_SIZE + pack.body_length
             offset = HEADER_SIZE
             for _ in range(pack.object_count):
@@ -193,28 +194,29 @@ class Pack:
     def read_object_header(cls, path: Path, offset: int, length: int) -> Object:
         """Read and validate the object header at a known location."""
         with path.open("rb") as source:
-            return cls._read_object_header(source, offset, length)
+            pack = cls.load_header(source)
+            return pack.read_record_header(source, offset, length)
 
-    @classmethod
-    def _read_object_header(cls, source: BinaryIO, offset: int, length: int) -> Object:
-        pack = cls._load_header(source)
-        if offset < HEADER_SIZE or length < OBJECT_HEADER_SIZE or offset + length > HEADER_SIZE + pack.body_length:
+    def read_record_header(self, source: BinaryIO, offset: int, length: int, *, expected_object_id: ObjectId | None = None) -> Object:
+        """Validate an indexed record in this pack and position the stream at its body."""
+        if offset < HEADER_SIZE or length < OBJECT_HEADER_SIZE or offset + length > HEADER_SIZE + self.body_length:
             raise ValueError("Object location lies outside the pack body")
 
         source.seek(offset)
         obj = Object.from_header(source.read(OBJECT_HEADER_SIZE))
         if OBJECT_HEADER_SIZE + obj.length != length:
             raise ValueError("Object record length does not match its location")
+        if expected_object_id is not None and obj.object_id != expected_object_id:
+            raise ValueError("Pack object ID does not match the requested object ID")
         return obj
 
     @classmethod
     @contextmanager
-    def open_object(cls, path: Path, offset: int, length: int, *, expected_object_id: ObjectId | None = None) -> Iterator[tuple[Object, BinaryIO]]:
+    def open_object(cls, path: Path, offset: int, length: int, *, expected_object_id: ObjectId | None = None) -> Generator[tuple[Object, BinaryIO]]:
         """Validate a record and open its pack at the start of the object body."""
         with path.open("rb") as source:
-            obj = cls._read_object_header(source, offset, length)
-            if expected_object_id is not None and obj.object_id != expected_object_id:
-                raise ValueError("Pack object ID does not match the requested object ID")
+            pack = cls.load_header(source)
+            obj = pack.read_record_header(source, offset, length, expected_object_id=expected_object_id)
             yield obj, source
 
     @classmethod

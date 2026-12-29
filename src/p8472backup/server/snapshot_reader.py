@@ -1,8 +1,8 @@
 """Read objects from a published snapshot."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
 
@@ -21,6 +21,7 @@ class SnapshotReader:
     _catalogue_bits: bytearray
     _pack_directory: Path
     _lock: RepositoryLock
+    _idle_pack: tuple[int, Pack, BinaryIO] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def root_id(self) -> ObjectId:
@@ -42,17 +43,41 @@ class SnapshotReader:
             return obj
 
     @contextmanager
-    def open_object(self, object_id: ObjectId) -> Iterator[tuple[Object, BinaryIO]]:
+    def open_object(self, object_id: ObjectId) -> Generator[tuple[Object, BinaryIO]]:
         """Open a validated catalogue member at its pack position under the lock."""
         location = self._require_index().get(object_id) if self.contains_object(object_id) else None
         if location is None:
             raise FileNotFoundError(f"Object is not in the snapshot catalogue: {object_id.hex()}")
-        path = self._lock.require_held_for(self._pack_directory / f"{location.pack_id}.pack")
-        with Pack.open_object(path, location.offset, location.length, expected_object_id=object_id) as opened:
-            yield opened
+        self._lock.require_held()
+        # A nested read needs its own cursor until the caller returns this stream.
+        cached, self._idle_pack = self._idle_pack, None
+        if cached is not None and cached[0] == location.pack_id and not cached[2].closed:
+            _, pack, source = cached
+        else:
+            if cached is not None:
+                cached[2].close()
+            path = self._lock.require_held_for(self._pack_directory / f"{location.pack_id}.pack")
+            source = path.open("rb")
+            pack = None
+        try:
+            if pack is None:
+                pack = Pack.load_header(source)
+            obj = pack.read_record_header(source, location.offset, location.length, expected_object_id=object_id)
+            yield obj, source
+        except BaseException:
+            source.close()
+            raise
+
+        if self._index is not None and self._idle_pack is None:
+            self._idle_pack = location.pack_id, pack, source
+        else:
+            source.close()
 
     def close(self) -> None:
-        """Release this reader's index and reference to the catalogue bitmap."""
+        """Close the last pack and release the index and catalogue bitmap."""
+        if self._idle_pack is not None:
+            self._idle_pack[2].close()
+            self._idle_pack = None
         if self._index is not None:
             self._index.close()
             self._index = None
