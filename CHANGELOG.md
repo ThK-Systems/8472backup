@@ -1,5 +1,7 @@
 ### [Unreleased]
 
+### [1.0.0-beta.8]
+
 - Publish the website image to GitHub Container Registry with the release version and `latest` tags.
 - Raise the default shared server memory budget from 128 to 256 MiB. Existing explicit `limits.memory_budget_mib` settings remain in effect.
 - Use Cython for metadata decoding, FUSE attributes, snapshot index lookups and catalogue scans. Read pack locations from verified pages when the index exceeds the memory budget.
