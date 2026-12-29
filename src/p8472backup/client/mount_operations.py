@@ -38,6 +38,7 @@ from p8472backup.client.encryption import ReadSession
 from p8472backup.client.file_metadata import archive_integer, archive_permissions, decode_xattrs, device_number
 from p8472backup.client.restore_operations import archive_path, decode_metadata_batch, decode_object_batch, decode_snapshot_object, metadata_path, small_file_chunk
 from p8472backup.client.state import ClientState, locked_client_state
+from p8472backup.common.error import ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import (
     MAX_DATA_BATCH_BYTES,
@@ -242,10 +243,9 @@ def _symlink_target(metadata: MetaContent) -> bytes:
 class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
     """Resolve snapshot paths and serve reads with one ordered SSH stream."""
 
-    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, command: list[str], cache_limit: int, on_ready: Callable[[], None] | None = None, *, absolute_path: bool = False) -> None:
+    def __init__(self, tree: _Entry, connection: ClientConnection, state: ClientState, cache_limit: int, on_ready: Callable[[], None] | None = None, *, absolute_path: bool = False) -> None:
         self._connection = connection
         self._state = state
-        self._command = command
         self._session: ReadSession | None = None
         self._session_domain: UUID | None = None
         self._verified_root: _Snapshot | None = None
@@ -294,8 +294,11 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         domain = self._state.key_id_for_set(scope[0])
         if self._session is None or domain != self._session_domain:
             try:
-                key = await BackupOperations.unlock_key(self._state, scope[0], command=self._command)
-            except SystemExit as error:
+                key = await BackupOperations.unlock_key(self._state, scope[0], connection=self._connection)
+            except ServerBusyError:
+                raise
+            except (OSError, asyncio.IncompleteReadError, SystemExit) as error:
+                self._disconnected = True
                 raise OSError("Mount could not retrieve the key domain") from error
             self._session = ReadSession(key, client_id=self._state.client_id, key_id=domain)
             self._session_domain = domain
@@ -822,7 +825,7 @@ async def mount_snapshots(mountpoint: Path, *, server: str | None, name: str | N
     async with ClientConnection.open(command) as connection:
         data = await connection.request(Action.MOUNT, MAX_LIST_BYTES, sub_action=MountSubAction.LIST)
         tree = _mount_tree(data, name=name, snapshot_id=snapshot_id)
-        operations = _MountOperations(tree, connection, state, command, cache_limit, on_ready, absolute_path=absolute_path)
+        operations = _MountOperations(tree, connection, state, cache_limit, on_ready, absolute_path=absolute_path)
         await operations.load_roots(operations.root)
         pyfuse3.asyncio.enable()
         loop = asyncio.get_running_loop()

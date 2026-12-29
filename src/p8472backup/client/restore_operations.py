@@ -97,19 +97,19 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
     client_config_path = find_client_config()
     with locked_client_state(server) as (_, state, _):
         command = ClientConnection.ssh_command_for_state(state, client_config_path=client_config_path)
-    selected = await select_snapshot(command, action, name=name, snapshot_id=snapshot_id)
-    set_id = UUID(bytes=selected[:UUID_BYTES])
-    encryption_key = await BackupOperations.unlock_key(state, set_id, command=command)
-    session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
-    headroom = client_rss_headroom(read_client_config(client_config_path))
-    read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
-    metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1
-    buffered_metadata = 0
+    async with ClientConnection.open(command) as connection:
+        selected = await select_snapshot(connection, action, name=name, snapshot_id=snapshot_id)
+        set_id = UUID(bytes=selected[:UUID_BYTES])
+        encryption_key = await BackupOperations.unlock_key(state, set_id, connection=connection)
+        session = ReadSession(encryption_key, client_id=state.client_id, key_id=state.key_id_for_set(set_id))
+        headroom = client_rss_headroom(read_client_config(client_config_path))
+        read_window = _READ_AHEAD if headroom >= _READ_AHEAD_HEADROOM else 1
+        metadata_window = MAX_METADATA_BATCH_IDS if read_window > 1 else 1
+        buffered_metadata = 0
 
-    entries: list[tuple[PurePosixPath, MetaContent]] | None = None
-    expected_root_id: ObjectId | None = None
-    while True:
-        async with ClientConnection.open(command) as connection:
+        entries: list[tuple[PurePosixPath, MetaContent]] | None = None
+        expected_root_id: ObjectId | None = None
+        while True:
             root_id = await connection.request(action, OBJECT_ID_SIZE, payload=selected, sub_action=RecoverSubAction.START, timeout=60)
             if len(root_id) != OBJECT_ID_SIZE or (expected_root_id is not None and root_id != expected_root_id):
                 raise ValueError("Invalid recovery root ID")
@@ -204,13 +204,13 @@ async def _read_snapshot(action: Action, *, server: str | None, name: str | None
                 _apply_restrictive_flags(metadata)
                 return not metadata.failed
 
-            # Release the server's repository lock while waiting for confirmation.
-            await connection.finish(action)
-        _confirm_overwrite(existing, all_roots=True)
-        overwrite = True
+            # Wait for the server to release the repository before prompting.
+            await connection.request(action, 0, sub_action=RecoverSubAction.PAUSE)
+            _confirm_overwrite(existing, all_roots=True)
+            overwrite = True
 
 
-async def select_snapshot(command: list[str], action: Action, *, name: str | None, snapshot_id: UUID | None) -> bytes:
+async def select_snapshot(connection: ClientConnection | list[str], action: Action, *, name: str | None, snapshot_id: UUID | None) -> bytes:
     """Resolve a published snapshot to its set and snapshot UUIDs."""
     selection: dict[str, str] = {}
     if name is not None:
@@ -220,7 +220,10 @@ async def select_snapshot(command: list[str], action: Action, *, name: str | Non
     request = dumps(selection).encode("utf-8")
     if len(request) > MAX_SET_REQUEST_BYTES:
         raise ValueError("Recovery selection exceeds the maximum size")
-    selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=command)
+    if isinstance(connection, list):
+        selected = await ClientConnection.exchange(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT, command=connection)
+    else:
+        selected = await connection.request(action, 2 * UUID_BYTES, payload=request, sub_action=RecoverSubAction.SELECT)
     if len(selected) != 2 * UUID_BYTES or (snapshot_id is not None and selected[UUID_BYTES:] != snapshot_id.bytes):
         raise ValueError("Invalid recovery selection response")
     return selected

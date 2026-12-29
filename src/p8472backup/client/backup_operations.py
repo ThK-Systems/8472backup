@@ -172,16 +172,19 @@ class BackupOperations:
     """Run client operations for backup snapshots."""
 
     @staticmethod
-    async def unlock_key(state: ClientState, backup_set_id: UUID, *, command: list[str] | None = None) -> bytes:
+    async def unlock_key(state: ClientState, backup_set_id: UUID, *, command: list[str] | None = None, connection: ClientConnection | None = None) -> bytes:
         """Fetch and unlock a set's key-domain key in client memory."""
         from cryptography.exceptions import InvalidTag
 
         from p8472backup.client.encryption import unprotect_key
 
         key_id = state.key_id_for_set(backup_set_id)
-        if command is None:
-            command = ClientConnection.ssh_command_for_state(state)
-        response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
+        if connection is None:
+            if command is None:
+                command = ClientConnection.ssh_command_for_state(state)
+            response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
+        else:
+            response = await connection.request(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes)
         try:
             protected_key = ProtectedKey.from_record(loads(response))
         except ValueError:

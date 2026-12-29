@@ -601,6 +601,9 @@ import sys
 assert "StrictHostKeyChecking=yes" in sys.argv
 assert "HostName=192.0.2.42" in sys.argv
 assert sys.argv[-3:] == ["--", "backup.example.net", "8472backup-connector"]
+if log := os.environ.get("TEST_SSH_LOG"):
+    with open(log, "a", encoding="ascii") as output:
+        print(os.getpid(), file=output)
 os.environ["SSH_CONNECTION"] = "192.0.2.5 12345 192.0.2.42 22"
 os.execv({str(tmp_path / "8472backup-connector")!r}, ["8472backup-connector", {str(state.client_id)!r}])
 """,
@@ -1616,6 +1619,48 @@ def test_recover_selects_snapshots_and_restores_archive_paths(tmp_path: Path, ve
     asyncio.run(check())
 
 
+def test_restore_binds_key_and_restart_to_selection_and_releases_lock_while_paused(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id, key_id = uuid4(), uuid4(), uuid4()
+    protected = protect_key(bytes(KEY_SIZE), "test", client_id=client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    repository = facade.init_repository(client_id, {set_id: key_id}, protected_keys={key_id: protected})
+    root = Object(TYPE_SNAPSHOT, b"r" * OBJECT_ID_SIZE, 1)
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now(),) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    snapshot = facade.backup(client_id, set_id, iter(((root, BytesIO(b"r")),)), prune="")
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            async with ClientConnection.open(command) as connection:
+                await select_snapshot(connection, Action.RESTORE, name=None, snapshot_id=None)
+                with pytest.raises(ValueError, match="does not match the selected backup set"):
+                    await connection.request(Action.GET_PROTECTED_KEY, header.MAX_PROTECTED_KEY_BYTES, payload=uuid4().bytes)
+
+            async with ClientConnection.open(command) as connection:
+                await select_snapshot(connection, Action.RESTORE, name=None, snapshot_id=None)
+                with RepositoryLock(repository.path), pytest.raises(ServerBusyError):
+                    await connection.request(Action.GET_PROTECTED_KEY, header.MAX_PROTECTED_KEY_BYTES, payload=set_id.bytes)
+                await connection.finish(Action.GET_PROTECTED_KEY)
+
+            async with ClientConnection.open(command) as connection:
+                scope = await select_snapshot(connection, Action.RESTORE, name=None, snapshot_id=snapshot.snapshot_id)
+                await connection.request(Action.GET_PROTECTED_KEY, header.MAX_PROTECTED_KEY_BYTES, payload=set_id.bytes)
+                assert await connection.request(Action.RESTORE, OBJECT_ID_SIZE, sub_action=RecoverSubAction.START, payload=scope) == root.object_id
+                with pytest.raises(BlockingIOError), RepositoryLock(repository.path):
+                    pytest.fail("The active reader must hold the repository lock")
+                await connection.request(Action.RESTORE, 0, sub_action=RecoverSubAction.PAUSE)
+                with RepositoryLock(repository.path) as lock:
+                    lock.require_held()
+                with pytest.raises(ValueError, match="does not match the selected snapshot"):
+                    await connection.request(Action.RESTORE, OBJECT_ID_SIZE, sub_action=RecoverSubAction.START, payload=set_id.bytes + uuid4().bytes)
+
+    asyncio.run(check())
+
+
 def test_restore_by_uuid_ignores_damaged_metadata_of_another_snapshot(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
     (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
     state = client_state._read_state(state_path)
@@ -1795,8 +1840,12 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
                     assert obj.object_type != TYPE_DATA
                     yield obj, body
 
+            ssh_log = tmp_path / "ssh.log"
+            tracked = version_environment | {"TEST_SSH_LOG": str(ssh_log)}
             with patch.object(SnapshotReader, "open_object", metadata_only):
-                status, stdout, stderr = await _run_client(version_environment, "list-paths", str(snapshot.snapshot_id), "--server", "192.0.2.42", cwd=recovered)
+                status, stdout, stderr = await _run_client(tracked, "list-paths", str(snapshot.snapshot_id), "--server", "192.0.2.42", cwd=recovered)
+            assert len(ssh_log.read_bytes().splitlines()) == 1
+            ssh_log.unlink()
             assert status == 0 and not stderr
             assert sorted(stdout.decode().splitlines()) == sorted((str(docs), str(nested), str(large), repr(str(escaped)), str(peer), str(report), str(notes)))
             assert not any(recovered.iterdir())
@@ -1816,7 +1865,9 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
                 patch.object(unix_socket, "TemporaryFile", side_effect=AssertionError("Snapshot reads should stream from packs")),
                 patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as recover_batches,
             ):
-                assert await _run_client(version_environment, "recover", str(docs), cwd=recovered) == (0, b"", b"")
+                assert await _run_client(tracked, "recover", str(docs), cwd=recovered) == (0, b"", b"")
+            assert len(ssh_log.read_bytes().splitlines()) == 1
+            ssh_log.unlink()
             assert [len(call.args[1]) for call in recover_batches.call_args_list if call.kwargs["data_batch"]] == [64]
             assert (recovered / report_path).read_bytes() == b"archived report"
             assert (recovered / peer.relative_to("/")).read_bytes() == b"second report"
@@ -1846,8 +1897,12 @@ def test_recover_and_restore_use_both_archived_roots(tmp_path: Path, version_env
             assert status == 1 and stdout.count(b"[y/N]") == 1 and b"Recovery cancelled" in stderr
             assert (restored / report_path).read_bytes() == b"local report"
             assert (restored / notes_path).read_bytes() == b"local notes"
-            with patch.object(header, "MAX_DATA_BATCH_BYTES", 0), patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as restore_batches:
-                status, stdout, stderr = await _run_client(version_environment, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=restored, input_data=b"Y\n")
+            with (
+                patch.object(header, "MAX_DATA_BATCH_BYTES", 0),
+                patch.object(unix_socket, "_read_object_records", wraps=unix_socket._read_object_records) as restore_batches,
+            ):
+                status, stdout, stderr = await _run_client(tracked, "restore", "--snapshot", str(snapshot.snapshot_id), cwd=restored, input_data=b"Y\n")
+            assert len(ssh_log.read_bytes().splitlines()) == 1
             assert status == 0 and stdout.count(b"[y/N]") == 1 and not stderr
             assert [len(call.args[1]) for call in restore_batches.call_args_list if call.kwargs["data_batch"]] == [64]
             assert (restored / report_path).read_bytes() == b"archived report"
@@ -2327,7 +2382,9 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
                 mount._mount_tree(listing, name="missing", snapshot_id=None)
             with pytest.raises(ValueError, match="Snapshot is not published in the selected backup sets"):
                 mount._mount_tree(listing, name="empty", snapshot_id=old.snapshot_id)
-            await mount.mount_snapshots(mountpoint, server=None, name="first", snapshot_id=None, absolute_path=absolute_path)
+            with patch.object(ClientConnection, "open", wraps=ClientConnection.open) as connections:
+                await mount.mount_snapshots(mountpoint, server=None, name="first", snapshot_id=None, absolute_path=absolute_path)
+            connections.assert_called_once()
             fuse.close.assert_called_once_with(unmount=True)
 
     try:
@@ -3510,11 +3567,19 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
             async with ClientConnection.open(command) as connection:
                 listing = await connection.request(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST)
                 tree = mount._mount_tree(listing, name=None, snapshot_id=None)
-                operations = mount._MountOperations(tree, connection, state, command, 0)
+                operations = mount._MountOperations(tree, connection, state, 0)
+                first = state.backup_sets["first"]
+                with patch.object(facade, "get_protected_key", side_effect=ServerBusyError), pytest.raises(ServerBusyError):
+                    await operations._root((first, published[first]))
                 for name in ("first", "independent", "first"):
                     set_id = state.backup_sets[name]
                     root, _ = await operations._root((set_id, published[set_id]))
                     assert len(root.metadata_ids) == 1
+                independent = state.backup_sets["independent"]
+                with patch.object(BackupOperations, "unlock_key", side_effect=asyncio.IncompleteReadError(b"", 1)), pytest.raises(OSError, match="could not retrieve the key"):
+                    await operations._root((independent, published[independent]))
+                with pytest.raises(OSError, match="connection is closed"):
+                    await operations._root((first, published[first]))
 
         assert await _run_client(environment | {"PATH": ""}, "list-state", "--server", "127.0.0.1") == (
             0,

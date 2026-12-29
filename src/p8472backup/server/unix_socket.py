@@ -368,30 +368,8 @@ async def _handle_connection(
                     await _serve_mount(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
-                if request.sub_action != header.NO_SUB_ACTION or request.payload_length != header.UUID_BYTES:
-                    raise ValueError("Invalid protected key request header")
-                response_sub_action = header.ERROR_SUB_ACTION
-                if authenticated_id is None:
-                    Log.warning("Protected key request denied request_id=%d", request.request_id)
-                    payload = b"Retrieving a protected key is not authorized on this connection"
-                elif facade is None:
-                    Log.warning("Protected key retrieval requires storage.storage_root")
-                    payload = b"storage.storage_root is not configured on the server"
-                else:
-                    async with asyncio.timeout(10):
-                        set_id = UUID(bytes=await reader.readexactly(header.UUID_BYTES))
-                    try:
-                        protected_key = await asyncio.to_thread(facade.get_protected_key, authenticated_id, set_id)
-                    except RepositoryBusyError, ServerBusyError:
-                        response_sub_action = header.WAIT_SUB_ACTION
-                        payload = b""
-                    except (FileNotFoundError, ValueError, InconsistentStateError) as error:
-                        payload = str(error).encode("utf-8")
-                    except OSError, MemoryLimitError:
-                        payload = b"Protected key retrieval failed"
-                    else:
-                        response_sub_action = header.NO_SUB_ACTION
-                        payload = json.dumps(protected_key.to_record()).encode("ascii")
+                await _serve_protected_key(reader, writer, request, facade, authenticated_id)
+                return
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
         await _reply(writer, request, response_sub_action, payload)
@@ -411,6 +389,38 @@ async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_
     """Send the response with the request's correlation ID."""
     writer.write(replace(request, sub_action=sub_action, payload_length=len(payload)).to_bytes() + payload)
     await writer.drain()
+
+
+async def _serve_protected_key(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None, *, expected_set: bytes | None = None) -> bool:
+    """Reply to a standalone or in-session key request for the authenticated client."""
+    if (request.protocol_version, request.action, request.sub_action, request.payload_length) != (header.PROTOCOL_VERSION, header.Action.GET_PROTECTED_KEY, header.NO_SUB_ACTION, header.UUID_BYTES):
+        raise ValueError("Invalid protected key request header")
+    response_sub_action = header.ERROR_SUB_ACTION
+    if client_id is None:
+        Log.warning("Protected key request denied request_id=%d", request.request_id)
+        payload = b"Retrieving a protected key is not authorized on this connection"
+    elif facade is None:
+        Log.warning("Protected key retrieval requires storage.storage_root")
+        payload = b"storage.storage_root is not configured on the server"
+    else:
+        async with asyncio.timeout(10):
+            data = await reader.readexactly(header.UUID_BYTES)
+        if expected_set is not None and data != expected_set:
+            raise ValueError("Protected key request does not match the selected backup set")
+        try:
+            protected_key = await asyncio.to_thread(facade.get_protected_key, client_id, UUID(bytes=data))
+        except RepositoryBusyError, ServerBusyError:
+            response_sub_action = header.WAIT_SUB_ACTION
+            payload = b""
+        except (FileNotFoundError, ValueError, InconsistentStateError) as error:
+            payload = str(error).encode("utf-8")
+        except OSError, MemoryLimitError:
+            payload = b"Protected key retrieval failed"
+        else:
+            response_sub_action = header.NO_SUB_ACTION
+            payload = json.dumps(protected_key.to_record()).encode("ascii")
+    await _reply(writer, request, response_sub_action, payload)
+    return response_sub_action == header.NO_SUB_ACTION
 
 
 async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
@@ -474,12 +484,10 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                         await writer.drain()
                         if await loop.sendfile(writer.transport, source, offset, count) != count:
                             raise OSError("Truncated mount object")
-        try:
+        request = await header.FrameHeader.read_from(reader)
+        while request.action == header.Action.GET_PROTECTED_KEY:
+            await _serve_protected_key(reader, writer, request, facade, client_id)
             request = await header.FrameHeader.read_from(reader)
-        except asyncio.IncompleteReadError as error:
-            if error.partial:
-                raise
-            return
 
 
 def _mount_response(facade: ServerFacade, client_id: UUID, sub_action: int, payload: bytes, cache: MountCatalogueCache | None) -> tuple[bytes, tuple[BinaryIO, int, int] | None]:
@@ -564,7 +572,7 @@ def _select_recovery_snapshot(facade: ServerFacade, client_id: UUID, payload: by
 
 
 async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
-    """Serve a recovery selection or a locked catalogue-reading session."""
+    """Serve snapshot selection, protected key retrieval and locked reads."""
     from p8472backup.server.trusted_time import TrustedTimeError
 
     checking = request.action == header.Action.CHECK
@@ -572,6 +580,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
     batch_sub_actions = (header.CheckSubAction.METADATA_BATCH,) if checking else (header.RecoverSubAction.METADATA_BATCH, header.RecoverSubAction.DATA_BATCH)
     current = request
     streaming = False
+    selection: bytes | None = None
     try:
         if client_id is None or facade is None:
             raise ValueError(f"{operation} is not authorized on this connection")
@@ -579,12 +588,12 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
             data = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
             selection = await asyncio.to_thread(_select_recovery_snapshot, facade, client_id, data)
             await _reply(writer, request, request.sub_action, selection)
-            return
-        if request.sub_action != header.RecoverSubAction.START or request.payload_length != 2 * header.UUID_BYTES:
-            raise ValueError(f"Invalid {operation.lower()} start request")
-        selection = await asyncio.wait_for(reader.readexactly(request.payload_length), 10)
-        set_id = UUID(bytes=selection[: header.UUID_BYTES])
-        snapshot_id = UUID(bytes=selection[header.UUID_BYTES :])
+            if reader.at_eof():
+                return
+            current = await header.FrameHeader.read_from(reader)
+            if not await _serve_protected_key(reader, writer, current, facade, client_id, expected_set=selection[: header.UUID_BYTES]):
+                return
+            current = await header.FrameHeader.read_from(reader)
         loop = asyncio.get_running_loop()
 
         async def send(data: bytes, first_block: bytes = b"") -> None:
@@ -605,6 +614,8 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                     return None
                 if (current.protocol_version, current.action) != (header.PROTOCOL_VERSION, request.action):
                     raise ValueError(f"Invalid {operation.lower()} object request")
+                if (current.action, current.sub_action, current.payload_length) == (header.Action.RESTORE, header.RecoverSubAction.PAUSE, 0):
+                    return None
                 if checking and current.sub_action == header.CheckSubAction.CONTAINS:
                     if not 0 < current.payload_length <= MAX_ANNOUNCEMENT_BYTES or current.payload_length % OBJECT_ID_SIZE:
                         raise ValueError("Invalid check object ID batch length")
@@ -618,7 +629,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                     raise ValueError(f"Invalid {operation.lower()} object request")
                 return await reader.readexactly(current.payload_length)
 
-        def serve() -> None:
+        def serve(set_id: UUID, snapshot_id: UUID) -> None:
             nonlocal streaming
             match request.action:
                 case header.Action.RESTORE:
@@ -628,7 +639,7 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                 case _:
                     open_snapshot = facade.recover
             with open_snapshot(client_id, set_id, snapshot_id) as snapshot:
-                response = replace(request, payload_length=OBJECT_ID_SIZE)
+                response = replace(current, payload_length=OBJECT_ID_SIZE)
                 asyncio.run_coroutine_threadsafe(send(response.to_bytes() + snapshot.root_id), loop).result()
                 while (payload := asyncio.run_coroutine_threadsafe(read_request(), loop).result()) is not None:
                     if checking and current.sub_action == header.CheckSubAction.CONTAINS:
@@ -660,7 +671,24 @@ async def _serve_snapshot(reader: asyncio.StreamReader, writer: asyncio.StreamWr
                             remaining -= count
                         streaming = False
 
-        await asyncio.to_thread(serve)
+        while True:
+            if (current.protocol_version, current.action, current.sub_action, current.payload_length) != (header.PROTOCOL_VERSION, request.action, header.RecoverSubAction.START, 2 * header.UUID_BYTES):
+                raise ValueError(f"Invalid {operation.lower()} start request")
+            scope = await asyncio.wait_for(reader.readexactly(current.payload_length), 10)
+            if selection is not None and scope != selection:
+                raise ValueError("Start request does not match the selected snapshot")
+            selection = scope
+            await asyncio.to_thread(serve, UUID(bytes=scope[: header.UUID_BYTES]), UUID(bytes=scope[header.UUID_BYTES :]))
+            if (current.action, current.sub_action) != (header.Action.RESTORE, header.RecoverSubAction.PAUSE):
+                return
+            # Acknowledge the pause only after closing the reader and releasing the lock.
+            await _reply(writer, current, current.sub_action, b"")
+            try:
+                current = await header.FrameHeader.read_from(reader)
+            except asyncio.IncompleteReadError as error:
+                if error.partial:
+                    raise
+                return  # The user declined the overwrite.
     except ConnectionError, asyncio.IncompleteReadError:
         Log.warning("%s connection interrupted request_id=%d", operation, current.request_id)
     except (OSError, ValueError, InconsistentStateError, MemoryLimitError, TrustedTimeError) as error:

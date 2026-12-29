@@ -91,6 +91,7 @@ class RecoverSubAction(IntEnum):
     OBJECT = 2
     METADATA_BATCH = 4
     DATA_BATCH = 5
+    PAUSE = 7
 
 
 class CheckSubAction(IntEnum):
