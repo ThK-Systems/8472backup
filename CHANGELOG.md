@@ -1,5 +1,6 @@
 ### [Unreleased]
 
+- Publish the website image to GitHub Container Registry with the release version and `latest` tags.
 - Raise the default shared server memory budget from 128 to 256 MiB. Existing explicit `limits.memory_budget_mib` settings remain in effect.
 - Use Cython for metadata decoding, FUSE attributes, snapshot index lookups and catalogue checks. Group mount reads by index order and fetch pack locations from verified pages for large indexes.
 - Install the server package for the host architecture, just like the client. Releases include Debian `amd64` and `arm64` packages and Fedora `x86_64` and `aarch64` RPMs. Update custom systemd units that set `PYTHONPATH` to the old server directory. The new paths are `/usr/lib/8472backup-server` on Debian and `/usr/lib64/8472backup-server` on Fedora.
