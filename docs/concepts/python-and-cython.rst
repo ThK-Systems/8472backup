@@ -43,13 +43,15 @@ writer's canonical representation. Other documents, including nested
 extended attributes, go through the general JSON decoder and the writer's
 serializer. The client always verifies the object ID.
 
-The client also uses Cython to validate archived stat fields and populate
-FUSE directory entries. The FUSE binding is only needed for mounting.
+The client also uses Cython to validate archived stat fields, populate
+FUSE directory entries and locate encrypted records in the temporary mount
+cache. The FUSE binding is only needed for mounting.
 
 On the server, Cython builds and searches the compact snapshot index and
-checks catalogue entries against complete object IDs. Python manages the
-repository lock, file reads, and checksums. See :doc:`performance` for the
-memory and I/O trade-off.
+checks catalogue entries against complete object IDs. When the index fits
+in memory, Cython also validates pack locations and record headers and reads
+metadata for each scan section. Python manages the repository lock, request
+limits and checksums. See :doc:`performance` for the memory and I/O trade-off.
 
 Building and installing
 -----------------------

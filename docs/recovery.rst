@@ -69,9 +69,11 @@ the snapshot directory.
 
 Opening a file by path loads its metadata on demand. When you browse a larger
 tree, the client can fetch metadata in batches and keep encrypted records in
-a private temporary file. The file can grow with the size of the snapshot's
-metadata. The client removes it when you switch snapshots or unmount.
-If temporary storage is unavailable, the client continues reading on demand.
+private temporary files. Space usage can grow with the size of the snapshot's
+metadata. The client removes these files when you switch snapshots or unmount.
+If temporary storage is unavailable, it continues reading on demand. When
+copying a directory, the client can read ahead across small files in adjacent
+directories. See :doc:`concepts/performance` for the memory limits.
 
 The client uses ``common.max_rss`` in ``client.toml`` to adjust the in-memory
 cache and read-ahead. This is a soft target. Opening large directories and

@@ -145,7 +145,7 @@ export PYTHONDONTWRITEBYTECODE=1
 expected=$(%{python3} -c 'from packaging.version import Version; print(Version("%{version}".replace("~", "-")))')
 test "$(%{buildroot}%{clientdir}/8472backup --version)" = "$expected"
 test "$(%{buildroot}%{serverdir}/8472backupd --version)" = "$expected"
-PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes; from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
+PYTHONPATH=%{buildroot}%{clientdir} %{python3} -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes, _offsets; from blake3 import blake3; assert len(blake3(key=bytes(32)).digest()) == 32'
 PYTHONPATH=%{buildroot}%{serverdir} %{python3} -sP -c 'from p8472backup.storage.file import _index'
 
 %pre server

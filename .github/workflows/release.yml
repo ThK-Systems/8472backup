@@ -183,7 +183,7 @@ jobs:
           apt-get install -y --no-install-recommends systemd
           apt-get install -y --no-install-recommends ./debs/8472backup-client_*_"$ARCHITECTURE".deb
           test "$(8472backup --version)" = "$PYTHON_VERSION"
-          PYTHONPATH=/usr/lib/8472backup-client python3 -sP -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes'
+          PYTHONPATH=/usr/lib/8472backup-client python3 -sP -c 'from p8472backup.archive import _metadata; from p8472backup.client import _attributes, _offsets'
           test "$(stat -c '%U:%G %a' /etc/8472backup)" = 'root:root 755'
           test -r /usr/share/bash-completion/completions/8472backup
           test -r /usr/share/zsh/vendor-completions/_8472backup

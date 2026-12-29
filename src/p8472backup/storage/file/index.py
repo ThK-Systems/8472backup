@@ -33,6 +33,7 @@ _INDEX_OVERHEAD = 1024
 _BUCKET_SIZE = 4
 # Paging saves less than 2 MiB for checkpoints up to this size.
 _RESIDENT_CHECKPOINT_BYTES = 4 * 1024**2
+_MOUNT_CHECKPOINT_BYTES = 128 * 1024**2
 _PAGE_RECORDS = 256
 _PAGE_BYTES = _PAGE_RECORDS * _RECORD_SIZE
 
@@ -367,7 +368,18 @@ class LocationIndex:
             try:
                 digest = sha256(header)
                 index._readonly = readonly
-                if readonly and record_bytes > _RESIDENT_CHECKPOINT_BYTES:
+                resident = index._allocated_bytes() + record_bytes + 1 + capacity * _BUCKET_SIZE
+                paged = readonly and record_bytes > _RESIDENT_CHECKPOINT_BYTES
+                if paged and bucket_cache is not None and record_bytes <= _MOUNT_CHECKPOINT_BYTES:
+                    # Leave room for the catalogue bitmaps, the bucket cache and a scan.
+                    # A reservation failure must still allow the smaller paged reader.
+                    try:
+                        index._memory.resize(resident + capacity * _BUCKET_SIZE + (count + 7) // 4 + 4 * 1024**2)
+                    except MemoryBusyError, MemoryLimitError:
+                        pass
+                    else:
+                        paged = False
+                if paged:
                     # Keep full IDs for collision checks. Fetch locations from the same
                     # open file and verify each page against this checkpoint before use.
                     pages = (count + _PAGE_RECORDS - 1) // _PAGE_RECORDS
@@ -387,7 +399,7 @@ class LocationIndex:
                         index._page_checksums[offset : offset + _CHECKSUM_SIZE] = sha256(data).digest()
                         _index.copy_ids(index._records, first, data)
                 else:
-                    index._memory.resize(index._allocated_bytes() + record_bytes + 1 + capacity * _BUCKET_SIZE)
+                    index._memory.resize(resident)
                     index._records = bytearray(record_bytes)
                     if source.readinto(index._records) != record_bytes:
                         raise ValueError("Truncated location index records")

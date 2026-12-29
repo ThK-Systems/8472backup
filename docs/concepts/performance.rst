@@ -37,24 +37,33 @@ decodes the objects and writes the recovered files. Total bytes, file count,
 and destination filesystem speed all matter for the duration of a full restore.
 
 The server verifies the complete index checkpoint when opening a snapshot.
-It keeps checkpoints up to 4 MiB in memory. For larger checkpoints it keeps
-the 32-byte object IDs and reads the 24-byte location fields on demand. It
-checks each page against the digest computed during verification and caches
-one page of up to 256 records. The lookup table, page digests, and catalogue
-bitmap also consume memory.
+It normally keeps up to 4 MiB of index records in memory. For a mount it can
+keep up to 128 MiB if the shared server budget also has room for the lookup
+table, catalogue bitmaps and scan buffers. Otherwise it keeps the 32-byte
+object IDs and reads the 24-byte location fields on demand. It checks each
+page against the digest computed during verification and caches one page
+of up to 256 records.
 
-During a directory scan the server groups up to 256 object IDs in index
-order to reduce pack switches. If the batch might exceed the reply limit,
-the server reads it in catalogue order so the next request can resume at
-the correct position. The client keeps up to 16 MiB of decoded metadata by
-estimated size while using the encrypted scan cache. This leaves room for
-reading file data after a directory walk.
+During a directory walk the server scans the catalogue in sections of up to
+32,768 positions or 16 MiB of encrypted metadata. It checks the elapsed scan
+time every 256 positions and stops after about 250 ms. Opening and verifying
+the snapshot takes additional time. The server closes the scan's pack files
+and releases the repository lock before sending each section.
+
+The client can index encrypted records in a temporary file using a 16 MiB
+offset table. It uses a temporary SQLite database when the table does not
+fit in memory or cannot hold more entries. It authenticates records against
+their parent references before use. The decoded metadata cache has a
+separate limit of 16 MiB by estimated size during a scan.
 
 When browsing a mount, time to the first directory listing or first recovered
 file is often the more relevant measure. The mount fetches snapshot metadata
-as needed, batches directory reads, and caches recently accessed file chunks
-within a fixed byte budget. Network round trips and whether the required
-packs are already cached affect interactive latency. See :doc:`/recovery`.
+as needed. When copying small files it can group requests across adjacent
+directories and defer catalogue scans. Each batch requests up to 128 IDs
+with a reply limit of 64 KiB for metadata or 1 MiB for file data. The
+client caches recently accessed file chunks within a fixed byte budget.
+Network round trips and whether the required packs are already cached
+affect interactive latency. See :doc:`/recovery`.
 
 Resource limits and measurement
 -------------------------------

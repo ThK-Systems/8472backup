@@ -20,7 +20,7 @@ from time import monotonic
 from typing import TYPE_CHECKING, BinaryIO
 from uuid import UUID, uuid4
 
-from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
+from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object
 from p8472backup.common.error import BackupCleanupRequiredError, InconsistentStateError, MemoryBusyError, MemoryLimitError, RepositoryBusyError, ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol import header
@@ -448,7 +448,7 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
                 valid_length = length == pair_size + header.MOUNT_CURSOR_BYTES
             case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH | header.MountSubAction.CHUNK_BATCH:
                 ids_size = length - pair_size
-                max_ids = header.MAX_DATA_BATCH_IDS if request.sub_action == header.MountSubAction.DATA_BATCH else header.MAX_METADATA_BATCH_IDS
+                max_ids = header.MAX_MOUNT_BATCH_IDS
                 if request.sub_action == header.MountSubAction.CHUNK_BATCH:
                     max_ids = header.MAX_MOUNT_CHUNKS
                 valid_length = 0 < ids_size <= max_ids * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
@@ -548,6 +548,7 @@ def _mount_response(facade: ServerFacade, client_id: UUID, request: header.Frame
 def _mount_scan(snapshot: SnapshotReader, request: header.FrameHeader, cursor: int) -> tuple[BinaryIO, int, int]:
     """Prepare a bounded run of encrypted metadata before releasing the repository lock."""
     from p8472backup.server.memory import reserve_workspace
+    from p8472backup.storage.file._index import scan_metadata
 
     reserve_workspace("mount scan", 3 * header.MAX_MOUNT_FRAME_BYTES + 64 * 1024)
     output = TemporaryFile()
@@ -555,39 +556,61 @@ def _mount_scan(snapshot: SnapshotReader, request: header.FrameHeader, cursor: i
         frame = bytearray()
         total = 0
         deadline = monotonic() + 0.25
-        # The cursor counts catalogue positions, even if compaction changes the
-        # index order. Only reorder complete batches between deadline checks.
-        pending: Iterator[ObjectId] = iter(())
-        with snapshot.catalogue_path.open("rb") as catalogue:
-            catalogue.seek(cursor * OBJECT_ID_SIZE)
-            for index in range(header.MAX_MOUNT_SCAN_RECORDS):
-                if index % 256 == 0:
+
+        def flush() -> None:
+            output.write(replace(request, payload_length=len(frame)).to_bytes())
+            output.write(frame)
+            frame.clear()
+
+        packs: dict[int, tuple[BinaryIO, int, int]] = {}
+        try:
+            with snapshot.catalogue_path.open("rb") as catalogue:
+                catalogue.seek(cursor * OBJECT_ID_SIZE)
+                for index in range(0, header.MAX_MOUNT_SCAN_RECORDS, 256):
                     if index and monotonic() >= deadline:
                         break
                     count = min(256, header.MAX_MOUNT_SCAN_RECORDS - index)
-                    ids = read_object_ids(catalogue.read(count * OBJECT_ID_SIZE))
-                    pending = iter(snapshot.scan_order(ids, header.MAX_MOUNT_SCAN_BYTES - total, header.MAX_MOUNT_FRAME_BYTES))
-                object_id = next(pending, None)
-                if object_id is None:
-                    cursor = 0
-                    break
-                with snapshot.open_object(object_id) as (obj, source):
-                    size = HEADER_SIZE + obj.length
-                    # Oversized metadata is still available via an individual read.
-                    if obj.object_type == TYPE_METADATA and size <= header.MAX_MOUNT_FRAME_BYTES:
-                        if total + size > header.MAX_MOUNT_SCAN_BYTES:
-                            break
-                        if len(frame) + size > header.MAX_MOUNT_FRAME_BYTES:
-                            output.write(replace(request, payload_length=len(frame)).to_bytes())
-                            output.write(frame)
-                            frame.clear()
-                        frame.extend(obj.to_header())
-                        obj.read_body(source, on_block=frame.extend)
+                    block = catalogue.read(count * OBJECT_ID_SIZE)
+                    if not block:
+                        cursor = 0
+                        break
+                    remaining = header.MAX_MOUNT_SCAN_BYTES - total
+                    result = scan_metadata(snapshot, block, packs, frame, flush, remaining, header.MAX_MOUNT_FRAME_BYTES)
+                    if result is not None:
+                        processed, size = result
+                        cursor += processed
                         total += size
-                cursor += 1
+                        if processed * OBJECT_ID_SIZE < len(block):
+                            break
+                        if processed < count:
+                            cursor = 0
+                            break
+                        continue
+                    # Paged indexes can reorder only complete batches. Keep the
+                    # cursor in catalogue order if the response might fill up.
+                    for object_id in snapshot.scan_order(read_object_ids(block), remaining, header.MAX_MOUNT_FRAME_BYTES):
+                        with snapshot.open_object(object_id) as (obj, source):
+                            size = HEADER_SIZE + obj.length
+                            if obj.object_type == TYPE_METADATA and size <= header.MAX_MOUNT_FRAME_BYTES:
+                                if total + size > header.MAX_MOUNT_SCAN_BYTES:
+                                    break
+                                if len(frame) + size > header.MAX_MOUNT_FRAME_BYTES:
+                                    flush()
+                                frame.extend(obj.to_header())
+                                obj.read_body(source, on_block=frame.extend)
+                                total += size
+                        cursor += 1
+                    else:
+                        if len(block) < count * OBJECT_ID_SIZE:
+                            cursor = 0
+                            break
+                        continue
+                    break
+        finally:
+            for source, _, _ in packs.values():
+                source.close()
         if frame:
-            output.write(replace(request, payload_length=len(frame)).to_bytes())
-            output.write(frame)
+            flush()
         output.write(replace(request, payload_length=header.MOUNT_CURSOR_BYTES).to_bytes())
         output.write(cursor.to_bytes(header.MOUNT_CURSOR_BYTES))
         length = output.tell()

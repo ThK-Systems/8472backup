@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import time
 import tomllib
+from array import array
 from base64 import b64decode, b64encode
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -36,7 +37,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, OBJECT_ID_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId, ObjectIdHash
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
-from p8472backup.client import backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, restore_operations, snapshot_operations, state as client_state
+from p8472backup.client import _offsets, backup_operations as backup_client, chunker, connection, encryption, file_cache, main as client_main, repository_operations, restore_operations, snapshot_operations, state as client_state
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.check_operations import _check_entries, _read_check_report
 from p8472backup.client.connection import ClientConnection
@@ -63,6 +64,7 @@ from p8472backup.server.snapshot_writer import SnapshotWriter
 from p8472backup.server.trusted_time import TrustedTime, TrustedTimeError
 from p8472backup.server.unix_socket import open_unix_socket
 from p8472backup.storage.file.index import IndexBucketCache, LocationIndex
+from p8472backup.storage.file.packs import Pack
 
 
 @pytest.fixture
@@ -2161,6 +2163,8 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
 
             scope = set_id.bytes + first.snapshot_id.bytes
             record = first_object.to_header() + body
+            limit = header.MAX_MOUNT_BATCH_IDS
+            assert await connector.request(Action.MOUNT, len(record) * limit, payload=scope + first_object.object_id * limit, sub_action=header.MountSubAction.DATA_BATCH) == record * limit
             batch = scope + first_object.object_id * 2
             assert await connector.request(Action.MOUNT, 4096, payload=batch, sub_action=header.MountSubAction.DATA_BATCH) == record * 2
             with patch.object(header, "MAX_DATA_BATCH_BYTES", len(record)):
@@ -2171,7 +2175,7 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
                 for action in (header.MountSubAction.DATA_BATCH, header.MountSubAction.CHUNK_BATCH):
                     with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                         await connector.request(Action.MOUNT, 4096, payload=scope + first_object.object_id + other_id, sub_action=action)
-            with patch.object(SnapshotReader, "open_object", side_effect=OSError("Pack unavailable")), pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
+            with patch.object(Pack, "load_header", side_effect=OSError("Pack unavailable")), pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                 await connector.request(Action.MOUNT, 4096, payload=scope + bytes(header.MOUNT_CURSOR_BYTES), sub_action=header.MountSubAction.METADATA_SCAN)
 
             for path in (catalogue, checkpoint):
@@ -2465,7 +2469,7 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
             with pytest.raises(ValueError, match="Invalid mount request header"):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope, sub_action=header.MountSubAction.OBJECT, command=command)
             with pytest.raises(ValueError, match="Invalid mount request header"):
-                await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + old.root_id * (header.MAX_DATA_BATCH_IDS + 1), sub_action=header.MountSubAction.DATA_BATCH, command=command)
+                await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + old.root_id * (header.MAX_MOUNT_BATCH_IDS + 1), sub_action=header.MountSubAction.DATA_BATCH, command=command)
             with pytest.raises(ValueError, match=header.MOUNT_READ_FAILED):
                 await ClientConnection.exchange(Action.MOUNT, 0, payload=scope + latest.root_id, sub_action=header.MountSubAction.OBJECT, command=command)
             assert set(mount._mount_tree(listing, name=None, snapshot_id=None).children) == {b"first", b"empty"}
@@ -2487,7 +2491,29 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         sys.modules.pop(mount.__name__, None)
 
 
-def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mount_offsets_compare_complete_ids_and_bound_collision_probes() -> None:
+    ids = [b"\xff" * 4 + i.to_bytes(28) for i in range(49)]
+    slots = array("Q", [0]) * 128
+    body = bytes(ENCRYPTED_BODY_OVERHEAD)
+    records = [Object(TYPE_METADATA, oid, len(body)).to_header() + body for oid in ids]
+    with TemporaryFile(buffering=0) as cache:
+        cache.write(b"prefix")
+        for i, record in enumerate(records):
+            assert _offsets.index_frame(slots, record, cache.tell()) == (i < 48)
+            cache.write(record)
+        assert not _offsets.index_frame(slots, records[0], 1 << 40)
+        assert _offsets.lookup(slots, cache.fileno(), ids[47]) == records[47]
+        assert _offsets.lookup(slots, cache.fileno(), ids[48]) is None
+        cache.truncate(0)
+        with pytest.raises(OSError, match="Truncated"):
+            _offsets.lookup(slots, cache.fileno(), ids[0])
+    for frame in (body, records[0][:-1], Object(TYPE_DATA, ids[0], len(body)).to_header() + body):
+        with pytest.raises(ValueError, match="metadata record"):
+            _offsets.index_frame(slots, frame, 0)
+
+
+@pytest.mark.parametrize("compact", [True, False], ids=["compact", "sqlite"])
+def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, compact: bool) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
         monkeypatch.setenv(name, version_environment[name])
     monkeypatch.setattr(client_state, "client_state_directory", lambda: Path(version_environment["TEST_STATE_ROOT"]))
@@ -2533,6 +2559,10 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
     mount = import_module("p8472backup.client.mount_operations")
     headroom = Mock(return_value=64 * 1024**2)
     monkeypatch.setattr(mount, "client_rss_headroom", headroom)
+    if not compact:
+        monkeypatch.setattr(mount, "_OFFSET_BYTES", 64 * 1024**2)
+        monkeypatch.setattr("p8472backup.storage.file.index._RESIDENT_CHECKPOINT_BYTES", 0)
+        monkeypatch.setattr("p8472backup.storage.file.index._MOUNT_CHECKPOINT_BYTES", 0)
     monkeypatch.setattr(mount, "_LISTED_FILES", 32)
     monkeypatch.setattr(header, "MAX_MOUNT_FRAME_BYTES", 4096)
     monkeypatch.setattr(header, "MAX_MOUNT_SCAN_RECORDS", 160)
@@ -2590,6 +2620,8 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
                 with patch.object(header, "MAX_MOUNT_SCAN_RECORDS", 512), patch.object(unix_socket, "monotonic", side_effect=[0, 1]):
                     cursor = await operations._request(scan, scope, 4096, start)
                 assert int.from_bytes(cursor) == 256
+                assert await operations._request(scan, scope, 4096, (1024).to_bytes(header.MOUNT_CURSOR_BYTES)) == start
+                assert not operations._sibling_ids(operations._inode(first))
                 assert last[b"alias"] == last[b"f30"]
                 assert await operations.readlink(last[b"link"], None) == b"f01"
                 nested = await list_directory(operations, last[b"nested"])
@@ -2627,17 +2659,59 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
                 directory = await operations._directory_metadata(operations._inode(folder).entry, operations._inode(folder).scope)
                 assert not operations._hot
                 oid = directory.children[b"f01"]
-                cache = operations._spill
-                (record,) = cache.execute("SELECT record FROM metadata WHERE id=?", (oid,)).fetchone()
+                if compact:
+                    assert operations._spill is None
+                    cache = operations._offset_file
+                    record = mount._offsets.lookup(operations._slots, cache.fileno(), oid)
+                else:
+                    assert operations._offset_file is None
+                    cache = operations._spill
+                    (record,) = cache.execute("SELECT record FROM metadata WHERE id=?", (oid,)).fetchone()
                 assert b"secret attribute" not in record
                 with patch.object(operations, "_request", side_effect=AssertionError("The record should be cached")):
                     assert (await operations.getattr(inode, None)).st_size == 2
-                    cache.execute("UPDATE metadata SET record=? WHERE id=?", (record[:-1] + bytes((record[-1] ^ 1,)), oid))
+                    damaged = record[:-1] + bytes((record[-1] ^ 1,))
+                    if compact:
+                        cache.seek(0)
+                        cache.seek(cache.read().index(record))
+                        cache.write(damaged)
+                    else:
+                        cache.execute("UPDATE metadata SET record=? WHERE id=?", (damaged, oid))
                     with pytest.raises(RuntimeError, match=str(errno.EIO)):
                         await operations.getattr(inode, None)
             finally:
                 operations.close_cache()
-            assert operations._spill is None
+            assert operations._spill is operations._offset_file is None
+            assert not operations._slots
+
+            # Copy in either traversal direction. Even with seven entries per
+            # kernel reply, authenticated batches can span sibling directories.
+            headroom.return_value = 64 * 1024**2
+            operations = mount._MountOperations(mount._Entry(snapshot=scope), connection, state, 16 * 1024**2)
+            try:
+                root = (await operations.lookup(1, b"source", None)).st_ino
+                folders = await list_directory(operations, root)
+                assert not operations._sibling_ids(operations.root)
+                first_dir = operations._inode(folders[b"d0"])
+                with patch.object(mount, "client_rss_headroom", return_value=0):
+                    assert not operations._sibling_ids(first_dir)
+                with patch.object(operations._inode(folders[b"d1"]), "scope", (set_id, uuid4())):
+                    assert not operations._sibling_ids(first_dir)
+                with patch.object(operations, "_request", wraps=operations._request) as reads:
+                    for name in sorted(folders, reverse=not compact):
+                        if name == b"d7":
+                            continue
+                        for filename, number in (await list_directory(operations, folders[name])).items():
+                            handle = await operations.open(number, os.O_RDONLY, None)
+                            assert await operations.read(handle.fh, 0, 2) == bytes((int(name[1:]), int(filename[1:])))
+                            await operations.release(handle.fh)
+                assert operations._listed > mount._SCAN_THRESHOLD
+                assert not any(call.args[0] == scan for call in reads.call_args_list)
+                for action in (header.MountSubAction.METADATA_BATCH, header.MountSubAction.DATA_BATCH):
+                    sizes = [len(call.args) - 3 for call in reads.call_args_list if call.args[0] == action]
+                    assert 32 < max(sizes) <= header.MAX_MOUNT_BATCH_IDS
+            finally:
+                operations.close_cache()
             await connection.finish(Action.MOUNT)
 
     try:
@@ -2659,6 +2733,9 @@ def test_mount_disables_scan_on_cache_errors_and_drains_pending_frames(monkeypat
     oid = bytes(OBJECT_ID_SIZE)
     obj = Object(TYPE_METADATA, oid, ENCRYPTED_BODY_OVERHEAD)
     frame = obj.to_header() + bytes(obj.length)
+
+    def check_spill(expected: bytes) -> None:
+        assert operations._spill.execute("SELECT record FROM metadata").fetchall() == [(expected,)]
 
     async def check() -> None:
         await operations._scan(scope)
@@ -2685,6 +2762,32 @@ def test_mount_disables_scan_on_cache_errors_and_drains_pending_frames(monkeypat
         connection.read_response.side_effect = ValueError(header.MOUNT_READ_FAILED)
         await operations._scan(scope)
         assert operations._cursor is None and not operations._disconnected
+        headroom.return_value = 64 * 1024**2
+        operations._cursor = 0
+        connection.read_response.side_effect = [frame, bytes(header.MOUNT_CURSOR_BYTES)]
+        with patch.object(mount, "TemporaryFile") as temporary:
+            temporary.return_value.write.return_value = len(frame) - 1
+            await operations._scan(scope)
+            temporary.return_value.close.assert_called_once()
+        assert operations._cursor is None and not operations._disconnected
+        operations._cursor = 0
+        connection.read_response.side_effect = [frame, bytes(header.MOUNT_CURSOR_BYTES)]
+        with patch.object(mount, "TemporaryFile", side_effect=OSError("Temporary file unavailable")):
+            await operations._scan(scope)
+        check_spill(frame)
+        operations.close_cache()
+        # A tiny offset table forces an overflow without losing earlier records.
+        monkeypatch.setattr(mount, "_OFFSET_BYTES", 16)
+        operations._cursor = 0
+        other = Object(TYPE_METADATA, b"x" * 32, obj.length).to_header() + bytes(obj.length)
+        third = Object(TYPE_METADATA, b"y" * 32, obj.length).to_header() + bytes(obj.length)
+        connection.read_response.side_effect = [frame, other, third, bytes(header.MOUNT_CURSOR_BYTES)]
+        await operations._scan(scope)
+        check_spill(third)
+        assert mount._offsets.lookup(operations._slots, operations._offset_file.fileno(), oid) == frame
+        operations._offset_file.truncate(0)
+        assert operations._cached_metadata(oid, Mock()) is None
+        assert operations._offset_file is operations._spill is None
         operations._cursor = 5
         connection.read_response.side_effect = [(5).to_bytes(header.MOUNT_CURSOR_BYTES), b""]
         with pytest.raises(ValueError, match="Invalid mount scan cursor"):

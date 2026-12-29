@@ -22,7 +22,8 @@ from json import loads
 from pathlib import Path, PurePosixPath
 from posixpath import commonpath
 from selectors import EVENT_READ, DefaultSelector
-from typing import TYPE_CHECKING, Never, cast
+from tempfile import TemporaryFile
+from typing import TYPE_CHECKING, BinaryIO, Never, cast
 from uuid import UUID
 
 import pyfuse3  # type: ignore[import-not-found, unused-ignore]
@@ -32,6 +33,7 @@ from p8472backup.archive.datacontent import DataContent
 from p8472backup.archive.metacontent import MetaContent
 from p8472backup.archive.objects import ENCRYPTED_BODY_OVERHEAD, HEADER_SIZE, MAX_OBJECT_BODY_SIZE, TYPE_DATA, TYPE_METADATA, TYPE_SNAPSHOT, Object, ObjectId
 from p8472backup.archive.snapshotrootcontent import SnapshotRootContent
+from p8472backup.client import _offsets
 from p8472backup.client._attributes import set_attributes
 from p8472backup.client.backup_operations import BackupOperations
 from p8472backup.client.config import client_rss_headroom, find_client_config, read_client_config
@@ -44,10 +46,10 @@ from p8472backup.common.error import ServerBusyError
 from p8472backup.common.log import Log
 from p8472backup.protocol.header import (
     MAX_DATA_BATCH_BYTES,
-    MAX_DATA_BATCH_IDS,
     MAX_LIST_BYTES,
     MAX_METADATA_BATCH_BYTES,
     MAX_METADATA_BATCH_IDS,
+    MAX_MOUNT_BATCH_IDS,
     MAX_MOUNT_CHUNK_BYTES,
     MAX_MOUNT_CHUNKS,
     MAX_MOUNT_FRAME_BYTES,
@@ -71,7 +73,10 @@ type _MountLink = tuple[_Snapshot, str, str, tuple[ObjectId, ...], int | None]
 _RECORD_LIMIT = HEADER_SIZE + MAX_OBJECT_BODY_SIZE
 _CACHE_LIMIT = 16 * 1024**2
 _CHUNK_OVERHEAD = 256  # Include the cache key and ordered dictionary entry for tiny files.
-_SCAN_THRESHOLD = 64
+_COMPACT_THRESHOLD = 64
+_SCAN_THRESHOLD = 128
+_OFFSET_BYTES = 16 * 1024**2
+_COPY_WINDOW = 256
 _LISTED_FILES = 2048
 _WORKSPACE = 16 * 1024**2
 # Upper 32 bits identify the directory, lower 32 bits the archived file position.
@@ -260,6 +265,11 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._hot_limit = 0
         self._until_rss_check = 0
         self._listed = 0
+        self._read_until = 0
+        self._first_listing: int | None = None
+        self._copy_position: tuple[int, int, int] | None = None
+        self._slots = array("Q")
+        self._offset_file: BinaryIO | None = None
         self._cursor: int | None = 0
         self._spill: sqlite3.Connection | None = None
         self._last_listing: tuple[int, tuple[bytes, ...]] = (0, ())
@@ -291,14 +301,14 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                 while True:
                     frame = await self._connection.read_response(request, limit, timeout=60)
                     if len(frame) == MOUNT_CURSOR_BYTES:
-                        return frame if self._spill is not None else bytes(MOUNT_CURSOR_BYTES)
+                        return frame if self._offset_file is not None or self._spill is not None else bytes(MOUNT_CURSOR_BYTES)
                     total += len(frame)
                     if not frame or total > MAX_MOUNT_SCAN_BYTES:
                         raise ValueError("Invalid mount scan size")
-                    if self._spill is not None:
+                    if self._offset_file is not None or self._spill is not None:
                         try:
-                            self._spill.executemany("INSERT OR REPLACE INTO metadata VALUES (?, ?)", _scan_records(frame))
-                        except sqlite3.Error as error:
+                            self._cache_frame(frame)
+                        except (OSError, sqlite3.Error) as error:
                             # Keep consuming the framed reply before resuming demand reads.
                             self._disable_scan(error)
             return await self._connection.request(Action.MOUNT, limit, payload=payload, sub_action=operation, timeout=60)
@@ -359,6 +369,12 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._last_listing = (0, ())
         self._groups.clear()
         self._last_small_read = None
+        self._read_until = 0
+        self._first_listing = self._copy_position = None
+        self._slots = array("Q")
+        if self._offset_file is not None:
+            self._offset_file.close()
+            self._offset_file = None
         if self._spill is not None:
             self._spill.close()
             self._spill = None
@@ -368,19 +384,46 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self.close_cache()
         self._cursor = None
 
-    async def _scan(self, scope: _Snapshot) -> None:
-        """Fetch at most one catalogue section on a directory cache miss."""
-        if self._cursor is None or self._listed < _SCAN_THRESHOLD or client_rss_headroom(self._config) < 4 * MAX_MOUNT_FRAME_BYTES:
-            return
-        if self._spill is None:
-            try:
-                # SQLite's empty filename creates a private temporary database. Only
-                # opaque IDs and the original encrypted records may reach disk.
-                self._spill = sqlite3.connect("")
-                self._spill.execute("CREATE TABLE metadata (id BLOB PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID")
-            except sqlite3.Error as error:
-                self._disable_scan(error)
+    def _open_spill(self) -> sqlite3.Connection:
+        # Only opaque IDs and the original encrypted bytes may reach disk.
+        self._spill = sqlite3.connect("")
+        self._spill.execute("CREATE TABLE metadata (id BLOB PRIMARY KEY, record BLOB NOT NULL) WITHOUT ROWID")
+        return self._spill
+
+    def _cache_frame(self, frame: bytes) -> None:
+        """Append one encrypted frame, switching to SQLite when the fixed table fills."""
+        if self._spill is None and self._offset_file is not None:
+            offset = self._offset_file.tell()
+            if self._offset_file.write(frame) != len(frame):
+                raise OSError("Short write to mount metadata cache")
+            if _offsets.index_frame(self._slots, frame, offset):
                 return
+        spill = self._spill or self._open_spill()
+        spill.executemany("INSERT OR REPLACE INTO metadata VALUES (?, ?)", _scan_records(frame))
+
+    async def _scan(self, scope: _Snapshot) -> None:
+        """Fetch one bounded catalogue section, leaving recent data reads on demand."""
+        if self._cursor is None or self._listed < max(_SCAN_THRESHOLD, self._read_until):
+            return
+        room = client_rss_headroom(self._config)
+        if room < 4 * MAX_MOUNT_FRAME_BYTES:
+            return
+        if self._offset_file is None and self._spill is None:
+            if room >= _WORKSPACE + _OFFSET_BYTES + 2 * MAX_MOUNT_FRAME_BYTES:
+                try:
+                    self._offset_file = TemporaryFile(buffering=0)
+                    self._slots = array("Q", [0]) * (_OFFSET_BYTES // 8)
+                except (MemoryError, OSError) as error:
+                    Log.warning("Using SQLite for mount metadata: %s", error)
+                    if self._offset_file is not None:
+                        self._offset_file.close()
+                        self._offset_file = None
+            if self._offset_file is None:
+                try:
+                    self._open_spill()
+                except sqlite3.Error as error:
+                    self._disable_scan(error)
+                    return
         start = self._cursor
         try:
             reply = await self._request(MountSubAction.METADATA_SCAN, scope, MAX_MOUNT_FRAME_BYTES, start.to_bytes(MOUNT_CURSOR_BYTES))
@@ -398,6 +441,14 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         if (cached := self._hot.get(object_id)) is not None:
             self._hot.move_to_end(object_id)
             return cached[0]
+        if self._offset_file is not None:
+            try:
+                raw = _offsets.lookup(self._slots, self._offset_file.fileno(), object_id)
+            except OSError as error:
+                self._disable_scan(error)
+            else:
+                if raw is not None:
+                    return cast("MetaContent", decode_snapshot_object(raw, object_id, TYPE_METADATA, session=session))
         if self._spill is not None:
             try:
                 row = self._spill.execute("SELECT record FROM metadata WHERE id = ?", (object_id,)).fetchone()
@@ -409,14 +460,22 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                     return cast("MetaContent", decode_snapshot_object(row[0], object_id, TYPE_METADATA, session=session))
         return None
 
-    async def _metadata(self, scope: _Snapshot | None, ids: tuple[ObjectId, ...], *, listing: bool = False) -> dict[ObjectId, MetaContent]:
+    async def _metadata(self, scope: _Snapshot | None, ids: tuple[ObjectId, ...], *, listing: int | None = None) -> dict[ObjectId, MetaContent]:
         """Reuse authenticated entries and only request missing references."""
         if scope is None or not ids:
             return {}
         session = await self._snapshot_session(scope)
         result = {oid: entry for oid in ids if (entry := self._cached_metadata(oid, session)) is not None}
-        if listing and len(result) < len(ids) and self._cursor is not None:
-            await self._scan(scope)
+        if listing is not None and len(result) < len(ids) and self._cursor is not None:
+            if self._first_listing is None:
+                self._first_listing = listing
+            # Finish a tree walk in bounded requests. A single directory listing
+            # should not wait for the rest of the snapshot.
+            while self._cursor is not None:
+                before = self._cursor
+                await self._scan(scope)
+                if self._cursor == before or self._first_listing == listing:
+                    break
             for oid in ids:
                 if oid not in result and (entry := self._cached_metadata(oid, session)) is not None:
                     result[oid] = entry
@@ -435,7 +494,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             # A scan can evict decoded entries to the encrypted cache. Preserve
             # enough headroom to read a large file immediately after a full walk.
             self._hot_limit = max(0, self._hot_bytes + free)
-            if self._spill is not None:
+            if self._offset_file is not None or self._spill is not None:
                 self._hot_limit = min(self._hot_limit, _CACHE_LIMIT)
         for oid, entry in result.items():
             if oid not in self._hot:
@@ -665,6 +724,36 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         node.references += 1
         return inode
 
+    def _sibling_ids(self, node: _Inode) -> list[ObjectId]:
+        """Look ahead only into already listed directories of the same snapshot."""
+        parent = node.parent
+        if parent is None or node.entry.directory_id is None or node.name not in parent.children or len(parent.children) > 512:
+            return []
+        if self._offset_file is not None or self._spill is not None:
+            return []
+        if client_rss_headroom(self._config) < _WORKSPACE:
+            return []
+        siblings = tuple(parent.children)
+        position = siblings.index(node.name)
+        previous = self._copy_position
+        if previous is None or previous[0] != parent.number:
+            step = 1 if position < len(siblings) // 2 else -1
+        elif position == previous[1]:
+            step = previous[2]
+        else:
+            step = 1 if position > previous[1] else -1
+        self._copy_position = parent.number, position, step
+        ids: list[ObjectId] = []
+        for i in range(position + step, len(siblings) if step > 0 else -1, step):
+            sibling = parent.children[siblings[i]]
+            entry = sibling.entry
+            if sibling.scope != node.scope or entry.directory_id is None or entry.metadata is None:
+                break
+            ids.extend(islice(entry.metadata.children.values(), MAX_MOUNT_BATCH_IDS - len(ids)))
+            if len(ids) == MAX_MOUNT_BATCH_IDS:
+                break
+        return ids
+
     async def readdir(self, fh: int, start_id: int, token: pyfuse3.ReaddirToken) -> None:
         """List directory entries in stable order, with bounded metadata read-ahead."""
         node = self._inode(fh)
@@ -680,15 +769,24 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             else:
                 names = islice(chain(overlays, (name for name in references if name not in overlays)), start_id, None)
             index = start_id
-            for group in batched(names, MAX_METADATA_BATCH_IDS):
+            copying = self._listed < self._read_until and self._last_small_read is not None and self._last_small_read[0] == node.scope
+            # Leave half of a copy batch for adjacent directories.
+            limit = MAX_MOUNT_BATCH_IDS // 2 if copying else MAX_METADATA_BATCH_IDS
+            for group in batched(names, limit):
                 ids = tuple(dict.fromkeys(references[name] for name in group if name in references and name not in node.children and (name not in overlays or overlays[name].metadata is None)))
-                prefetched = await self._metadata(node.scope, ids, listing=True)
+                extra = self._sibling_ids(node) if copying and ids and index + len(group) == len(references) else []
+                if extra and any(oid not in self._hot for oid in ids):
+                    # The requested IDs come first so a partial reply always serves
+                    # this directory before speculative reads for the next one.
+                    ids += tuple(islice((oid for oid in extra if oid not in self._hot), MAX_MOUNT_BATCH_IDS - len(ids)))
+                    ids = tuple(dict.fromkeys(ids))
+                prefetched = await self._metadata(node.scope, ids, listing=node.number)
                 # Only a plain archived directory has stable child ordinals. Keep
                 # four bytes per regular file even when there is no room to scan.
-                if self._listed >= _SCAN_THRESHOLD and node.file_lookups is None and not overlays and node.number < 2**31 and len(references) <= _FILE_BASE:
+                if self._listed >= _COMPACT_THRESHOLD and node.file_lookups is None and not overlays and node.number < 2**31 and len(references) <= _FILE_BASE:
                     node.file_lookups = array("I", [0]) * len(references)
                 small_files: list[tuple[_Inode, ObjectId, int]] = []
-                group_end = index + len(group)
+                group_start = index
                 for name in group:
                     child = await self._child(node, name, prefetched, position=index)
                     if not pyfuse3.readdir_reply(token, name, child.attributes, index + 1):
@@ -700,12 +798,17 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                         self._listed += 1
                     self._retain(child)
                     metadata = child.entry.metadata
-                    if self._spill is not None and child.entry.directory_id is not None:
+                    if (self._offset_file is not None or self._spill is not None) and child.entry.directory_id is not None:
                         child.entry.metadata = None
                     if child.scope == node.scope and metadata is not None and (small := small_file_chunk(metadata)) is not None:
                         small_files.append((child, *small))
                 # Share the bounded group among the files accepted by the kernel.
                 listed_chunks = tuple((object_id, size) for _, object_id, size in small_files)
+                if small_files:
+                    # FUSE may fill its reply buffer before the authenticated group ends.
+                    pending = (references[name] for name in group[index - group_start :] if name in references)
+                    listed_chunks += tuple(item for oid in pending if (meta := prefetched.get(oid)) is not None and (item := small_file_chunk(meta)) is not None)
+                    listed_chunks += tuple(item for oid in extra if (hot := self._hot.get(oid)) is not None and (item := small_file_chunk(hot[0])) is not None)
                 for child, _, _ in small_files:
                     if child.number >= _FILE_BASE:
                         self._groups[child.number] = listed_chunks
@@ -713,13 +816,13 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                             self._groups.popitem(last=False)
                     else:
                         child.listed_chunks = listed_chunks
-                if index < group_end:
+                if index < group_start + len(group):
                     return
 
     async def releasedir(self, fh: int) -> None:
         """Release an open directory handle."""
         node = self._inode(fh)
-        if self._spill is not None and node.entry.directory_id is not None:
+        if (self._offset_file is not None or self._spill is not None) and node.entry.directory_id is not None:
             node.entry.metadata = None
         self._drop_reference(node, 1)
 
@@ -833,7 +936,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             sizes[chunks[index]] = node.attributes.st_size
             remaining = min(self._cache_limit, limit) - node.attributes.st_size
             for object_id, size in node.listed_chunks:
-                if len(sizes) == MAX_DATA_BATCH_IDS:
+                if len(sizes) == MAX_MOUNT_BATCH_IDS:
                     break
                 if size <= remaining and object_id not in sizes and (scope, object_id) not in self._chunks:
                     sizes[object_id] = size
@@ -918,6 +1021,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
                     result.extend(memoryview(data)[max(0, off - start) : end - start])
                 start = stop
                 index += 1
+        self._read_until = self._listed + _COPY_WINDOW
         if node.listed_chunks:
             self._last_small_read = scope, node.number
         return bytes(result)

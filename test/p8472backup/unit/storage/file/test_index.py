@@ -1,12 +1,17 @@
+import os
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from typing import BinaryIO
 from unittest.mock import patch
 
 import pytest
 
-from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, Object
+from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, TYPE_METADATA, Object
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.memory import memory_budget_override, operation_memory
+from p8472backup.server.snapshot_reader import SnapshotReader
+from p8472backup.storage.file import _index
 from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
 from p8472backup.storage.file.packs import HEADER_SIZE as PACK_HEADER_SIZE, Pack
 
@@ -230,10 +235,64 @@ class TestLocationIndex:
             assert LocationIndex.load_from(path, lock).get(additional_id) == additional
             assert index.save_to(path, lock) is False
 
+    @pytest.mark.parametrize("constrained", (False, True))
+    def test_mount_checkpoint_respects_memory_headroom(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, constrained: bool) -> None:
+        monkeypatch.setattr("p8472backup.storage.file.index._RESIDENT_CHECKPOINT_BYTES", 0)
+        path = tmp_path / "index"
+        oid, location = bytes(32), ObjectLocation(1, PACK_HEADER_SIZE, OBJECT_HEADER_SIZE)
+        with RepositoryLock(tmp_path) as lock, LocationIndex() as writable:
+            writable.put(oid, location)
+            writable.save_to(path, lock)
+            with memory_budget_override.set((1 if constrained else 16) * 1024**2), operation_memory(reserve_io=False):
+                with LocationIndex.load_from(path, lock, readonly=True, bucket_cache=IndexBucketCache()) as index:
+                    with patch("p8472backup.storage.file.index.os.pread", wraps=os.pread) as pread:
+                        assert index.get(oid) == location
+                        assert pread.called == constrained
+
+    def test_mount_scan_checks_catalogue_and_pack_records(self, tmp_path: Path) -> None:
+        path = tmp_path / "1.pack"
+        body = b"m" * 2048
+        meta = Object(TYPE_METADATA, b"a" * 32, len(body))
+        foreign = Object(TYPE_METADATA, b"b" * 32, len(body))
+        Pack.write_to(path, ((obj, BytesIO(body)) for obj in (meta, foreign)))
+        original = path.read_bytes()
+        record = meta.to_header() + body
+        with RepositoryLock(tmp_path) as lock, LocationIndex.rebuild_from_packs({1: path}, lock) as index:
+            reader = SnapshotReader(meta.object_id, index, bytearray([1]), tmp_path, lock, tmp_path / "catalogue")
+            frame = bytearray()
+
+            def scan(ids: bytes, remaining: int = 4096, limit: int = 4096) -> tuple[int, int] | None:
+                packs: dict[int, tuple[BinaryIO, int, int]] = {}
+                try:
+                    return _index.scan_metadata(reader, ids, packs, frame, frame.clear, remaining, limit)
+                finally:
+                    for source, _, _ in packs.values():
+                        source.close()
+
+            assert scan(meta.object_id, remaining=1) == (0, 0)
+            assert scan(meta.object_id, limit=1024) == (1, 0)
+            assert not frame
+            assert scan(meta.object_id) == (1, len(record))
+            assert frame == record
+            with pytest.raises(FileNotFoundError, match="catalogue"):
+                scan(foreign.object_id)
+            with pytest.raises(ValueError, match="buffers"):
+                scan(meta.object_id[:-1])
+            for position in (0, 2, 4, 36):
+                damaged = bytearray(original)
+                damaged[PACK_HEADER_SIZE + position] ^= 0x80
+                path.write_bytes(damaged)
+                with pytest.raises(ValueError, match="Invalid"):
+                    scan(meta.object_id)
+            path.write_bytes(original[: PACK_HEADER_SIZE + len(record) - 1])
+            with pytest.raises(ValueError, match="Pack file length"):
+                scan(meta.object_id)
+
     @pytest.mark.parametrize("resident", (False, True))
     def test_snapshot_index_handles_collisions_partial_pages_and_cached_buckets(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, resident: bool) -> None:
         if not resident:
             monkeypatch.setattr("p8472backup.storage.file.index._RESIDENT_CHECKPOINT_BYTES", 0)
+            monkeypatch.setattr("p8472backup.storage.file.index._MOUNT_CHECKPOINT_BYTES", 0)
         path = tmp_path / "index"
         cache = IndexBucketCache()
         # The same prefix sends every ID to the last bucket, forcing wraparound.
