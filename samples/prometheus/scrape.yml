@@ -1,0 +1,9 @@
+scrape_configs:
+  - job_name: 8472backup
+    scrape_interval: 30s
+    metrics_path: /metrics
+    static_configs:
+      - targets:
+          - "backup-01.example.net:8472"
+          # Add one target per backup server.
+          # - "backup-02.example.net:8472"

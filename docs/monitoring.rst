@@ -33,6 +33,19 @@ The packaged server includes the Prometheus Python client. For a source
 installation, install the project's ``metrics`` extra or your distribution's
 Prometheus Python client package.
 
+Scrape configuration and Grafana dashboard
+------------------------------------------
+
+Use the :download:`sample scrape configuration <../samples/prometheus/scrape.yml>`
+with Prometheus, single-node VictoriaMetrics, or vmagent. Replace the example
+target with the address of each backup server and add the ``8472backup`` job
+to your existing ``scrape_configs`` list. The sample scrapes every 30 seconds.
+
+Import the :download:`Grafana dashboard <../samples/grafana/8472backup-grafana-dashboard.json>`
+and select the Prometheus data source that reads the 8472backup metrics. The
+**Server** menu lists servers from the ``instance`` label of the ``8472backup``
+job and filters every panel.
+
 Exported metrics
 ----------------
 
