@@ -128,13 +128,12 @@
           <p class="section-label">BACKUP HISTORY</p>
           <h2>Backup sets and snapshots</h2>
           <p>A <strong>backup set</strong> groups a selection of files and its backup history. For example, you might keep home directories and application data in separate sets because you back them up on different schedules or keep their snapshots for different periods.</p>
-          <p>Each successful backup creates a <strong>snapshot</strong> of the selected files. You can choose a snapshot by the point in time you want to recover and restore files directly from it. Snapshots can share stored data, so unchanged content can be reused across successive backups.</p>
-          <p><strong>Incremental storage, complete snapshots.</strong> Content-defined chunking, deduplication, and compression reduce the data that needs to be transferred and stored. Each snapshot describes a complete backup state: restoring a retained snapshot does not require the first backup or replaying a chain of incremental archives.</p>
+          <p><strong>Incremental storage, complete snapshots.</strong> Each successful backup creates a <strong>snapshot</strong> of the selected files. You can restore any retained snapshot directly.</p>
           <div class="mode-comparison">
             <div><span class="mode-label">DEDUPLICATION</span><h3>Store unchanged content once.</h3><p>Content-defined chunking lets files and snapshots reuse identical data within the same client key domain and hash configuration. Existing objects do not need to be uploaded again.</p></div>
             <div><span class="mode-label">COMPRESSION</span><h3>Transfer and store less.</h3><p>Choose Zstandard or LZ4 compression per backup set, or disable compression. Zstandard is the default. Compressed data is kept only when it is smaller than the original.</p></div>
           </div>
-          <div class="principle"><span class="principle-mark" aria-hidden="true">▤</span><p><strong>A point in time. A path back.</strong><br>Choose the snapshot for the moment you want to recover.</p></div>
+          <div class="principle"><span class="principle-mark" aria-hidden="true">▤</span><p><strong>A point in time. A path back.</strong><br>Choose a snapshot by its timestamp.</p></div>
         </section>
 
         <section id="encryption">
@@ -158,8 +157,8 @@
             <img class="ransomware-screen" src="assets/ransomware-screen.webp" data-animation="assets/ransomware-screen-animated.webp" data-animation-poster="assets/ransomware-screen-start.webp" width="768" height="512" alt="A translucent prohibition sign over a monitor displaying the ransomware message Your files are encrypted." loading="lazy">
             <p><strong>No! Resistance is never futile.</strong><br>My backups are protected by 8472backup.</p>
           </div>
-          <p>8472backup automatically protects each committed snapshot for a minimum period configured on the server. The server uses its own clock to decide when protection expires. Until then, <strong>pruning, direct deletion, and cleanup of retired backup sets or repositories cannot remove a protected snapshot.</strong> Running <code>8472backup init</code> again cannot overwrite an existing repository or reset its protection.</p>
-          <p>The default minimum protection period is <strong>seven days</strong>, configurable on the server. Protection covers the data and metadata objects needed to restore a snapshot, including unchanged chunks reused from older backups.</p>
+          <p>8472backup automatically protects each committed snapshot for at least <strong>seven days</strong> by default. You can configure the minimum period on the server, which uses its own clock to decide when protection expires. Until then, <strong>pruning, direct deletion, and cleanup of retired backup sets or repositories cannot remove a protected snapshot.</strong> Running <code>8472backup init</code> again cannot overwrite an existing repository or reset its protection.</p>
+          <p>Protection covers the data and metadata objects needed to restore a snapshot, including unchanged chunks reused from older backups.</p>
           <figure class="protection-figure"><a href="assets/ransomware-protection-color.webp" aria-label="Open the full-size snapshot protection diagram"><img src="assets/ransomware-protection-color.webp" alt="The server protects a snapshot from commit through its protection deadline. A compromised client cannot delete it during this period. After protection expires, retention rules determine what is kept." loading="lazy"></a><figcaption>The server's clock defines the protection window. Retention rules apply after it expires.</figcaption></figure>
           <p>If ransomware compromises a client, you have a window to recover files from protected snapshots taken before the attack. <strong>This protection depends on the backup server and its storage remaining under your control.</strong></p>
           <p>Protection preserves existing recovery points. It does not determine whether newly supplied source files are already compromised.</p>
@@ -179,9 +178,9 @@
 fusermount3 -u /mnt/backup</code></pre>
             <p>Snapshot directories are named by commit time, for example <code>2026-12-14-031303</code>. Paths start below the common parent of the snapshot's sources. Add <code>--absolute-path</code> to show the full archived source paths.</p>
             <p>The server releases the repository lock after five idle minutes by default. The mount stays connected. Unmount to release the lock immediately. Depending on your permissions, you can also use <code>umount /mnt/backup/</code>.</p>
-            <p>The archived files remain read-only. Mounting requires <code>pyfuse3</code> and the FUSE 3 tools. On Debian, install <code>python3-pyfuse3</code> and <code>fuse3</code>.</p>
+            <p>Mounting requires <code>pyfuse3</code> and the FUSE 3 tools. On Debian, install <code>python3-pyfuse3</code> and <code>fuse3</code>.</p>
           </div>
-          <p>You can also list published snapshots, inspect their contents, or compare two snapshots of the same backup set. Recover a file or directory using the path shown in the mount, or restore all source locations from a snapshot.</p>
+          <p>You can also list published snapshots and compare snapshots of the same backup set from the command line.</p>
           <ul class="restore-list"><li><strong>Mount and browse snapshots through a read-only filesystem</strong></li><li>Recover individual files and directories</li><li>Restore all source locations from a snapshot</li></ul>
           <p>See the <a href="https://8472backup.readthedocs.io/en/latest/recovery.html" target="_blank" rel="noopener noreferrer">recovery guide <span class="external-link-mark" aria-hidden="true">&#x2197;&#xFE0E;</span></a> for the available commands.</p>
         </section>
@@ -228,7 +227,6 @@ fusermount3 -u /mnt/backup</code></pre>
           <p class="section-label">PLATFORM &amp; LICENSE</p>
           <h2>Free and open source</h2>
           <p>8472backup is implemented in Python and requires Python 3.14 or later. Debian Forky and Fedora 45 are the target Linux distributions for both the client and server.</p>
-          <p>The server runs as <code>8472backupd</code>, with a systemd service example included in the repository. Command-line tools provide backup and recovery operations, while Linux FUSE provides read-only access to published snapshots.</p>
           <p>The project is free and open source under the <a href="license.html">GNU Affero General Public License, version 3</a>. Its source is available to inspect, modify, and redistribute under the license terms.</p>
           <p><strong>8472backup will always remain fully free and open source.</strong> There will never be a freemium edition, an open-core model, or features reserved for a paid tier.</p>
           <figure class="open-source-figure"><img src="assets/open-source.webp" width="960" height="640" alt="Shared source code and contributions illustrated as an open folder connected to code documents." loading="lazy"></figure>
@@ -237,7 +235,7 @@ fusermount3 -u /mnt/backup</code></pre>
         <section id="engineering">
           <h2>Engineering experience</h2>
           <p>The developers behind 8472backup bring more than 30 years of experience in enterprise software development. Most of that work was on large, strategic projects, where an architectural decision can affect several teams and shape how a system is operated for years. That experience taught us to make responsibilities explicit and document decisions so the people operating the system can understand why it behaves the way it does.</p>
-          <p>We apply those lessons to 8472backup. The client handles encryption, while the server independently enforces snapshot protection. We pay particular attention to interrupted backups and compromised clients, because recovery procedures need to be clear and repeatable when there is little time to troubleshoot.</p>
+          <p>That experience shapes how we handle interrupted backups and compromised clients. We focus on clear, repeatable recovery procedures for situations where there is little time to troubleshoot.</p>
           <details class="origin-story">
             <summary>From enterprise software to open source</summary>
             <div>

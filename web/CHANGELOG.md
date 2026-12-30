@@ -1,4 +1,6 @@
 ### [30.12.2026]
+- Release `1.0.0-beta8.3`
+- Shorten five homepage sections by removing repeated explanations.
 - Release `1.0.0-beta8.2`
 - Use `ThK-Systems / Thomas Kuhlmann and Partners` for the website copyright attribution.
 - Name ThK-Systems as the planned commercial support provider and link to its website.
