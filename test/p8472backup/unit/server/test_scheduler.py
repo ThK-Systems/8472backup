@@ -72,6 +72,8 @@ target_pack_size_bytes = 1234
 socket_path = "custom.sock"
 [protection]
 minimum_protection = "2h"
+[mount]
+idle_timeout = 90
 [limits]
 memory_budget_mib = 4
 max_repository_operations = 2
@@ -114,7 +116,7 @@ sources = ["time.example.org", "time.example.net"]
         asyncio.run(main._run_server())
 
     trusted_clock.assert_called_once_with(("time.example.org", "time.example.net"), refresh_interval=7200)
-    facade.assert_called_once_with(tmp_path, server_fqdn=getfqdn(), protection_duration=timedelta(hours=2), compact_threshold_percent=31, target_pack_size_bytes=1234)
+    facade.assert_called_once_with(tmp_path, server_fqdn=getfqdn(), protection_duration=timedelta(hours=2), mount_idle_timeout=90, compact_threshold_percent=31, target_pack_size_bytes=1234)
     scheduler.assert_called_once_with(
         storage_root=tmp_path,
         compact_start=time(4, 30, tzinfo=ZoneInfo("Europe/Berlin")),

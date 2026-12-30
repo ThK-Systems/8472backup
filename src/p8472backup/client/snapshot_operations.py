@@ -84,20 +84,19 @@ async def snapshot_diff(old: UUID, new: UUID, *, server: str | None) -> None:
     key_id = state.key_id_for_set(set_id)
     old_session = ReadSession(key, client_id=state.client_id, key_id=key_id)
     new_session = ReadSession(key, client_id=state.client_id, key_id=key_id)
-    async with ClientConnection.open(command) as before, ClientConnection.open(command) as after:
-        old_root = await _read_root(before, old_scope, old_session)
-        new_root = await _read_root(after, new_scope, new_session)
+    # Each mount request identifies its snapshot. Share the connection so the
+    # two walks cannot compete for the same repository lock.
+    async with ClientConnection.open(command) as connection:
+        old_root = await _read_root(connection, old_scope, old_session)
+        new_root = await _read_root(connection, new_scope, new_session)
         if old_root.description["hash"] != new_root.description["hash"]:
             raise ValueError("Snapshots use different object ID hashes")
-        # Mount releases the repository lock before each reply. A connection per
-        # snapshot keeps its server-side catalogue cached between reads.
         async with (
-            aclosing(_snapshot_entries(before, old_scope, old_root, old_session)) as old_entries,
-            aclosing(_snapshot_entries(after, new_scope, new_root, new_session)) as new_entries,
+            aclosing(_snapshot_entries(connection, old_scope, old_root, old_session)) as old_entries,
+            aclosing(_snapshot_entries(connection, new_scope, new_root, new_session)) as new_entries,
         ):
             await _compare_entries(old_entries, new_entries)
-        await before.finish(Action.MOUNT)
-        await after.finish(Action.MOUNT)
+        await connection.finish(Action.MOUNT)
 
 
 async def _read_root(connection: ClientConnection, scope: bytes, session: ReadSession) -> SnapshotRootContent:

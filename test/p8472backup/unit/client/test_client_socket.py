@@ -4084,7 +4084,7 @@ def test_independent_key_domains_are_registered_reused_and_restored(tmp_path: Pa
                 tree = mount._mount_tree(listing, name=None, snapshot_id=None)
                 operations = mount._MountOperations(tree, connection, state, 0)
                 first = state.backup_sets["first"]
-                with patch.object(facade, "get_protected_key", side_effect=ServerBusyError), pytest.raises(ServerBusyError):
+                with patch.object(SnapshotReader, "get_protected_key", side_effect=ServerBusyError), pytest.raises(ServerBusyError):
                     await operations._root((first, published[first]))
                 for name in ("first", "independent", "first"):
                     set_id = state.backup_sets[name]
