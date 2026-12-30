@@ -1,4 +1,7 @@
 ### [30.12.2026]
+- Release `1.0.0-beta8.2`
+- Use `ThK-Systems / Thomas Kuhlmann and Partners` for the website copyright attribution.
+- Name ThK-Systems as the planned commercial support provider and link to its website.
 - Release `1.0.0-beta8.1`
 - Explain when browsing a snapshot holds the repository lock and how to release it.
 
