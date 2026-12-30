@@ -79,7 +79,19 @@ The client uses ``common.max_rss`` in ``client.toml`` to adjust the in-memory
 cache and read-ahead. This is a soft target. Opening large directories and
 reading large chunks can temporarily require more memory.
 
-Unmount when finished.
+While you browse a snapshot, the server holds the exclusive lock for that
+client's entire repository, including its other backup sets. Another mount,
+``list``, ``restore`` and ``recover`` can report a busy repository. By default
+the server releases the lock after five minutes without a server request.
+The mount stays connected. See :ref:`server-mount-settings` to change this
+interval and the corresponding backup wait.
+
+If pruning removes the snapshot while the lock is free, cached data may
+still be readable. The next server read for that snapshot fails with
+``ESTALE`` (stale file handle). Other snapshots remain accessible. The
+mount never switches to a different snapshot automatically.
+
+Unmount when finished to release the lock immediately.
 
 .. code-block:: console
 

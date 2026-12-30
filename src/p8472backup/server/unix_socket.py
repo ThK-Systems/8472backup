@@ -9,7 +9,8 @@ import os
 import socket
 import stat
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Iterator
-from contextlib import asynccontextmanager, closing, suppress
+from contextlib import ExitStack, asynccontextmanager, closing, suppress
+from contextvars import copy_context
 from dataclasses import replace
 from fcntl import LOCK_EX, LOCK_NB, flock
 from io import BytesIO
@@ -33,7 +34,6 @@ from p8472backup.server.metrics import current_metrics
 if TYPE_CHECKING:
     from p8472backup.server.server_facade import ServerFacade
     from p8472backup.server.snapshot_reader import SnapshotReader
-    from p8472backup.server.snapshot_service import MountCatalogueCache
     from p8472backup.server.snapshot_writer import SnapshotWriter
 
 
@@ -368,7 +368,7 @@ async def _handle_connection(
                     await _serve_mount(reader, writer, request, facade, authenticated_id)
                 return
             case header.Action.GET_PROTECTED_KEY:
-                await _serve_protected_key(reader, writer, request, facade, authenticated_id)
+                await _serve_protected_key(reader, writer, request, facade, authenticated_id, standalone=True)
                 return
             case _:
                 raise ValueError(f"Unsupported action {request.action}")
@@ -391,7 +391,30 @@ async def _reply(writer: asyncio.StreamWriter, request: header.FrameHeader, sub_
     await writer.drain()
 
 
-async def _serve_protected_key(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None, *, expected_set: bytes | None = None) -> bool:
+async def _wait_for_mount(facade: ServerFacade, client_id: UUID) -> None:
+    """Wait for an active mount without reserving a worker or a backup slot."""
+    if client_id not in facade.active_mounts:
+        return
+    timeout = facade.mount_idle_timeout + header.BACKUP_LOCK_GRACE
+    try:
+        async with asyncio.timeout(timeout):
+            while released := facade.active_mounts.get(client_id):
+                await released.wait()
+    except TimeoutError:
+        raise ValueError(f"Mount still holds the repository lock after {timeout} s") from None
+
+
+async def _serve_protected_key(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    request: header.FrameHeader,
+    facade: ServerFacade | None,
+    client_id: UUID | None,
+    *,
+    standalone: bool = False,
+    expected_set: bytes | None = None,
+    snapshot: SnapshotReader | None = None,
+) -> bool:
     """Reply to a standalone or in-session key request for the authenticated client."""
     if (request.protocol_version, request.action, request.sub_action, request.payload_length) != (header.PROTOCOL_VERSION, header.Action.GET_PROTECTED_KEY, header.NO_SUB_ACTION, header.UUID_BYTES):
         raise ValueError("Invalid protected key request header")
@@ -408,7 +431,12 @@ async def _serve_protected_key(reader: asyncio.StreamReader, writer: asyncio.Str
         if expected_set is not None and data != expected_set:
             raise ValueError("Protected key request does not match the selected backup set")
         try:
-            protected_key = await asyncio.to_thread(facade.get_protected_key, client_id, UUID(bytes=data))
+            if snapshot is not None:
+                protected_key = await asyncio.to_thread(snapshot.get_protected_key, UUID(bytes=data))
+            else:
+                if standalone:
+                    await _wait_for_mount(facade, client_id)
+                protected_key = await asyncio.to_thread(facade.get_protected_key, client_id, UUID(bytes=data))
         except RepositoryBusyError, ServerBusyError:
             response_sub_action = header.WAIT_SUB_ACTION
             payload = b""
@@ -424,7 +452,7 @@ async def _serve_protected_key(reader: asyncio.StreamReader, writer: asyncio.Str
 
 
 async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, request: header.FrameHeader, facade: ServerFacade | None, client_id: UUID | None) -> None:
-    """Serve mount reads over one connection, releasing locks between requests."""
+    """Keep one verified reader until the snapshot changes or the mount goes idle."""
     from p8472backup.server.snapshot_service import MountCatalogueCache, SnapshotNotPublishedError
 
     if client_id is None or facade is None:
@@ -434,73 +462,147 @@ async def _serve_mount(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
     cache = MountCatalogueCache()
     loop = asyncio.get_running_loop()
-    while True:
-        length = request.payload_length
-        pair_size = 2 * header.UUID_BYTES
-        match request.sub_action:
-            case header.MountSubAction.LIST:
-                valid_length = length == 0
-            case header.MountSubAction.ROOT:
-                valid_length = length == pair_size
-            case header.MountSubAction.OBJECT:
-                valid_length = length == pair_size + OBJECT_ID_SIZE
-            case header.MountSubAction.METADATA_SCAN:
-                valid_length = length == pair_size + header.MOUNT_CURSOR_BYTES
-            case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH | header.MountSubAction.CHUNK_BATCH:
-                ids_size = length - pair_size
-                max_ids = header.MAX_MOUNT_BATCH_IDS
-                if request.sub_action == header.MountSubAction.CHUNK_BATCH:
-                    max_ids = header.MAX_MOUNT_CHUNKS
-                valid_length = 0 < ids_size <= max_ids * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
-            case _:
-                valid_length = False
-        if (request.protocol_version, request.action) != (header.PROTOCOL_VERSION, header.Action.MOUNT) or not valid_length:
-            await _reply(writer, request, header.ERROR_SUB_ACTION, b"Invalid mount request header")
-            return
-        async with asyncio.timeout(10):
-            payload = await reader.readexactly(length)
-        try:
+    # The operation's memory reservations use ContextVar tokens. Enter and exit
+    # the reader in the same context even when requests use different workers.
+    context = copy_context()
+    stack = ExitStack()
+    scope: bytes | None = None
+    snapshot: SnapshotReader | None = None
+
+    def release() -> None:
+        nonlocal snapshot, scope
+        if scope is not None:
             try:
-                reply = await asyncio.to_thread(_mount_response, facade, client_id, request, payload, cache)
+                context.run(stack.close)
+            finally:
+                snapshot = scope = None
+                facade.active_mounts.pop(client_id).set()
+
+    def prepare() -> bytes | list[tuple[bytes, BinaryIO, int, int]]:
+        nonlocal snapshot
+        catalogue_cache: MountCatalogueCache | None = cache
+        while True:
+            try:
+                if scope is not None and snapshot is None:
+                    set_id = UUID(bytes=scope[: header.UUID_BYTES])
+                    snapshot_id = UUID(bytes=scope[header.UUID_BYTES :])
+                    log_access = request.sub_action == header.MountSubAction.ROOT
+                    snapshot = stack.enter_context(facade.mount(client_id, set_id, snapshot_id, log_access=log_access, catalogue_cache=catalogue_cache))
+                return _mount_response(facade, client_id, request, payload, snapshot)
             except MemoryBusyError:
+                # Retry once without the optional lookup table, even if it was
+                # the batch workspace that ran out of budget after opening.
+                stack.close()
+                snapshot = None
+                cache.clear()
                 if not cache.index_buckets.clear():
                     raise
-                cache.clear()
-                reply = await asyncio.to_thread(_mount_response, facade, client_id, request, payload, None)
-        except SnapshotNotPublishedError:
-            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
-        except BlockingIOError as error:
-            if isinstance(error, MemoryBusyError):
-                cache.clear()
-            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_REPOSITORY_BUSY.encode("ascii"))
-        except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
-            Log.warning("Mount request failed client_id=%s request_id=%d reason=%s", client_id, request.request_id, type(error).__name__)
-            await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_READ_FAILED.encode("ascii"))
-        else:
-            async with asyncio.timeout(60):
-                if isinstance(reply, bytes):
-                    await _reply(writer, request, request.sub_action, reply)
-                else:
-                    try:
-                        if request.sub_action != header.MountSubAction.METADATA_SCAN:
-                            length = sum(len(prefix) + count for prefix, _, _, count in reply)
-                            writer.write(replace(request, payload_length=length).to_bytes())
-                        for prefix, source, offset, count in reply:
-                            writer.write(prefix)
-                            await writer.drain()
-                            if await loop.sendfile(writer.transport, source, offset, count) != count:
-                                raise OSError("Truncated mount object")
-                    finally:
-                        for _, source, _, _ in reply:
+                catalogue_cache = None
+            finally:
+                if snapshot is not None:
+                    snapshot.close_pack()
+
+    try:
+        while True:
+            length = request.payload_length
+            pair_size = 2 * header.UUID_BYTES
+            match request.sub_action:
+                case header.MountSubAction.LIST:
+                    valid_length = length == 0
+                case header.MountSubAction.ROOT:
+                    valid_length = length == pair_size
+                case header.MountSubAction.OBJECT:
+                    valid_length = length == pair_size + OBJECT_ID_SIZE
+                case header.MountSubAction.METADATA_SCAN:
+                    valid_length = length == pair_size + header.MOUNT_CURSOR_BYTES
+                case header.MountSubAction.METADATA_BATCH | header.MountSubAction.DATA_BATCH | header.MountSubAction.CHUNK_BATCH:
+                    ids_size = length - pair_size
+                    max_ids = header.MAX_MOUNT_BATCH_IDS
+                    if request.sub_action == header.MountSubAction.CHUNK_BATCH:
+                        max_ids = header.MAX_MOUNT_CHUNKS
+                    valid_length = 0 < ids_size <= max_ids * OBJECT_ID_SIZE and ids_size % OBJECT_ID_SIZE == 0
+                case _:
+                    valid_length = False
+            if (request.protocol_version, request.action) != (header.PROTOCOL_VERSION, header.Action.MOUNT) or not valid_length:
+                await _reply(writer, request, header.ERROR_SUB_ACTION, b"Invalid mount request header")
+                return
+            async with asyncio.timeout(10):
+                payload = await reader.readexactly(length)
+            try:
+                selected = payload[:pair_size] or None
+                if scope != selected:
+                    release()
+                    if selected is not None:
+                        if client_id in facade.active_mounts:
+                            raise BlockingIOError
+                        facade.active_mounts[client_id] = asyncio.Event()
+                        scope = selected
+                worker = loop.run_in_executor(None, context.run, prepare)
+                try:
+                    reply = await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    # Do not unlock while a cancelled request is still reading packs.
+                    pending = await worker
+                    if not isinstance(pending, bytes):
+                        for _, source, _, _ in pending:
                             source.close()
-                del reply
-        request = await header.FrameHeader.read_from(reader)
-        while request.action == header.Action.GET_PROTECTED_KEY:
-            await _serve_protected_key(reader, writer, request, facade, client_id)
-            request = await header.FrameHeader.read_from(reader)
+                    raise
+                finally:
+                    del worker
+            except SnapshotNotPublishedError:
+                release()
+                await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_SNAPSHOT_UNAVAILABLE.encode("ascii"))
+            except BlockingIOError:
+                release()
+                await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_REPOSITORY_BUSY.encode("ascii"))
+            except (OSError, ValueError, InconsistentStateError, MemoryLimitError) as error:
+                release()
+                Log.warning("Mount request failed client_id=%s request_id=%d reason=%s", client_id, request.request_id, type(error).__name__)
+                await _reply(writer, request, header.ERROR_SUB_ACTION, header.MOUNT_READ_FAILED.encode("ascii"))
+            else:
+                async with asyncio.timeout(60):
+                    if isinstance(reply, bytes):
+                        await _reply(writer, request, request.sub_action, reply)
+                    else:
+                        try:
+                            if request.sub_action != header.MountSubAction.METADATA_SCAN:
+                                length = sum(len(prefix) + count for prefix, _, _, count in reply)
+                                writer.write(replace(request, payload_length=length).to_bytes())
+                            for prefix, source, offset, count in reply:
+                                writer.write(prefix)
+                                await writer.drain()
+                                if await loop.sendfile(writer.transport, source, offset, count) != count:
+                                    raise OSError("Truncated mount object")
+                        finally:
+                            for _, source, _, _ in reply:
+                                source.close()
+                    del reply
+            while True:
+                try:
+                    async with asyncio.timeout(facade.mount_idle_timeout):
+                        request = await header.FrameHeader.read_from(reader)
+                except TimeoutError:
+                    release()
+                    cache.clear()
+                    cache.index_buckets.clear()
+                    request = await header.FrameHeader.read_from(reader)
+                if request.action != header.Action.GET_PROTECTED_KEY:
+                    break
+                expected_set = scope[: header.UUID_BYTES] if scope is not None else None
+                key = _serve_protected_key(reader, writer, request, facade, client_id, expected_set=expected_set, snapshot=snapshot)
+                # Charge key decoding to the active reader, not the idle SSH connection.
+                task = asyncio.create_task(key, context=context)
+                try:
+                    if not await asyncio.shield(task):
+                        release()
+                except asyncio.CancelledError:
+                    await task
+                    raise
+    finally:
+        release()
 
 
-def _mount_response(facade: ServerFacade, client_id: UUID, request: header.FrameHeader, payload: bytes, cache: MountCatalogueCache | None) -> bytes | list[tuple[bytes, BinaryIO, int, int]]:
+def _mount_response(facade: ServerFacade, client_id: UUID, request: header.FrameHeader, payload: bytes, snapshot: SnapshotReader | None) -> bytes | list[tuple[bytes, BinaryIO, int, int]]:
     """Read small replies or retain verified immutable pack descriptors for streaming."""
     sub_action = request.sub_action
     if sub_action == header.MountSubAction.LIST:
@@ -514,39 +616,38 @@ def _mount_response(facade: ServerFacade, client_id: UUID, request: header.Frame
             raise ValueError("Mount listing exceeds the maximum response size")
         return listing
 
-    set_id = UUID(bytes=payload[: header.UUID_BYTES])
-    snapshot_id = UUID(bytes=payload[header.UUID_BYTES : 2 * header.UUID_BYTES])
+    if snapshot is None:
+        raise ValueError("Missing mount reader")
     ids = payload[2 * header.UUID_BYTES :]
-    with facade.mount(client_id, set_id, snapshot_id, log_access=sub_action == header.MountSubAction.ROOT, catalogue_cache=cache) as snapshot:
-        if sub_action == header.MountSubAction.METADATA_SCAN:
-            return [(b"", *_mount_scan(snapshot, request, int.from_bytes(ids)))]
-        if sub_action in (header.MountSubAction.METADATA_BATCH, header.MountSubAction.DATA_BATCH):
-            return _read_object_records(snapshot, ids, data_batch=sub_action == header.MountSubAction.DATA_BATCH)
-        objects = (snapshot.root_id,) if sub_action == header.MountSubAction.ROOT else read_object_ids(ids)
-        streams: list[tuple[bytes, BinaryIO, int, int]] = []
-        remaining = header.MAX_MOUNT_CHUNK_BYTES
-        try:
-            for object_id in objects:
-                with snapshot.open_object(object_id) as (obj, source):
-                    if obj.length < ENCRYPTED_BODY_OVERHEAD:
-                        raise ValueError("Invalid encrypted object length")
-                    if sub_action == header.MountSubAction.CHUNK_BATCH:
-                        if obj.object_type != TYPE_DATA:
-                            raise ValueError("Invalid mount data chunk")
-                        remaining -= HEADER_SIZE + obj.length
-                        if remaining < 0:
-                            break
-                    # The verified pack remains readable after compaction unlinks it.
-                    streams.append((obj.to_header(), os.fdopen(os.dup(source.fileno()), "rb"), source.tell(), obj.length))
-            return streams or b""
-        except BaseException:
-            for _, stream, _, _ in streams:
-                stream.close()
-            raise
+    if sub_action == header.MountSubAction.METADATA_SCAN:
+        return [(b"", *_mount_scan(snapshot, request, int.from_bytes(ids)))]
+    if sub_action in (header.MountSubAction.METADATA_BATCH, header.MountSubAction.DATA_BATCH):
+        return _read_object_records(snapshot, ids, data_batch=sub_action == header.MountSubAction.DATA_BATCH)
+    objects = (snapshot.root_id,) if sub_action == header.MountSubAction.ROOT else read_object_ids(ids)
+    streams: list[tuple[bytes, BinaryIO, int, int]] = []
+    remaining = header.MAX_MOUNT_CHUNK_BYTES
+    try:
+        for object_id in objects:
+            with snapshot.open_object(object_id) as (obj, source):
+                if obj.length < ENCRYPTED_BODY_OVERHEAD:
+                    raise ValueError("Invalid encrypted object length")
+                if sub_action == header.MountSubAction.CHUNK_BATCH:
+                    if obj.object_type != TYPE_DATA:
+                        raise ValueError("Invalid mount data chunk")
+                    remaining -= HEADER_SIZE + obj.length
+                    if remaining < 0:
+                        break
+                # Each response owns its streams until sendfile completes.
+                streams.append((obj.to_header(), os.fdopen(os.dup(source.fileno()), "rb"), source.tell(), obj.length))
+        return streams or b""
+    except BaseException:
+        for _, stream, _, _ in streams:
+            stream.close()
+        raise
 
 
 def _mount_scan(snapshot: SnapshotReader, request: header.FrameHeader, cursor: int) -> tuple[BinaryIO, int, int]:
-    """Prepare a bounded run of encrypted metadata before releasing the repository lock."""
+    """Prepare a bounded run of encrypted metadata from the verified reader."""
     from p8472backup.server.memory import reserve_workspace
     from p8472backup.storage.file._index import scan_metadata
 
@@ -835,6 +936,7 @@ async def _receive_backup(reader: asyncio.StreamReader, writer: asyncio.StreamWr
         comment = options.get("comment")
         if comment is not None and not isinstance(comment, str):
             raise ValueError("Invalid snapshot comment")
+        await _wait_for_mount(facade, client_id)
         loop = asyncio.get_running_loop()
 
         def read(length: int) -> bytes:

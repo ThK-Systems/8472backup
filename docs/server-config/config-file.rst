@@ -54,6 +54,27 @@ fallbacks used when an option is omitted.
    ``/run/user/<uid>/8472backup.sock``, using the effective user ID. For a
    custom path, keep its parent directory accessible and writable by ``_8472backup``.
 
+.. _server-mount-settings:
+
+[mount]
+-------
+
+``idle_timeout``
+   Seconds the server keeps a verified snapshot reader and its exclusive
+   repository lock after a mount request completes. Use an integer from
+   ``1`` to ``1800``. The default is ``300``. Reads served entirely from
+   client caches do not restart the timer.
+
+   An active reader uses one repository operation slot and shares the
+   server memory budget. After the timeout, the server frees the reader,
+   lock, slot and cached index data. The mount stays connected. Its next
+   snapshot read opens and verifies the snapshot again.
+
+   A backup waiting for the mount can wait up to ``idle_timeout`` plus
+   30 seconds (330 seconds by default). It resumes as soon as the mount
+   releases the repository. Continued activity can cause the backup to
+   reach this limit and fail. See :doc:`/recovery` for the effect of pruning.
+
 [metrics]
 ---------
 

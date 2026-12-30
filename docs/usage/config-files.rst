@@ -114,7 +114,8 @@ See the `client.toml example on GitHub
    Delay before retrying protected-key retrieval or backup startup after the
    server asks the backup client to wait. A positive integer followed by
    ``s``, ``m``, ``h``, or ``d`` as a string.
-   The default is ``"1m"``.
+   The default is ``"1m"``. The server separately limits the
+   :ref:`wait for an active mount <server-mount-settings>`.
 
 .. _client-check-settings:
 

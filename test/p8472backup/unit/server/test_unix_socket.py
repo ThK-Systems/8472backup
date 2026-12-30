@@ -4,16 +4,19 @@ import json
 import logging
 import socket
 import stat
+from contextlib import closing
+from io import BytesIO
 from pathlib import Path
 from struct import pack
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import DEFAULT, AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, CheckSubAction, FrameHeader, InitSubAction
+from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, CheckSubAction, FrameHeader, InitSubAction, MountSubAction
 from p8472backup.server import unix_socket
 from p8472backup.server.server_facade import ServerFacade
+from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.server.unix_socket import open_unix_socket
 
 
@@ -194,6 +197,51 @@ def test_incomplete_socket_request_closes_cleanly(tmp_path: Path, caplog: pytest
 
     asyncio.run(asyncio.wait_for(check(), timeout=2))
     assert caplog.messages == ["Incomplete Unix socket request"]
+
+
+@pytest.mark.parametrize("during_key_read", (False, True))
+def test_mount_cancellation_waits_for_the_reader_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_key_read: bool) -> None:
+    client_id, set_id = uuid4(), uuid4()
+    scope = set_id.bytes + uuid4().bytes
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    snapshot = Mock(spec=SnapshotReader)
+    monkeypatch.setattr(facade, "mount", Mock(return_value=closing(snapshot)))
+
+    async def check() -> None:
+        loop = asyncio.get_running_loop()
+        started, resume = asyncio.Event(), asyncio.Event()
+
+        def block(*args: object) -> object:
+            loop.call_soon_threadsafe(started.set)
+            asyncio.run_coroutine_threadsafe(resume.wait(), loop).result(timeout=5)
+            return DEFAULT
+
+        reader = asyncio.StreamReader()
+        reader.feed_data(scope)
+        writer = Mock(spec=asyncio.StreamWriter)
+        request = FrameHeader(PROTOCOL_VERSION, Action.MOUNT, MountSubAction.ROOT, 1, len(scope))
+        with BytesIO(b"data") as stream:
+            if during_key_read:
+                reader.feed_data(FrameHeader(PROTOCOL_VERSION, Action.GET_PROTECTED_KEY, 0, 2, UUID_BYTES).to_bytes() + set_id.bytes)
+                monkeypatch.setattr(unix_socket, "_mount_response", Mock(return_value=b""))
+                snapshot.get_protected_key.side_effect = block
+                snapshot.get_protected_key.return_value.to_record.return_value = {}
+            else:
+                monkeypatch.setattr(unix_socket, "_mount_response", Mock(side_effect=block, return_value=[(b"", stream, 0, 4)]))
+            task = asyncio.create_task(unix_socket._serve_mount(reader, writer, request, facade, client_id))
+            await asyncio.wait_for(started.wait(), 3)
+            task.cancel()
+            await asyncio.sleep(0)
+            snapshot.close.assert_not_called()
+            resume.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            snapshot.close.assert_called_once_with()
+            assert not facade.active_mounts
+            if not during_key_read:
+                assert stream.closed
+
+    asyncio.run(check())
 
 
 def test_socket_shutdown_closes_idle_connection(tmp_path: Path) -> None:

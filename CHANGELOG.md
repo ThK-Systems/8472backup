@@ -1,5 +1,8 @@
 ### [Unreleased]
 
+- Fetch just the first directory's metadata in bounded batches when browsing a snapshot. A single directory listing no longer starts a full catalogue scan.
+- Reuse the verified snapshot reader during active FUSE access. The server releases the exclusive repository lock after 300 idle seconds by default. Configure `[mount].idle_timeout` in `server.toml` from 1 to 1,800 seconds. Backups wait up to 30 seconds longer for a mount to release the lock. Update the server and client together.
+
 ### [1.0.0-beta.8]
 
 - Publish the website image to GitHub Container Registry with the release version and `latest` tags.

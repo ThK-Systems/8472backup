@@ -79,6 +79,7 @@ async def _run_server() -> None:
                     storage_root,
                     server_fqdn=server_fqdn,
                     protection_duration=config.minimum_protection,
+                    mount_idle_timeout=config.mount_idle_timeout,
                     compact_threshold_percent=config.compact_threshold_percent,
                     target_pack_size_bytes=config.target_pack_size_bytes,
                 )

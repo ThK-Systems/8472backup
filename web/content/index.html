@@ -178,7 +178,7 @@
 # Unmount when you are finished:
 fusermount3 -u /mnt/backup</code></pre>
             <p>Snapshot directories are named by commit time, for example <code>2026-12-14-031303</code>. Paths start below the common parent of the snapshot's sources. Add <code>--absolute-path</code> to show the full archived source paths.</p>
-            <p>Depending on your permissions, you can also unmount with <code>umount /mnt/backup/</code>.</p>
+            <p>The server releases the repository lock after five idle minutes by default. The mount stays connected. Unmount to release the lock immediately. Depending on your permissions, you can also use <code>umount /mnt/backup/</code>.</p>
             <p>The archived files remain read-only. Mounting requires <code>pyfuse3</code> and the FUSE 3 tools. On Debian, install <code>python3-pyfuse3</code> and <code>fuse3</code>.</p>
           </div>
           <p>You can also list published snapshots, inspect their contents, or compare two snapshots of the same backup set. Recover a file or directory using the path shown in the mount, or restore all source locations from a snapshot.</p>

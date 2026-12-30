@@ -276,9 +276,12 @@ backup
 ^^^^^^
 
 Run a push backup on the selected server. The client reports the committed
-snapshot UUID for each successful set on stderr. If the repository is busy
-before the upload starts, the client retries after the ``retry_timeout`` delay
-in the :doc:`client configuration <config-files>`. When an interrupted run
+snapshot UUID for each successful set on stderr. If a mount holds the
+repository lock during key retrieval or backup startup, the server allows
+up to :ref:`the mount idle timeout <server-mount-settings>` plus 30 seconds
+for the mount to release the lock. At that limit the backup fails. For other busy replies
+before the upload starts, the client retries after the ``retry_timeout``
+delay in the :doc:`client configuration <config-files>`. When an interrupted run
 blocks a backup, the error shows the cleanup command for that set and server.
 
 If pruning after commit fails or is deferred because server memory is busy,

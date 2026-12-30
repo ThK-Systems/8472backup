@@ -1,3 +1,6 @@
+### [30.12.2026]
+- Explain when browsing a snapshot holds the repository lock and how to release it.
+
 ### [29.12.2026]
 - Release `1.0.0-beta.8`
 - Release `1.0.0-beta.7`

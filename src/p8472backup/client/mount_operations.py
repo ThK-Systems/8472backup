@@ -469,12 +469,12 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         if listing is not None and len(result) < len(ids) and self._cursor is not None:
             if self._first_listing is None:
                 self._first_listing = listing
-            # Finish a tree walk in bounded requests. A single directory listing
-            # should not wait for the rest of the snapshot.
-            while self._cursor is not None:
+            # FUSE can split a single directory over many readdir calls.
+            # Only start a catalogue scan when the walk reaches another directory.
+            while self._first_listing != listing and self._cursor is not None:
                 before = self._cursor
                 await self._scan(scope)
-                if self._cursor == before or self._first_listing == listing:
+                if self._cursor == before:
                     break
             for oid in ids:
                 if oid not in result and (entry := self._cached_metadata(oid, session)) is not None:
@@ -772,7 +772,13 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             copying = self._listed < self._read_until and self._last_small_read is not None and self._last_small_read[0] == node.scope
             # Leave half of a copy batch for adjacent directories.
             limit = MAX_MOUNT_BATCH_IDS // 2 if copying else MAX_METADATA_BATCH_IDS
-            for group in batched(names, limit):
+            remaining = limit
+            if not copying and self._first_listing in (None, node.number) and self._hot_limit:
+                # Resume within the cached batch when the FUSE reply filled up.
+                limit = MAX_MOUNT_BATCH_IDS
+                remaining = limit - start_id % limit
+            while group := tuple(islice(names, remaining)):
+                remaining = limit
                 ids = tuple(dict.fromkeys(references[name] for name in group if name in references and name not in node.children and (name not in overlays or overlays[name].metadata is None)))
                 extra = self._sibling_ids(node) if copying and ids and index + len(group) == len(references) else []
                 if extra and any(oid not in self._hot for oid in ids):

@@ -49,6 +49,13 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
         time_sources=DEFAULT_SOURCES,
     )
     assert config.compact_start.tzinfo == ZoneInfo("Europe/Berlin")
+    assert config.mount_idle_timeout == 300
+
+
+@pytest.mark.parametrize("timeout", (1, 1800))
+def test_mount_idle_timeout(config_dir: Path, timeout: int) -> None:
+    (config_dir / "server.toml").write_text(f"[mount]\nidle_timeout = {timeout}\n", encoding="utf-8")
+    assert ServerConfig.load().mount_idle_timeout == timeout
 
 
 @pytest.mark.parametrize(
@@ -61,6 +68,9 @@ def test_server_config_loads_the_sample(config_dir: Path) -> None:
         ("[storage]\ntarget_pack_size_bytes = true\n", "storage.target_pack_size_bytes must be an integer"),
         ('[protection]\nminimum_protection = "7x"\n', "protection.minimum_protection must be a duration"),
         ("[limits]\nmax_repository_operations = 0\n", "limits.max_repository_operations must be an integer"),
+        ("[mount]\nidle_timeout = 0\n", "mount.idle_timeout must be an integer"),
+        ("[mount]\nidle_timeout = 1801\n", "mount.idle_timeout must be an integer"),
+        ("[mount]\nidle_timeout = true\n", "mount.idle_timeout must be an integer"),
         ("[maintenance]\nstart_time = 02:00:00\n", "maintenance.start_time must be a string in the form HH:MM:SS TZ"),
         ('[maintenance]\nstart_time = "02:00:00"\n', "maintenance.start_time must be a string in the form HH:MM:SS TZ"),
         ('[maintenance]\nstart_time = "24:00:00 UTC"\n', "maintenance.start_time has an invalid time of day: 24:00:00"),

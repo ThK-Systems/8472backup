@@ -1,5 +1,6 @@
 """Server operations scoped to a verified backup client."""
 
+from asyncio import Event
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -24,6 +25,9 @@ from p8472backup.server.snapshot_writer import BackupRecords
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 
 
+DEFAULT_MOUNT_IDLE_TIMEOUT = 300
+
+
 class ServerFacade:
     """Provide the server facade for operations on client repositories."""
 
@@ -35,12 +39,16 @@ class ServerFacade:
         protection_duration: timedelta | None = None,
         compact_threshold_percent: int = DEFAULT_COMPACT_THRESHOLD_PERCENT,
         target_pack_size_bytes: int = DEFAULT_TARGET_SIZE,
+        mount_idle_timeout: int = DEFAULT_MOUNT_IDLE_TIMEOUT,
     ) -> None:
         if not server_fqdn or not server_fqdn.isprintable():
             raise ValueError("A server FQDN is required")
         self._protection_duration = configured_protection_duration(protection_duration)
         self._compact_threshold_percent = compact_threshold_percent
         self._target_pack_size_bytes = target_pack_size_bytes
+        self.mount_idle_timeout = mount_idle_timeout
+        # Only the socket event loop registers and wakes waiting backups.
+        self.active_mounts: dict[UUID, Event] = {}
         self._storage_root = storage_root.resolve(strict=True)
         self._server_fqdn = server_fqdn
 

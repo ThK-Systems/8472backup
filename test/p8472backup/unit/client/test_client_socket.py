@@ -55,6 +55,7 @@ from p8472backup.protocol.protected_key import KEY_SIZE, ProtectedKey
 from p8472backup.server import main as server_main, metadata_recovery, trusted_time, unix_socket
 from p8472backup.server.admission import OperationKind, operation_limits_override, reserve_operation
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.memory import reserved_workspace_bytes
 from p8472backup.server.metrics import ServerMetrics, current_metrics
 from p8472backup.server.repository_service import RepositoryService
 from p8472backup.server.server_facade import ServerFacade
@@ -850,6 +851,77 @@ def test_backup_retries_when_the_repository_lock_is_held(tmp_path: Path, version
     assert replies[1][0] == blocked_sub_action
     assert (directory / "hook-calls").read_text(encoding="utf-8") == "before\n"
     assert {snapshot.snapshot_id for snapshot in RepositoryService.find_by_client_id(tmp_path, state.client_id).snapshots} == {committed}
+
+
+def test_backup_starts_when_the_mount_goes_idle(tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", version_environment["PYTHONPATH"])
+    (state_path,) = Path(version_environment["TEST_STATE_ROOT"]).glob("*.toml")
+    state = client_state._read_state(state_path)
+    set_id, key_id = state.backup_sets["first"], state.default_key_id
+    protected = protect_key(bytes(KEY_SIZE), state.passphrase, client_id=state.client_id, key_id=key_id)
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net", mount_idle_timeout=1)
+    repository = facade.init_repository(state.client_id, {set_id: key_id}, backup_set_names={set_id: "first"}, protected_keys={key_id: protected})
+    clock = Mock(spec=TrustedTime)
+    clock.now.return_value = datetime(2026, 1, 1, tzinfo=UTC)
+    clock.bounds.return_value = (clock.now.return_value,) * 2
+    monkeypatch.setattr(trusted_time, "server_clock", clock, raising=False)
+    directory = Path(version_environment["P8472BACKUP_CONFIG_DIR"])
+    (directory / "first.toml").write_text('[common]\npaths = ["source"]\n', encoding="utf-8")
+    (directory / "source").write_bytes(b"backup data")
+    root = Object(TYPE_SNAPSHOT, b"r" * OBJECT_ID_SIZE, ENCRYPTED_BODY_OVERHEAD)
+    first = facade.backup(state.client_id, set_id, iter([(root, BytesIO(bytes(root.length)))]), prune="")
+    scope = set_id.bytes + first.snapshot_id.bytes
+    command = [str(tmp_path / "8472backup-connector"), str(state.client_id)]
+
+    async def check() -> None:
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as mount:
+            await mount.request(Action.MOUNT, 4096, payload=scope, sub_action=header.MountSubAction.ROOT)
+            released = facade.active_mounts[state.client_id]
+            assert reserved_workspace_bytes() > 0
+            backup = asyncio.create_task(_run_client(version_environment, "backup", "first"))
+            await asyncio.sleep(0.6)
+            response = await mount.request(Action.GET_PROTECTED_KEY, header.MAX_PROTECTED_KEY_BYTES, payload=set_id.bytes)
+            assert ProtectedKey.from_record(json.loads(response)) == protected
+            await asyncio.sleep(0.5)
+            assert not released.is_set() and not backup.done()
+            await asyncio.wait_for(released.wait(), 3)
+            _assert_committed_snapshot(await backup, "first")
+            assert reserved_workspace_bytes() == 0
+            with RepositoryLock(repository.path):
+                assert not facade.active_mounts
+            await mount.request(Action.MOUNT, 4096, payload=scope, sub_action=header.MountSubAction.ROOT)
+            assert facade.active_mounts[state.client_id] is not released
+            await mount.finish(Action.MOUNT)
+            assert not facade.active_mounts and reserved_workspace_bytes() == 0
+
+    token = operation_limits_override.set((1, 1))
+    try:
+        asyncio.run(check())
+    finally:
+        operation_limits_override.reset(token)
+
+
+@pytest.mark.parametrize("action", (Action.GET_PROTECTED_KEY, Action.BACKUP))
+def test_mount_wait_timeout_is_terminal(tmp_path: Path, connector_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, action: Action) -> None:
+    monkeypatch.setenv("PYTHONPATH", connector_environment["PYTHONPATH"])
+    client_id, set_id = uuid4(), uuid4()
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net", mount_idle_timeout=1)
+    command = [str(tmp_path / "8472backup-connector"), str(client_id)]
+
+    async def check() -> None:
+        facade.active_mounts[client_id] = asyncio.Event()
+        async with open_unix_socket(tmp_path / "server.sock", facade=facade):
+            with pytest.raises(ValueError, match="Mount still holds the repository lock after 1 s"):
+                if action == Action.GET_PROTECTED_KEY:
+                    await ClientConnection.exchange(action, 256, command=command, payload=set_id.bytes)
+                else:
+                    start = json.dumps({"backup_set_id": str(set_id), "prune": "", "auto_cleanup": True}).encode()
+                    await ClientConnection.exchange(action, 0, command=command, payload=start, sub_action=BackupSubAction.START)
+            assert not facade.active_mounts[client_id].is_set()
+
+    assert header.BACKUP_LOCK_GRACE == 30
+    monkeypatch.setattr(header, "BACKUP_LOCK_GRACE", 0)
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("command", ("backup", "backup-all"))
@@ -2158,10 +2230,18 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
 
             assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
             assert await read(first.snapshot_id, first_root) == first_root.to_header() + body
+            assert index_loads.call_count == 1
+            with pytest.raises(BlockingIOError), RepositoryLock(repo.path):
+                pytest.fail("The active mount must retain the repository lock")
             assert catalogue_checks.call_count == 1
             assert index_rebuilds.call_count == 1
 
             scope = set_id.bytes + first.snapshot_id.bytes
+            owner = facade.active_mounts[client_id]
+            async with ClientConnection.open(command) as competing:
+                with pytest.raises(ValueError, match=header.MOUNT_REPOSITORY_BUSY):
+                    await competing.request(Action.MOUNT, 4096, payload=scope, sub_action=header.MountSubAction.ROOT)
+            assert facade.active_mounts[client_id] is owner and not owner.is_set()
             record = first_object.to_header() + body
             limit = header.MAX_MOUNT_BATCH_IDS
             assert await connector.request(Action.MOUNT, len(record) * limit, payload=scope + first_object.object_id * limit, sub_action=header.MountSubAction.DATA_BATCH) == record * limit
@@ -2217,20 +2297,28 @@ def test_mount_reuses_only_verified_index_and_catalogue(tmp_path: Path, connecto
                 return load_index(path, lock, readonly=readonly)
 
             with patch.object(LocationIndex, "load_from", side_effect=load_under_pressure) as attempts:
-                assert await read(first.snapshot_id, first_object) == first_object.to_header() + body
+                assert await read(other.snapshot_id, other_object) == other_object.to_header() + body
                 assert attempts.call_count == 2
             assert index_rebuilds.call_count == 2
+            assert await read(first.snapshot_id, first_object) == record
+            with patch.object(unix_socket, "_read_object_records", side_effect=[MemoryBusyError(), record]) as batches:
+                assert await connector.request(Action.MOUNT, 4096, payload=scope + first_object.object_id, sub_action=header.MountSubAction.DATA_BATCH) == record
+                assert batches.call_count == 2
+            with pytest.raises(ValueError, match="is missing"):
+                await connector.request(Action.GET_PROTECTED_KEY, 256, payload=set_id.bytes)
+            assert not facade.active_mounts
             await connector.finish(Action.MOUNT)
 
     with (
         patch.object(SnapshotService, "_check_catalogue", autospec=True, side_effect=SnapshotService._check_catalogue) as catalogue_checks,
+        patch.object(LocationIndex, "load_from", wraps=LocationIndex.load_from) as index_loads,
         patch.object(LocationIndex, "_rebuild_buckets", autospec=True, side_effect=LocationIndex._rebuild_buckets) as index_rebuilds,
     ):
         asyncio.run(check())
 
 
 @pytest.mark.parametrize(("batch_error", "absolute_path"), ((None, False), (BlockingIOError, False), (ValueError, True)), ids=("relative", "busy-batch", "absolute"))
-def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lock(
+def test_mount_browses_published_snapshots_and_releases_the_repo_lock_on_idle(
     tmp_path: Path, version_environment: dict[str, str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, batch_error: type[Exception] | None, absolute_path: bool
 ) -> None:
     for name in ("PATH", "PYTHONPATH", "P8472BACKUP_CONFIG_DIR"):
@@ -2241,7 +2329,7 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
     state = client_state._read_state(state_path)
     set_id, second, key_id = state.backup_sets["first"], uuid4(), state.default_key_id
     key = bytes(KEY_SIZE)
-    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net")
+    facade = ServerFacade(tmp_path, server_fqdn="backup.example.net", mount_idle_timeout=1)
     repository = facade.init_repository(
         state.client_id, {set_id: key_id, second: key_id}, backup_set_names={set_id: "first", second: "empty"}, protected_keys={key_id: protect_key(key, state.passphrase, client_id=state.client_id, key_id=key_id)}
     )
@@ -2424,6 +2512,7 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
         with pytest.raises(FuseError) as write_error:
             await operations.open(old_file, os.O_WRONLY, None)
         assert write_error.value.errno == errno.EROFS
+        await asyncio.wait_for(facade.active_mounts[state.client_id].wait(), 3)
         with RepositoryLock(repository.path), pytest.raises(FuseError) as busy:
             await operations.read(info.fh, 0, 3)
         assert busy.value.errno == errno.EAGAIN
@@ -2464,6 +2553,8 @@ def test_mount_browses_published_snapshots_and_reads_without_holding_the_repo_lo
                 await ClientConnection.exchange(Action.MOUNT, 0, command=[connector])
             with pytest.raises(ValueError, match="Invalid mount request header"):
                 await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, payload=b"\x01", sub_action=header.MountSubAction.LIST, command=command)
+            with pytest.raises(ValueError, match="Invalid mount request header"):
+                await ClientConnection.exchange(Action.MOUNT, 0, sub_action=255, command=command)
             listing = await ClientConnection.exchange(Action.MOUNT, header.MAX_LIST_BYTES, sub_action=header.MountSubAction.LIST, command=command)
             scope = set_id.bytes + old.snapshot_id.bytes
             with pytest.raises(ValueError, match="Invalid mount request header"):
@@ -2572,8 +2663,8 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
     async def receive(self: ClientConnection, request: FrameHeader, max_response: int, *, final: bool = False, timeout: float | None = 10) -> bytes:
         result = await read_response(self, request, max_response, final=final, timeout=timeout)
         if request.action == Action.MOUNT and request.sub_action == header.MountSubAction.METADATA_SCAN:
-            with RepositoryLock(repository.path) as lock:
-                lock.require_held()
+            with pytest.raises(BlockingIOError), RepositoryLock(repository.path):
+                pytest.fail("A scan must retain the mount's lock")
             frames.append(len(result))
         return result
 
@@ -2594,6 +2685,18 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
     async def check() -> None:
         command = ClientConnection.ssh_command_for_state(state, client_config_path=None)
         async with open_unix_socket(tmp_path / "server.sock", facade=facade), ClientConnection.open(command) as connection:
+            # One directory can require several FUSE replies. Crossing the scan
+            # threshold within it must not start reading unrelated directories.
+            listing = mount._MountOperations(mount._Entry(snapshot=(set_id, snapshot.snapshot_id)), connection, state, 16 * 1024**2)
+            try:
+                root = (await listing.lookup(1, b"source", None)).st_ino
+                first = (await listing.lookup(root, b"d0", None)).st_ino
+                with patch.object(mount, "_SCAN_THRESHOLD", 7), patch.object(mount, "MAX_MOUNT_BATCH_IDS", 20), patch.object(listing, "_request", wraps=listing._request) as reads:
+                    assert len(await list_directory(listing, first)) == 32
+                assert not frames
+                assert [(call.args[0], len(call.args) - 3) for call in reads.call_args_list] == [(header.MountSubAction.METADATA_BATCH, 20), (header.MountSubAction.METADATA_BATCH, 12)]
+            finally:
+                listing.close_cache()
             operations = mount._MountOperations(mount._Entry(snapshot=(set_id, snapshot.snapshot_id)), connection, state, 16 * 1024**2)
             try:
                 root = (await operations.lookup(1, b"source", None)).st_ino

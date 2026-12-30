@@ -5,9 +5,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO
+from uuid import UUID
 
 from p8472backup.archive.objects import Object, ObjectId
+from p8472backup.protocol.protected_key import ProtectedKey
 from p8472backup.server.lock import RepositoryLock
+from p8472backup.server.repository import Repository
 from p8472backup.storage.file.index import LocationIndex
 from p8472backup.storage.file.packs import Pack
 
@@ -22,12 +25,20 @@ class SnapshotReader:
     _pack_directory: Path
     _lock: RepositoryLock
     catalogue_path: Path
+    _repository: Repository
     _idle_pack: tuple[int, Pack, BinaryIO] | None = field(default=None, init=False, repr=False, compare=False)
 
     @property
     def root_id(self) -> ObjectId:
         """Return the object ID where restoration starts."""
         return self._root_id
+
+    def get_protected_key(self, backup_set_id: UUID) -> ProtectedKey:
+        """Read a mount key without trying to acquire the same exclusive lock twice."""
+        from p8472backup.server.repository_service import RepositoryService
+
+        key_id = self._repository.get_backup_set(backup_set_id).key_id
+        return RepositoryService.read_protected_key(self._repository, key_id, self._lock)
 
     def contains_object(self, object_id: ObjectId) -> bool:
         """Return whether the object belongs to the opened snapshot."""
@@ -94,11 +105,15 @@ class SnapshotReader:
         else:
             source.close()
 
-    def close(self) -> None:
-        """Close the last pack and release the index and catalogue bitmap."""
+    def close_pack(self) -> None:
+        """Discard the buffered cursor before sendfile moves a duplicated descriptor."""
         if self._idle_pack is not None:
             self._idle_pack[2].close()
             self._idle_pack = None
+
+    def close(self) -> None:
+        """Close the last pack and release the index and catalogue bitmap."""
+        self.close_pack()
         if self._index is not None:
             self._index.close()
             self._index = None

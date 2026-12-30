@@ -101,7 +101,9 @@ and mount the snapshots at an existing mount point you can use.
 ```
 
 Copy a file from the read-only mount to an empty directory and check that it
-opens. Unmount when finished.
+opens. While you browse, the server holds the repository lock. By default it
+releases the lock after five minutes without a server request. The mount stays
+available. Unmount when finished to release the lock immediately.
 
 ```bash
 umount /mnt/backup

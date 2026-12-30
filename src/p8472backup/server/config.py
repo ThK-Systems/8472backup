@@ -13,10 +13,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from p8472backup.common.config import config_directories
 from p8472backup.common.log import Log
+from p8472backup.protocol.header import MAX_MOUNT_IDLE_TIMEOUT
 from p8472backup.server import metadata_recovery
 from p8472backup.server.admission import DEFAULT_MAX_BACKUP_JOBS, DEFAULT_MAX_REPOSITORY_OPERATIONS
 from p8472backup.server.memory import DEFAULT_MEMORY_BUDGET
 from p8472backup.server.scheduler.scheduler import DEFAULT_COMPACT_START
+from p8472backup.server.server_facade import DEFAULT_MOUNT_IDLE_TIMEOUT
 from p8472backup.server.snapshot_service import DEFAULT_COMPACT_THRESHOLD_PERCENT, DEFAULT_PROTECTION_DURATION
 from p8472backup.server.trusted_time import DEFAULT_REFRESH_INTERVAL, DEFAULT_SOURCES
 from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
@@ -25,6 +27,7 @@ from p8472backup.storage.file.packs import DEFAULT_TARGET_SIZE
 _OPTIONS = {
     "storage": {"storage_root", "state_directory", "target_pack_size_bytes"},
     "socket": {"socket_path"},
+    "mount": {"idle_timeout"},
     "metrics": {"enabled", "address", "port"},
     "protection": {"minimum_protection"},
     "limits": {"memory_budget_mib", "max_repository_operations", "max_backup_jobs"},
@@ -42,6 +45,7 @@ class ServerConfig:
     storage_root: Path | None = None
     state_directory: Path | None = None
     socket_path: Path | None = None
+    mount_idle_timeout: int = DEFAULT_MOUNT_IDLE_TIMEOUT
     target_pack_size_bytes: int = DEFAULT_TARGET_SIZE
     minimum_protection: timedelta = DEFAULT_PROTECTION_DURATION
     memory_budget_mib: int = DEFAULT_MEMORY_BUDGET // _MIB
@@ -184,6 +188,7 @@ class ServerConfig:
             storage_root=path("storage.storage_root"),
             state_directory=path("storage.state_directory"),
             socket_path=path("socket.socket_path"),
+            mount_idle_timeout=integer("mount.idle_timeout", DEFAULT_MOUNT_IDLE_TIMEOUT, maximum=MAX_MOUNT_IDLE_TIMEOUT),
             target_pack_size_bytes=integer("storage.target_pack_size_bytes", DEFAULT_TARGET_SIZE),
             minimum_protection=duration("protection.minimum_protection", DEFAULT_PROTECTION_DURATION),
             memory_budget_mib=integer("limits.memory_budget_mib", DEFAULT_MEMORY_BUDGET // _MIB),

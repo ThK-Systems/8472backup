@@ -34,6 +34,8 @@ MAX_MOUNT_CHUNK_BYTES = 8 * 1024**2 + 1024  # One maximum-size chunk plus its en
 MOUNT_SNAPSHOT_UNAVAILABLE = "Snapshot is no longer published"
 MOUNT_REPOSITORY_BUSY = "Backup repository is busy; retry later"
 MOUNT_READ_FAILED = "Mount request failed"
+MAX_MOUNT_IDLE_TIMEOUT = 1800
+BACKUP_LOCK_GRACE = 30
 BACKUP_CLEANUP_REQUIRED = "An interrupted backup run requires cleanup."
 UUID_BYTES = 16
 CLIENT_ID_BYTES = UUID_BYTES
@@ -114,7 +116,7 @@ class CheckSubAction(IntEnum):
 
 
 class MountSubAction(IntEnum):
-    """List published snapshots or read encrypted records without a session lock."""
+    """List published snapshots or read encrypted records from the active snapshot."""
 
     LIST = NO_SUB_ACTION
     ROOT = RecoverSubAction.START

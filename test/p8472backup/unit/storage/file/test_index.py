@@ -4,12 +4,14 @@ from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO
 from unittest.mock import patch
+from uuid import uuid4
 
 import pytest
 
 from p8472backup.archive.objects import HEADER_SIZE as OBJECT_HEADER_SIZE, TYPE_DATA, TYPE_METADATA, Object
 from p8472backup.server.lock import RepositoryLock
 from p8472backup.server.memory import memory_budget_override, operation_memory
+from p8472backup.server.repository import Repository
 from p8472backup.server.snapshot_reader import SnapshotReader
 from p8472backup.storage.file import _index
 from p8472backup.storage.file.index import IndexBucketCache, LocationIndex, ObjectLocation
@@ -258,7 +260,7 @@ class TestLocationIndex:
         original = path.read_bytes()
         record = meta.to_header() + body
         with RepositoryLock(tmp_path) as lock, LocationIndex.rebuild_from_packs({1: path}, lock) as index:
-            reader = SnapshotReader(meta.object_id, index, bytearray([1]), tmp_path, lock, tmp_path / "catalogue")
+            reader = SnapshotReader(meta.object_id, index, bytearray([1]), tmp_path, lock, tmp_path / "catalogue", Repository(tmp_path, uuid4(), {}))
             frame = bytearray()
 
             def scan(ids: bytes, remaining: int = 4096, limit: int = 4096) -> tuple[int, int] | None:

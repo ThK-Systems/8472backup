@@ -44,11 +44,17 @@ object IDs and reads the 24-byte location fields on demand. It checks each
 page against the digest computed during verification and caches one page
 of up to 256 records.
 
+For an active mount the server reuses the verified reader across requests
+for the same snapshot. Switching snapshots or reaching the
+:ref:`mount idle timeout <server-mount-settings>` closes the reader and
+releases the exclusive repository lock. The next access checks publication,
+the index and the catalogue again. Each object read still checks membership
+in the selected snapshot.
+
 During a directory walk the server scans the catalogue in sections of up to
 32,768 positions or 16 MiB of encrypted metadata. It checks the elapsed scan
-time every 256 positions and stops after about 250 ms. Opening and verifying
-the snapshot takes additional time. The server closes the scan's pack files
-and releases the repository lock before sending each section.
+time every 256 positions and stops after about 250 ms. The server closes the
+scan's pack files before sending each section.
 
 The client can index encrypted records in a temporary file using a 16 MiB
 offset table. It uses a temporary SQLite database when the table does not
@@ -58,8 +64,11 @@ separate limit of 16 MiB by estimated size during a scan.
 
 When browsing a mount, time to the first directory listing or first recovered
 file is often the more relevant measure. The mount fetches snapshot metadata
-as needed. When copying small files it can group requests across adjacent
-directories and defer catalogue scans. Each batch requests up to 128 IDs
+as needed. The first directory listing uses only the requested directory's
+entries, even when FUSE splits the listing across several calls. A walk into
+other directories can start a catalogue scan. When copying small files the
+client can group requests across adjacent directories and defer catalogue
+scans. Each batch requests up to 128 IDs
 with a reply limit of 64 KiB for metadata or 1 MiB for file data. The
 client caches recently accessed file chunks within a fixed byte budget.
 Network round trips and whether the required packs are already cached

@@ -338,7 +338,7 @@ class SnapshotService:
         except BaseException:
             index.close()
             raise
-        return SnapshotReader(metadata.root_id, index, catalogue_bits, repository.packs_root / key_id, lock, lock.require_held_for(path.with_suffix(".catalog")))
+        return SnapshotReader(metadata.root_id, index, catalogue_bits, repository.packs_root / key_id, lock, lock.require_held_for(path.with_suffix(".catalog")), repository)
 
     def _require_published_snapshot(self, repository: Repository, backup_set_id: UUID, snapshot_id: UUID, lock: RepositoryLock) -> None:
         if self._read_registry(repository, lock).snapshots.get(snapshot_id) != backup_set_id:

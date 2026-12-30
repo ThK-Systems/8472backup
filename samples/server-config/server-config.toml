@@ -7,6 +7,11 @@ target_pack_size_bytes = 50_000_000
 # The sample systemd unit creates this socket's parent directory.
 socket_path = "/run/8472backup/8472backup.sock"
 
+[mount]
+# Release the reader and repository lock after 1 to 1800 idle seconds.
+# A backup waits up to 30 seconds longer for the repository lock.
+idle_timeout = 300
+
 [metrics]
 enabled = false
 address = "127.0.0.1"

@@ -36,8 +36,10 @@ from p8472backup.common.retention import parse_newest
 from p8472backup.protocol.backup import MAX_ANNOUNCED_OBJECTS, MAX_ANNOUNCEMENT_BYTES, MAX_SNAPSHOT_COMMENT_CHARS, MAX_UPLOAD_BATCH_BYTES, read_object_ids
 from p8472backup.protocol.header import (
     BACKUP_FINISH_REPLY_BYTES,
+    BACKUP_LOCK_GRACE,
     MAX_LIST_BYTES,
     MAX_MAINTENANCE_REPORT_BYTES,
+    MAX_MOUNT_IDLE_TIMEOUT,
     MAX_PROTECTED_KEY_BYTES,
     MAX_SET_REQUEST_BYTES,
     UUID_BYTES,
@@ -51,6 +53,7 @@ from p8472backup.protocol.protected_key import ProtectedKey
 
 _ANNOUNCEMENT_BUFFER_BYTES = 32 * 1024**2
 _BACKUP_BATCH_FLUSH_SECONDS = 15
+_BACKUP_ADMISSION_TIMEOUT = MAX_MOUNT_IDLE_TIMEOUT + BACKUP_LOCK_GRACE + 10
 _ENTRY_TYPES = {mode: name for name, mode in ENTRY_MODES.items()}
 
 
@@ -182,7 +185,7 @@ class BackupOperations:
         if connection is None:
             if command is None:
                 command = ClientConnection.ssh_command_for_state(state)
-            response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command)
+            response = await ClientConnection.exchange(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes, command=command, timeout=_BACKUP_ADMISSION_TIMEOUT)
         else:
             response = await connection.request(Action.GET_PROTECTED_KEY, MAX_PROTECTED_KEY_BYTES, payload=backup_set_id.bytes)
         try:
@@ -522,7 +525,7 @@ class BackupOperations:
             while True:
                 connection = await connections.enter_async_context(ClientConnection.open(command))
                 try:
-                    await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+                    await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START, timeout=_BACKUP_ADMISSION_TIMEOUT)
                 except ServerBusyError:
                     await connections.aclose()
                     await asyncio.sleep(retry_seconds)
@@ -603,7 +606,7 @@ class BackupOperations:
         slots = asyncio.BoundedSemaphore(window)
         pending: asyncio.Queue[tuple[FrameHeader, bytes] | None] = asyncio.Queue()
         async with ClientConnection.open(command) as connection:
-            await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START)
+            await connection.request(Action.BACKUP, 0, payload=start, sub_action=BackupSubAction.START, timeout=_BACKUP_ADMISSION_TIMEOUT)
 
             async def send_batches() -> None:
                 """Fill free slots while the receiver reads replies."""
