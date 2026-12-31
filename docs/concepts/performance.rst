@@ -51,9 +51,15 @@ releases the exclusive repository lock. The next access checks publication,
 the index and the catalogue again. Each object read still checks membership
 in the selected snapshot.
 
-During a directory walk the server scans the catalogue in sections of up to
-32,768 positions or 16 MiB of encrypted metadata. It checks the elapsed scan
-time every 256 positions and stops after about 250 ms. The server closes the
+The first directory listing fetches only that directory's entries. After
+listing at least 128 entries, the client can request one catalogue section
+when another directory needs uncached metadata. Further FUSE requests for
+the same listing do not advance the scan. Direct file lookups stay on demand.
+The client does not scan in the background.
+
+The server stops each section at 4,096 catalogue positions or 2 MiB of
+encrypted metadata, whichever comes first. It also checks elapsed time
+every 256 positions and stops after about 250 ms. The server closes the
 scan's pack files before sending each section.
 
 The client can index encrypted records in a temporary file using a 16 MiB
@@ -62,13 +68,10 @@ fit in memory or cannot hold more entries. It authenticates records against
 their parent references before use. The decoded metadata cache has a
 separate limit of 16 MiB by estimated size during a scan.
 
-When browsing a mount, time to the first directory listing or first recovered
-file is often the more relevant measure. The mount fetches snapshot metadata
-as needed. The first directory listing uses only the requested directory's
-entries, even when FUSE splits the listing across several calls. A walk into
-other directories can start a catalogue scan. When copying small files the
-client can group requests across adjacent directories and defer catalogue
-scans. Each batch requests up to 128 IDs
+Reading file data defers the start of a scan for the next 256 listed
+entries. Once a scan has started, it can continue across directory changes
+even while copying files. The client can group small file requests across
+adjacent directories. Each batch requests up to 128 IDs
 with a reply limit of 64 KiB for metadata or 1 MiB for file data. The
 client caches recently accessed file chunks within a fixed byte budget.
 Network round trips and whether the required packs are already cached

@@ -13,7 +13,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
-from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, PROTOCOL_VERSION, UUID_BYTES, Action, CheckSubAction, FrameHeader, InitSubAction, MountSubAction
+from p8472backup.archive.objects import OBJECT_ID_SIZE
+from p8472backup.protocol.header import CLIENT_ID_BYTES, ERROR_SUB_ACTION, MOUNT_CURSOR_BYTES, PROTOCOL_VERSION, UUID_BYTES, Action, CheckSubAction, FrameHeader, InitSubAction, MountSubAction
 from p8472backup.server import unix_socket
 from p8472backup.server.server_facade import ServerFacade
 from p8472backup.server.snapshot_reader import SnapshotReader
@@ -197,6 +198,21 @@ def test_incomplete_socket_request_closes_cleanly(tmp_path: Path, caplog: pytest
 
     asyncio.run(asyncio.wait_for(check(), timeout=2))
     assert caplog.messages == ["Incomplete Unix socket request"]
+
+
+def test_mount_scan_bounds_one_interactive_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    snapshot = Mock(spec=SnapshotReader, catalogue_path=tmp_path / "catalogue")
+    snapshot.catalogue_path.write_bytes(bytes(8192 * OBJECT_ID_SIZE))
+    # A data-only catalogue must stop at the position limit even when no metadata is returned.
+    scan = Mock(return_value=(256, 0))
+    monkeypatch.setattr("p8472backup.storage.file._index.scan_metadata", scan)
+    monkeypatch.setattr(unix_socket, "monotonic", lambda: 0)
+    request = FrameHeader(PROTOCOL_VERSION, Action.MOUNT, MountSubAction.METADATA_SCAN, 42, 2 * UUID_BYTES + MOUNT_CURSOR_BYTES)
+    stream, _, length = unix_socket._mount_scan(snapshot, request, 0)
+    with stream:
+        stream.seek(length - MOUNT_CURSOR_BYTES)
+        assert int.from_bytes(stream.read()) == 4096
+    assert scan.call_args.args[-2] == 2 * 1024**2
 
 
 @pytest.mark.parametrize("during_key_read", (False, True))

@@ -266,7 +266,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._until_rss_check = 0
         self._listed = 0
         self._read_until = 0
-        self._first_listing: int | None = None
+        self._scan_directory: int | None = None
         self._copy_position: tuple[int, int, int] | None = None
         self._slots = array("Q")
         self._offset_file: BinaryIO | None = None
@@ -370,7 +370,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         self._groups.clear()
         self._last_small_read = None
         self._read_until = 0
-        self._first_listing = self._copy_position = None
+        self._scan_directory = self._copy_position = None
         self._slots = array("Q")
         if self._offset_file is not None:
             self._offset_file.close()
@@ -402,8 +402,11 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         spill.executemany("INSERT OR REPLACE INTO metadata VALUES (?, ?)", _scan_records(frame))
 
     async def _scan(self, scope: _Snapshot) -> None:
-        """Fetch one bounded catalogue section, leaving recent data reads on demand."""
-        if self._cursor is None or self._listed < max(_SCAN_THRESHOLD, self._read_until):
+        """Fetch one bounded catalogue section when walking directories."""
+        if self._cursor is None or self._listed < _SCAN_THRESHOLD:
+            return
+        # A copy can defer the first section, but must not stall a scan already in progress.
+        if self._cursor == 0 and self._listed < self._read_until:
             return
         room = client_rss_headroom(self._config)
         if room < 4 * MAX_MOUNT_FRAME_BYTES:
@@ -467,18 +470,15 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
         session = await self._snapshot_session(scope)
         result = {oid: entry for oid in ids if (entry := self._cached_metadata(oid, session)) is not None}
         if listing is not None and len(result) < len(ids) and self._cursor is not None:
-            if self._first_listing is None:
-                self._first_listing = listing
-            # FUSE can split a single directory over many readdir calls.
-            # Only start a catalogue scan when the walk reaches another directory.
-            while self._first_listing != listing and self._cursor is not None:
-                before = self._cursor
+            # A single directory can span many FUSE replies. Advance at most
+            # one section when another directory needs uncached metadata.
+            previous = self._scan_directory
+            self._scan_directory = listing
+            if previous is not None and previous != listing:
                 await self._scan(scope)
-                if self._cursor == before:
-                    break
-            for oid in ids:
-                if oid not in result and (entry := self._cached_metadata(oid, session)) is not None:
-                    result[oid] = entry
+                for oid in ids:
+                    if oid not in result and (entry := self._cached_metadata(oid, session)) is not None:
+                        result[oid] = entry
         missing = tuple(oid for oid in ids if oid not in result)
         if len(missing) > 1:
             records = await self._request(MountSubAction.METADATA_BATCH, scope, MAX_METADATA_BATCH_BYTES, *missing)
@@ -773,7 +773,7 @@ class _MountOperations(pyfuse3.Operations):  # type: ignore[misc, unused-ignore]
             # Leave half of a copy batch for adjacent directories.
             limit = MAX_MOUNT_BATCH_IDS // 2 if copying else MAX_METADATA_BATCH_IDS
             remaining = limit
-            if not copying and self._first_listing in (None, node.number) and self._hot_limit:
+            if not copying and self._hot_limit and (self._cursor is not None or self._scan_directory in (None, node.number)):
                 # Resume within the cached batch when the FUSE reply filled up.
                 limit = MAX_MOUNT_BATCH_IDS
                 remaining = limit - start_id % limit

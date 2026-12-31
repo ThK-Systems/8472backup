@@ -2691,10 +2691,24 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
             try:
                 root = (await listing.lookup(1, b"source", None)).st_ino
                 first = (await listing.lookup(root, b"d0", None)).st_ino
-                with patch.object(mount, "_SCAN_THRESHOLD", 7), patch.object(mount, "MAX_MOUNT_BATCH_IDS", 20), patch.object(listing, "_request", wraps=listing._request) as reads:
-                    assert len(await list_directory(listing, first)) == 32
-                assert not frames
-                assert [(call.args[0], len(call.args) - 3) for call in reads.call_args_list] == [(header.MountSubAction.METADATA_BATCH, 20), (header.MountSubAction.METADATA_BATCH, 12)]
+                with patch.object(mount, "_SCAN_THRESHOLD", 7), patch.object(mount, "MAX_MOUNT_BATCH_IDS", 20), patch.object(header, "MAX_MOUNT_SCAN_RECORDS", 8):
+                    with patch.object(listing, "_request", wraps=listing._request) as reads:
+                        assert len(await list_directory(listing, first)) == 32
+                    assert not frames
+                    assert [(call.args[0], len(call.args) - 3) for call in reads.call_args_list] == [(header.MountSubAction.METADATA_BATCH, 20), (header.MountSubAction.METADATA_BATCH, 12)]
+
+                    # Several batches advance the scan only once per directory, even during a copy.
+                    second = (await listing.lookup(root, b"d1", None)).st_ino
+                    files = await list_directory(listing, second)
+                    assert len(files) == 32
+                    assert listing._cursor == 8
+                    handle = await listing.open(files[b"f00"], os.O_RDONLY, None)
+                    assert await listing.read(handle.fh, 0, 2) == bytes((1, 0))
+                    await listing.release(handle.fh)
+                    third = (await listing.lookup(root, b"d2", None)).st_ino
+                    assert len(await list_directory(listing, third)) == 32
+                    assert listing._cursor == 16
+                frames.clear()
             finally:
                 listing.close_cache()
             operations = mount._MountOperations(mount._Entry(snapshot=(set_id, snapshot.snapshot_id)), connection, state, 16 * 1024**2)
@@ -2710,11 +2724,18 @@ def test_mount_scans_metadata_and_reconstructs_forgotten_files(tmp_path: Path, v
                     if name == b"d7":
                         last = files
                     assert len(files) == (35 if name == b"d7" else 32)
+                # The last directories may already be cached, depending on catalogue order.
+                # Complete the scan explicitly for the encrypted cache checks below.
+                scope = set_id, snapshot.snapshot_id
+                sections = frames.count(header.MOUNT_CURSOR_BYTES)
+                assert 0 < sections <= 4
+                for _ in range(sections, 4):
+                    await operations._scan(scope)
+                assert operations._cursor is None
                 assert max(frames) <= 4096 and frames.count(header.MOUNT_CURSOR_BYTES) == 4
                 assert len(operations._groups) == 32
                 assert len(operations._inodes) < 120
                 scan = header.MountSubAction.METADATA_SCAN
-                scope = set_id, snapshot.snapshot_id
                 start = bytes(header.MOUNT_CURSOR_BYTES)
                 frames.clear()
                 with patch.object(header, "MAX_MOUNT_SCAN_BYTES", 4096):
@@ -2892,9 +2913,11 @@ def test_mount_disables_scan_on_cache_errors_and_drains_pending_frames(monkeypat
         assert operations._cached_metadata(oid, Mock()) is None
         assert operations._offset_file is operations._spill is None
         operations._cursor = 5
-        connection.read_response.side_effect = [(5).to_bytes(header.MOUNT_CURSOR_BYTES), b""]
-        with pytest.raises(ValueError, match="Invalid mount scan cursor"):
-            await operations._scan(scope)
+        for cursor in (5, 5 + 4097):
+            connection.read_response.side_effect = [cursor.to_bytes(header.MOUNT_CURSOR_BYTES)]
+            with pytest.raises(ValueError, match="Invalid mount scan cursor"):
+                await operations._scan(scope)
+        connection.read_response.side_effect = [b""]
         with pytest.raises(ValueError, match="Invalid mount scan size"):
             await operations._scan(scope)
         assert operations._disconnected
